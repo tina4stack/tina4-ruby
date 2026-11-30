@@ -172,15 +172,18 @@ module Tina4
       error_response(e.message)
     end
 
-    def post(path, body: nil, content_type: "application/json")
+    # POST/PUT/PATCH Content-Type precedence: an explicit `content_type:` wins;
+    # when omitted (nil) the Content-Type configured in the client's headers
+    # applies, and that is application/json unless the caller configured another.
+    def post(path, body: nil, content_type: nil)
       send_with_body(Net::HTTP::Post, path, body, content_type)
     end
 
-    def put(path, body: nil, content_type: "application/json")
+    def put(path, body: nil, content_type: nil)
       send_with_body(Net::HTTP::Put, path, body, content_type)
     end
 
-    def patch(path, body: nil, content_type: "application/json")
+    def patch(path, body: nil, content_type: nil)
       send_with_body(Net::HTTP::Patch, path, body, content_type)
     end
 
@@ -298,7 +301,7 @@ module Tina4
       self
     end
 
-    def send_request(method = "GET", path = "", body: nil, content_type: "application/json")
+    def send_request(method = "GET", path = "", body: nil, content_type: nil)
       case method.upcase
       when "GET"    then get(path)
       when "POST"   then post(path, body: body, content_type: content_type)
@@ -549,15 +552,14 @@ module Tina4
       end
     end
 
-    # POST/PUT/PATCH: JSON-encode a non-String body and label it, then send.
+    # POST/PUT/PATCH: JSON-encode a non-String body, apply the client headers, then
+    # label it with an explicit content_type (which beats the configured one).
     def send_with_body(request_class, path, body, content_type)
       uri = build_uri(path)
       request = request_class.new(uri)
-      if body
-        request.body = body.is_a?(String) ? body : JSON.generate(body)
-        set_header(request, "Content-Type", content_type)
-      end
+      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
       apply_headers(request, {})
+      set_header(request, "Content-Type", content_type) if body && content_type
       execute(uri, request)
     rescue APIHeaderError => e
       error_response(e.message)
