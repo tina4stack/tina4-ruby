@@ -9,15 +9,68 @@
 require "spec_helper"
 
 RSpec.describe Tina4::Health do
+  # Pin TINA4_DEBUG for one example and put back whatever was there before.
+  def with_debug(value)
+    saved = ENV.key?("TINA4_DEBUG") ? ENV["TINA4_DEBUG"] : :absent
+    ENV["TINA4_DEBUG"] = value
+    yield
+  ensure
+    saved == :absent ? ENV.delete("TINA4_DEBUG") : ENV["TINA4_DEBUG"] = saved
+  end
+
+  # A real GET through the real Rack dispatch pipeline.
+  def dispatch_health(path)
+    env = {
+      "REQUEST_METHOD" => "GET", "PATH_INFO" => path, "QUERY_STRING" => "",
+      "SERVER_NAME" => "localhost", "SERVER_PORT" => "7147", "REMOTE_ADDR" => "127.0.0.1",
+      "rack.input" => StringIO.new(""), "rack.errors" => $stderr, "rack.url_scheme" => "http"
+    }
+    status, _headers, body = Tina4::RackApp.new.call(env)
+    text = +""
+    body.each { |chunk| text << chunk }
+    [status, JSON.parse(text)]
+  end
+
+  describe "the wire contract by mode (ADR-0078)" do
+    before do
+      Tina4::Router.clear!
+      Tina4::Health.register!
+    end
+
+    it "the production body is exactly status uptime and framework" do
+      with_debug("false") do
+        ["/health", "/__health"].each do |path|
+          status, body = dispatch_health(path)
+          expect(status).to eq(200)
+          expect(body.keys.sort).to eq(%w[framework status uptime]), "#{path} keys outside debug"
+        end
+      end
+    end
+
+    it "the debug body also carries the version" do
+      with_debug("true") do
+        ["/health", "/__health"].each do |path|
+          status, body = dispatch_health(path)
+          expect(status).to eq(200)
+          expect(body.keys.sort).to eq(%w[framework status uptime version]), "#{path} keys in debug"
+          expect(body["version"]).to eq(Tina4::VERSION)
+        end
+      end
+    end
+  end
+
   describe ".status" do
     it "returns a hash with status ok" do
       result = Tina4::Health.status
       expect(result[:status]).to eq("ok")
     end
 
-    it "includes the framework version" do
-      result = Tina4::Health.status
-      expect(result[:version]).to eq(Tina4::VERSION)
+    it "includes the framework version in debug" do
+      with_debug("true") { expect(Tina4::Health.status[:version]).to eq(Tina4::VERSION) }
+    end
+
+    it "omits the framework version outside debug" do
+      with_debug("false") { expect(Tina4::Health.status).not_to have_key(:version) }
     end
 
     it "includes uptime as a number" do
@@ -34,6 +87,8 @@ RSpec.describe Tina4::Health do
 
   describe ".register!" do
     before { Tina4::Router.clear! }
+
+    around { |example| with_debug("true") { example.run } }
 
     it "wires the registered GET /health route to Health.handle" do
       Tina4::Health.register!
@@ -63,6 +118,8 @@ RSpec.describe Tina4::Health do
   end
 
   describe ".handle" do
+    around { |example| with_debug("true") { example.run } }
+
     it "returns JSON health response" do
       env = {
         "REQUEST_METHOD" => "GET",

@@ -3067,14 +3067,19 @@ module Tina4
       @@class_live_ws_paths[name]
     end
 
+    # The content type of a /__frond/live 404, which echoes the requested name.
+    LIVE_MISS_CONTENT_TYPE = "text/plain; charset=utf-8"
+
     # Handle GET /__frond/live/{name}: resolve the provider, run it with the
     # live request (auth re-applies), re-render the fragment, return via the
     # response callable. 404 for unknown name / unrendered fragment. Mirrors
     # Python's live_endpoint and PHP's respondLive.
     def self.respond_live(request, response, name)
       provider = @@class_live_sources[name]
+      # A 404 echoes the URL-decoded name, so it goes out as text/plain
+      # (parity with Python/PHP); as text/html it reflected caller markup.
       if !@@class_live_fragments.key?(name) && provider.nil?
-        return response.call("live block not found: #{name}", 404)
+        return response.call("live block not found: #{name}", 404, LIVE_MISS_CONTENT_TYPE)
       end
 
       context = {}
@@ -3084,7 +3089,7 @@ module Tina4
       end
 
       html = render_live(name, context)
-      return response.call("live fragment not registered yet: #{name}", 404) if html.nil?
+      return response.call("live fragment not registered yet: #{name}", 404, LIVE_MISS_CONTENT_TYPE) if html.nil?
 
       response.call(html)
     end

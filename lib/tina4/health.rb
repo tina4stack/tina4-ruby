@@ -55,27 +55,23 @@ module Tina4
 
 
       def handle(_request, response)
-        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        uptime = (now - START_TIME).round(2)
-
-        payload = {
-          status: "ok",
-          version: Tina4::VERSION,
-          uptime: uptime,
-          framework: "tina4-ruby"
-        }
-
-        response.json(payload)
+        response.json(status)
       end
 
+      # tina4: ADR-0078 - the exact release version is a debug-only diagnostic.
+      # In production it only helps match the instance to known vulnerabilities;
+      # a liveness probe reads the status code, and the image publish gate reads
+      # Tina4::VERSION directly. Debug is the one dev-mode gate every other dev
+      # surface reads (ErrorOverlay.is_debug_mode), evaluated per request.
       def status
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        {
+        body = {
           status: "ok",
-          version: Tina4::VERSION,
           uptime: (now - START_TIME).round(2),
           framework: "tina4-ruby"
         }
+        body[:version] = Tina4::VERSION if Tina4::ErrorOverlay.is_debug_mode
+        body
       end
     end
   end
