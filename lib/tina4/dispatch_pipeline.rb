@@ -189,19 +189,24 @@ module Tina4
     # WebSocket upgrade - match against registered ws_routes.
     def websocket_upgrade(ctx)
       return nil unless websocket_upgrade?(ctx.env)
+
+      # The gates below test the path the ROUTER matches, never the path as
+      # sent: find_ws_route decodes "/__d%65v_reload" to the /__dev_reload
+      # route, so a prefix test on the encoded form would skip every gate.
+      path = Tina4::RoutePath.matchable(ctx.path)
       # The AI/test port never holds a live-reload socket: fall through to
       # dev_routes, which answers "Not available on AI port" (Python's built-in
       # server refuses the same upgrade with 404).
-      return nil if ctx.path == "/__dev_reload" && ctx.env["tina4.ai_port"]
+      return nil if path == "/__dev_reload" && ctx.env["tina4.ai_port"]
 
       # ADR-0082: the dev reload socket answers only a loopback / TINA4_HOST
       # Host - the same rule the /__dev HTTP gate applies (DNS rebinding).
-      if ctx.path.start_with?("/__dev") && !Tina4::DevAdmin.dev_host_allowed?(ctx.env)
+      if path.start_with?("/__dev") && !Tina4::DevAdmin.dev_host_allowed?(ctx.env)
         return [403, { "content-type" => "text/plain" }, ["Forbidden: host not allowed"]]
       end
       # ...and only from a raw socket peer the /__dev HTTP gate would let in, so
       # a remote caller that claims "Host: localhost" cannot open it.
-      if ctx.path.start_with?("/__dev") && !Tina4::DevAdmin.dev_peer_allowed?((ctx.env["REMOTE_ADDR"] || "").to_s)
+      if path.start_with?("/__dev") && !Tina4::DevAdmin.dev_peer_allowed?((ctx.env["REMOTE_ADDR"] || "").to_s)
         return [403, { "content-type" => "text/plain" }, ["Forbidden: peer not allowed"]]
       end
 

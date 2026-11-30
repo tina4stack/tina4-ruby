@@ -469,7 +469,12 @@ module Tina4
     def build_env(method, target, version, headers, body_bytes, listener, peer)
       target = absolute_form_path(target)
       raw_path, query = target.split("?", 2)
-      path_info = normalize_path(percent_decode(raw_path.to_s))
+      # PATH_INFO stays percent-encoded, exactly as Puma hands it over (and
+      # as tina4-php's server and PHP-FPM do): the router decodes the path
+      # itself, keeping %2F and %25 encoded, and decodes each captured
+      # parameter once (Router.matchable_path). Decoding the whole path here
+      # let %2F split one parameter into two segments and decoded %2541 twice.
+      path_info = normalize_path(raw_path.to_s)
 
       env = {
         "REQUEST_METHOD" => method,
@@ -519,13 +524,11 @@ module Tina4
       path.start_with?("/") ? path : "/#{path}"
     end
 
-    def percent_decode(path)
-      path.b.gsub(/%\h\h/) { |escape| escape[1, 2].hex.chr }
-    end
-
     # The same normalisation the previous built-in server (WEBrick) applied
     # before routing: collapse "//", resolve "." and ".." segments, and refuse a
-    # path that climbs above the root or carries a NUL.
+    # path that climbs above the root or carries a NUL. It runs on the path as
+    # sent; an ENCODED dot segment (%2e%2e) is not resolved here, and the
+    # static-file lookup refuses it after decoding (RackApp#try_static).
     def normalize_path(path)
       raise RequestRefused.new(400, MALFORMED_HEAD) if path.include?("\0")
       return path if path == "*"

@@ -8,6 +8,7 @@
 
 require "fileutils"
 require "json"
+require_relative "route_path"
 
 module Tina4
   class Route
@@ -158,14 +159,13 @@ module Tina4
       else
         params = {}
         @param_names.each_with_index do |param_def, i|
-          raw_value = match[i + 1]
-          # Rack delivers PATH_INFO (and therefore these captures) as
-          # ASCII-8BIT. Relabel as UTF-8 so an untyped param binds to SQL as
-          # TEXT, not a BLOB: SQLite gives a BLOB no numeric affinity, so a
-          # `{id}` bound as ASCII-8BIT never matches an INTEGER column
-          # (GET /users/{id} 404s a real row). No transcode — URL path bytes
-          # are already UTF-8. Parity: Python/PHP/Node path params are text.
-          raw_value = raw_value.dup.force_encoding(Encoding::UTF_8) if raw_value.is_a?(::String)
+          # Each capture is percent-decoded exactly once, here (the matched
+          # path kept %2F and %25 encoded - see RoutePath.matchable), and
+          # comes back as UTF-8 text. Rack delivers PATH_INFO as ASCII-8BIT, and
+          # an ASCII-8BIT `{id}` binds to SQL as a BLOB, which SQLite gives no
+          # numeric affinity (GET /users/{id} 404s a real row). Parity:
+          # Python/PHP/Node path params are text.
+          raw_value = RoutePath.decode_param(match[i + 1])
           params[param_def[:name]] = cast_param(raw_value, param_def[:type])
         end
         params
@@ -395,11 +395,8 @@ module Tina4
       else
         params = {}
         @param_names.each_with_index do |param_def, i|
-          raw_value = match[i + 1]
-          # Same ASCII-8BIT -> UTF-8 relabel as the HTTP Route matcher above,
-          # so a WS path param binds to SQL as TEXT (not a BLOB).
-          raw_value = raw_value.dup.force_encoding(Encoding::UTF_8) if raw_value.is_a?(::String)
-          params[param_def[:name]] = raw_value
+          # Decoded once, as UTF-8 text - same as the HTTP Route matcher above.
+          params[param_def[:name]] = RoutePath.decode_param(match[i + 1])
         end
         params
       end
@@ -498,9 +495,7 @@ module Tina4
       # Find a matching WebSocket route for a given path.
       # Returns [ws_route, params] or nil.
       def find_ws_route(path)
-        normalized = path.gsub("\\", "/")
-        normalized = "/#{normalized}" unless normalized.start_with?("/")
-        normalized = normalized.chomp("/") unless normalized == "/"
+        normalized = RoutePath.routing_path(path)
 
         ws_routes.each do |ws_route|
           params = ws_route.match?(normalized)
@@ -593,10 +588,8 @@ module Tina4
 
       def find_route(method, path)
         normalized_method = method.upcase
-        # Normalize path once (not per-route)
-        normalized_path = path.gsub("\\", "/")
-        normalized_path = "/#{normalized_path}" unless normalized_path.start_with?("/")
-        normalized_path = normalized_path.chomp("/") unless normalized_path == "/"
+        # Normalize and decode the path once (not per-route)
+        normalized_path = RoutePath.routing_path(path)
 
         # Candidates in REGISTRATION order, which is what Python, PHP and Node
         # all do. This used to be `ANY + method`, which made an ANY route beat
@@ -643,9 +636,7 @@ module Tina4
       # (HEAD auto-fallback). OPTIONS is appended whenever the path has any
       # registered method (the framework auto-handles OPTIONS).
       def methods_allowed_for_path(path)
-        normalized_path = path.gsub("\\", "/")
-        normalized_path = "/#{normalized_path}" unless normalized_path.start_with?("/")
-        normalized_path = normalized_path.chomp("/") unless normalized_path == "/"
+        normalized_path = RoutePath.routing_path(path)
 
         method_order = %w[GET POST PUT PATCH DELETE HEAD OPTIONS]
         seen = []

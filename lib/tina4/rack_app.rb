@@ -233,7 +233,11 @@ module Tina4
     end
 
     def try_static(path, env = nil)
-      return nil if path.include?("..")
+      # Files are looked up by the DECODED path (a file named "my file.txt" is
+      # requested as /my%20file.txt), and every check below runs on it, so an
+      # encoded "..", "/" or backslash is refused like a literal one.
+      path = static_lookup_path(path)
+      return nil if path.nil? || path.include?("..")
 
       # Security: never serve a dotfile (.env, .git/config, .htpasswd, ...).
       # Reject any leading-dot segment in the REQUEST path before touching the
@@ -296,6 +300,18 @@ module Tina4
 
     # Whether any separator-delimited segment of `path` is hidden (begins with a
     # dot). Refuses `.env`/`.git`; a `..` segment also begins with a dot.
+    # The request path percent-decoded for a filesystem lookup, or nil when it
+    # must not be looked up. "+" stays "+" (a literal plus in a path, never a
+    # space). A path that decodes to a control character (NUL, CR, LF, ...) or
+    # to invalid UTF-8 never names a servable file.
+    def static_lookup_path(path)
+      decoded = path.to_s.b.gsub(/%\h\h/) { |escape| escape[1, 2].hex.chr }.force_encoding(Encoding::UTF_8)
+      return nil unless decoded.valid_encoding?
+      return nil if decoded.match?(/[\x00-\x1F\x7F]/)
+
+      decoded
+    end
+
     def hidden_segment?(path)
       path.split(File::SEPARATOR).any? { |segment| !segment.empty? && segment.start_with?(".") }
     end
