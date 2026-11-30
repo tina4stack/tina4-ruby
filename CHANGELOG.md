@@ -6,6 +6,25 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/ruby/36-releases
 
+## 3.13.167 - 2026-11-30
+
+### Security
+
+- `Tina4::API` refuses a header whose name is not an RFC 9110 token, or whose value contains CR, LF or NUL (GHSA-wjrr-pmm8-x4h8). A CR/LF in a header name injected extra request headers (Net::HTTP checks values only). A refused header returns the normal error result and sends nothing; `stream_*` raise `APIStreamError` (#194).
+- `Tina4::API` no longer follows a redirect from https to http, or a 307/308 that would resend a request body to a different origin; the 3xx is returned to the caller (GHSA-9pmj-4fhx-wh27, low). Same-origin 307/308, 301/302/303 (non-GET still becomes GET) and bodiless cross-origin redirects behave as before (#194).
+- CSRF form tokens fail closed on session binding. A token carrying a `session_id` is refused when the request's session id cannot be resolved, and a token with no `session_id` is refused on any request that carries a session; both used to pass. The id is read with `get_session_id`. Forms rendered with `form_token()` during a request are unaffected. **Upgrade:** hand-minted `Auth.get_token({"type" => "form"})` tokens must carry the session's id (#196).
+- Routes match with `%2F` and `%25` kept encoded, and each parameter (HTTP and WebSocket) is decoded exactly once as UTF-8, whichever server runs the app; the same rule as tina4-php and tina4-python. The built-in server decoded the whole path before routing, so `/f/a%2Fb` could reach a two-segment route and `/caf%C3%A9` answered 500. Static files are looked up by the decoded path, with the traversal and dotfile checks on the decoded form, and the `/__dev_reload` upgrade gate tests the same decoded path (#197).
+- The health endpoint (`/health`, `/__health`, `TINA4_HEALTH_PATH`) reports `version` only with `TINA4_DEBUG=true`; in production the body is `{"status", "uptime", "framework"}` (ADR-0078). Read the version from `Tina4::VERSION` instead. `GET /__frond/live/{name}` answers an unknown name with a `text/plain` 404 instead of reflecting the name as HTML (#198).
+
+### Fixed
+
+- `Tina4::API#post`, `#put`, `#patch` and `#send_request` ignored an explicit `content_type:` because the client's default `Content-Type: application/json` header was applied afterwards. An explicit `content_type:` now wins; when omitted, a Content-Type configured in the client's headers applies, else `application/json` (#195).
+- A route with a literal non-ASCII or space segment is reachable under Puma (`/caf%C3%A9` reaches `/café`), and a malformed escape in a parameter no longer answers 500 (#197).
+
+### Changed
+
+- Under the built-in server, `request.path` / `PATH_INFO` is the raw path, as it already was under Puma (#197).
+
 ## 3.13.166 - 2026-11-24
 
 ### Security
