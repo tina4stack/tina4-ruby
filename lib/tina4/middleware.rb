@@ -654,7 +654,10 @@ module Tina4
   #   - Validates the token with Auth.valid_token using the resolved secret, and
   #     enforces that the token's "type" claim is "form" -- a non-form JWT in the
   #     formToken slot is rejected even when its signature verifies.
-  #   - If the token carries a session_id, it must match the request session's id.
+  #   - Session binding, fail-closed both ways: a token that carries a
+  #     session_id passes only when the request session's id resolves and is
+  #     equal; a token with no session_id passes only when the request has no
+  #     session at all (see .session_binding_holds?).
   #   - Every rejection is HTTP 403 with the CSRF_INVALID envelope
   #     ({error:true, code:"CSRF_INVALID", message:, status:403}) via
   #     response.error -- byte-identical to Python/PHP/Node.
@@ -752,33 +755,50 @@ module Tina4
           return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
         end
 
-        # 12. Session binding -- a token minted for one session cannot be replayed
-        #     against another. Read the request session's OWN id: Tina4::Session
-        #     exposes get_session_id (NOT session_id -- reading session_id then
-        #     session.get("session_id") looked up a DATA key, never the id, so
-        #     binding silently never fired against a real session). A plain Hash
-        #     session exposes "session_id".
-        token_session_id = payload["session_id"]
-        if token_session_id
-          session = request.respond_to?(:session) ? request.session : nil
-          current_session_id =
-            if session.nil?
-              nil
-            elsif session.respond_to?(:session_id)
-              session.session_id
-            elsif session.respond_to?(:get_session_id)
-              session.get_session_id
-            elsif session.is_a?(Hash)
-              session["session_id"]
-            end
-
-          if current_session_id && token_session_id != current_session_id
-            return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
-          end
+        # 12. Session binding -- a token is accepted only on the session it was
+        #     minted for (see .session_binding_holds?).
+        unless session_binding_holds?(payload["session_id"], current_session_id(request))
+          return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
         end
 
         # 13. All checks passed.
         [request, response]
+      end
+
+      # The id of the session this request carries, or nil when it has none.
+      # Read through the session's OWN accessor, get_session_id (Tina4::Session
+      # and LazySession), never a data key: session.get("session_id") looks up
+      # stored data, which no framework code sets, so binding never fired. An
+      # ended session (destroyed, id cleared) has no id.
+      def current_session_id(request)
+        session = request.respond_to?(:session) ? request.session : nil
+        return nil unless session.respond_to?(:get_session_id)
+
+        sid = session.get_session_id.to_s
+        sid.empty? ? nil : sid
+      end
+
+      # Whether a form token's session_id claim fits the request's session id.
+      #
+      # A BOUND token (non-empty session_id) needs the request's id to resolve
+      # AND be equal: a missing or unloadable session must never switch the
+      # binding off.
+      #
+      # An UNBOUND token passes only when the request has no session at all.
+      # Frond binds every token it renders during a request to that request's
+      # session, and every dispatched request has one (a fresh session is kept
+      # by the _tina4_csrf marker, so a page rendered before the visitor had a
+      # session still posts back under the same id). An unbound token therefore
+      # comes only from a render outside a request or a hand-minted token, and
+      # accepting it on a request that has a session would let any visitor
+      # replay it against any other for its whole lifetime. With no session at
+      # all there is nothing to bind to, and Frond itself mints unbound tokens
+      # then, so the form keeps working.
+      def session_binding_holds?(token_session_id, current_id)
+        claim = token_session_id.to_s
+        return current_id.nil? if claim.empty?
+
+        !current_id.nil? && claim == current_id
       end
 
       # Auto-attach CsrfMiddleware when TINA4_CSRF is enabled in the environment.

@@ -69,7 +69,8 @@ RSpec.describe Tina4::CsrfMiddleware do
   #   query:   -> QUERY_STRING (so request.query parses it)
   #   route:   -> the matched Tina4::Route (request.route, read by the no_auth skip)
   #   session: -> a REAL Tina4::Session injected as the request's session
-  def build_request(method:, headers: {}, body: nil, query: {}, route: nil, session: nil)
+  #              (default: request_session, the one form_token binds to)
+  def build_request(method:, headers: {}, body: nil, query: {}, route: nil, session: request_session)
     query_string = (query || {}).map { |k, v| "#{k}=#{v}" }.join("&")
     env = {
       "REQUEST_METHOD" => method.to_s.upcase,
@@ -123,8 +124,26 @@ RSpec.describe Tina4::CsrfMiddleware do
     session
   end
 
+  # The REAL session a probe request carries unless a test passes its own.
+  # Every dispatched request has a session (Request#session creates one), and a
+  # valid form token is one bound to it, so form_token binds to this session's
+  # own id by default.
+  let(:request_session) { Tina4::Session.new({}) }
+
+  # A REAL session that has been ended: its id is cleared, so it resolves to none.
+  def ended_session
+    session = Tina4::Session.new({})
+    session.destroy
+    session
+  end
+
   def form_token(claims = {})
-    Tina4::Auth.get_token({ "type" => "form" }.merge(claims))
+    Tina4::Auth.get_token({ "type" => "form", "session_id" => request_session.get_session_id }.merge(claims))
+  end
+
+  # A form token with NO session_id claim, as a render outside a request mints.
+  def unbound_form_token
+    Tina4::Auth.get_token({ "type" => "form" })
   end
 
   def parsed_body(response)
@@ -404,19 +423,45 @@ RSpec.describe Tina4::CsrfMiddleware do
     expect(response.status_code).to eq(403)
   end
 
-  # ── 20. Token without session_id passes ───────────────────────
+  # ── 20. Token without session_id: binding cannot be skipped ───
 
-  it "accepts token without session_id claim (skips session binding)" do
+  it "rejects a token without a session_id claim on a request that has a session" do
     request = build_request(
       method: "POST",
-      body: { "formToken" => form_token },
+      body: { "formToken" => unbound_form_token },
       session: started_session("some-other-session"),
+    )
+    response = new_response
+
+    Tina4::CsrfMiddleware.before_csrf(request, response)
+    expect(response.status_code).to eq(403)
+    expect(parsed_body(response)["code"]).to eq("CSRF_INVALID")
+  end
+
+  it "accepts a token without a session_id claim on a request with no session" do
+    request = build_request(
+      method: "POST",
+      body: { "formToken" => unbound_form_token },
+      session: ended_session,
     )
     response = new_response
 
     result = Tina4::CsrfMiddleware.before_csrf(request, response)
     expect(result).to eq([request, response])
     expect(response.status_code).not_to eq(403)
+  end
+
+  it "rejects a bound token when the request session id cannot be resolved" do
+    request = build_request(
+      method: "POST",
+      body: { "formToken" => form_token },
+      session: ended_session,
+    )
+    response = new_response
+
+    Tina4::CsrfMiddleware.before_csrf(request, response)
+    expect(response.status_code).to eq(403)
+    expect(parsed_body(response)["code"]).to eq("CSRF_INVALID")
   end
 
   # ── 21. CSRF disabled via env false ───────────────────────────
@@ -580,7 +625,17 @@ RSpec.describe Tina4::CsrfMiddleware do
   it "a frond emitted form token passes csrf" do
     # TINA4_SECRET is set by the before hook; the Frond generator and the
     # middleware resolve the SAME signing material, so a real token validates.
-    token = Tina4::Frond.generate_form_jwt("")
+    # Rendered the way a page renders it: during a request (a GET on the same
+    # session), so Frond binds it to that session's id.
+    page = build_request(method: "GET")
+    page.env["tina4.request"] = page
+    Tina4::Frond.request_env = page.env
+    token = begin
+      Tina4::Frond.generate_form_jwt("")
+    ensure
+      Tina4::Frond.request_env = nil
+    end
+    expect(Tina4::Auth.valid_token(token)["session_id"]).to eq(request_session.get_session_id)
     request = build_request(method: "POST", body: { "formToken" => token })
     response = new_response
 

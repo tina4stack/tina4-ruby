@@ -178,8 +178,16 @@ RSpec.describe "Auth-token rules (ADR-0079)" do
       res.json({ user: req.user }, 200)
     end.middleware(Tina4::CsrfMiddleware)
 
+    # The form is rendered the way a page renders it: during a request on the
+    # user's own session, so the token is bound to that session.
+    Tina4::Router.get("/contract/form") do |_req, res|
+      res.html(Tina4::Frond.new.render_string("{{ form_token_value() }}"))
+    end
     cookie = session_cookie({ "token" => Tina4::Auth.get_token({ "user_id" => 11 }) })
-    status, _headers, body = call("POST", "/contract/csrf", body: { "formToken" => form_token }, cookie: cookie)
+    _status, _headers, page = call("GET", "/contract/form", cookie: cookie)
+    rendered = page.strip
+    expect(Tina4::Auth.valid_token(rendered)).to have_key("session_id")
+    status, _headers, body = call("POST", "/contract/csrf", body: { "formToken" => rendered }, cookie: cookie)
     expect(status).to eq(200), body
     expect(user_of(body)["user_id"]).to eq(11)
     status, = call("POST", "/contract/csrf", body: { "x" => 1 }, cookie: cookie)

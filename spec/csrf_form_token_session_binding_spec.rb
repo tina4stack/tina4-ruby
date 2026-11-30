@@ -52,6 +52,10 @@ RSpec.describe "CSRF form token session binding" do
     Tina4::Router.post("/save") do |_request, response|
       response.json({ saved: true })
     end
+    # A public form (contact, sign-up): no identity required, still CSRF-gated.
+    Tina4::Router.post("/contact") do |_request, response|
+      response.json({ sent: true })
+    end.no_auth
   end
 
   after(:each) do
@@ -150,6 +154,69 @@ RSpec.describe "CSRF form token session binding" do
 
     expect(first.post("/save", first_token)[0]).not_to eq(403)
     expect(second.post("/save", second_token)[0]).not_to eq(403)
+  end
+
+  # Ends the request's own session before CSRF runs, so the request reaches the
+  # check with a REAL Tina4::Session whose id no longer resolves (nil).
+  class CsrfBindingSessionEnder
+    def self.before_end_session(request, response)
+      request.session.destroy
+      [request, response]
+    end
+  end
+
+  def end_session_before_csrf
+    Tina4::Middleware.clear!
+    Tina4::Middleware.use(CsrfBindingSessionEnder)
+    Tina4::Middleware.use(Tina4::CsrfMiddleware)
+  end
+
+  def token_rendered_outside_a_request
+    token = Tina4::Frond.new.render_string("{{ form_token_value() }}").to_s.strip
+    expect(Tina4::Auth.valid_token(token)).not_to have_key("session_id")
+    token
+  end
+
+  it "refuses a bound token when the request's session id cannot be resolved" do
+    visitor = BindingBrowser.new(app)
+    token = rendered_token(visitor)
+    end_session_before_csrf
+
+    expect(visitor.post("/contact", token)[0]).to eq(403)
+  end
+
+  it "refuses an unbound token on a request that has a session" do
+    visitor = BindingBrowser.new(app)
+    visitor.get("/login")
+    token = token_rendered_outside_a_request
+
+    expect(visitor.post("/contact", token)[0]).to eq(403)
+  end
+
+  it "passes an unbound token on a request that has no session" do
+    visitor = BindingBrowser.new(app)
+    token = token_rendered_outside_a_request
+    end_session_before_csrf
+
+    expect(visitor.post("/contact", token)[0]).to eq(200)
+  end
+
+  it "passes the normal form round trip: render on GET, post back with the cookie" do
+    visitor = BindingBrowser.new(app)
+    token = rendered_token(visitor, "/fresh")
+
+    expect(visitor.post("/contact", token)[0]).to eq(200)
+  end
+
+  it "lets any token through unchanged when TINA4_CSRF=false" do
+    attacker = BindingBrowser.new(app)
+    victim = BindingBrowser.new(app)
+    stolen = rendered_token(attacker)
+    victim.get("/login")
+    ENV["TINA4_CSRF"] = "false"
+
+    expect(victim.post("/save", stolen)[0]).to eq(200)
+    expect(victim.post("/save", token_rendered_outside_a_request)[0]).to eq(200)
   end
 
   it "leaves a render after the request unbound" do
