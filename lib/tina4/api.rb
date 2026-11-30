@@ -157,36 +157,33 @@ module Tina4
       execute(uri, request)
     end
 
-    def post(path, body: nil, content_type: "application/json")
+    # POST/PUT/PATCH Content-Type precedence: an explicit `content_type:` wins;
+    # when omitted (nil) the Content-Type configured in the client's headers
+    # applies, and that is application/json unless the caller configured another.
+    def post(path, body: nil, content_type: nil)
       uri = build_uri(path)
       request = Net::HTTP::Post.new(uri)
-      if body
-        request.body = body.is_a?(String) ? body : JSON.generate(body)
-        request["Content-Type"] = content_type
-      end
+      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
       apply_headers(request, {})
+      request["Content-Type"] = content_type if body && content_type
       execute(uri, request)
     end
 
-    def put(path, body: nil, content_type: "application/json")
+    def put(path, body: nil, content_type: nil)
       uri = build_uri(path)
       request = Net::HTTP::Put.new(uri)
-      if body
-        request.body = body.is_a?(String) ? body : JSON.generate(body)
-        request["Content-Type"] = content_type
-      end
+      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
       apply_headers(request, {})
+      request["Content-Type"] = content_type if body && content_type
       execute(uri, request)
     end
 
-    def patch(path, body: nil, content_type: "application/json")
+    def patch(path, body: nil, content_type: nil)
       uri = build_uri(path)
       request = Net::HTTP::Patch.new(uri)
-      if body
-        request.body = body.is_a?(String) ? body : JSON.generate(body)
-        request["Content-Type"] = content_type
-      end
+      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
       apply_headers(request, {})
+      request["Content-Type"] = content_type if body && content_type
       execute(uri, request)
     end
 
@@ -310,7 +307,7 @@ module Tina4
       self
     end
 
-    def send_request(method = "GET", path = "", body: nil, content_type: "application/json")
+    def send_request(method = "GET", path = "", body: nil, content_type: nil)
       case method.upcase
       when "GET"    then get(path)
       when "POST"   then post(path, body: body, content_type: content_type)
