@@ -232,9 +232,10 @@ RSpec.describe "Built-in server on the wire", :slow do
       expect(h(response, "allow")).to include("GET")
     end
 
-    it "decodes PATH_INFO the way the previous built-in server (and PHP) did" do
+    it "keeps PATH_INFO as sent, as Puma and PHP do, and the router decodes the parameter" do
       response = roundtrip("GET /path/a%20b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
       expect(response[:status]).to eq(200)
+      expect(JSON.parse(response[:body])["path_info"]).to eq("/path/a%20b")
       expect(JSON.parse(response[:body])["name"]).to eq("a b")
     end
 
