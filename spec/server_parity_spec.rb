@@ -57,6 +57,10 @@ RSpec.describe Tina4::WebServer do
 
   describe "#handle" do
     it "dispatches a Rack env through the app and returns the real /health response" do
+      # /health reports the version in debug only (ADR-0078); pin debug so the
+      # version parity below is deterministic, and restore it afterwards.
+      saved_debug = ENV.key?("TINA4_DEBUG") ? ENV["TINA4_DEBUG"] : :absent
+      ENV["TINA4_DEBUG"] = "true"
       # /health is only routed when Health.register! has run (the CLI does this
       # on boot). Register it so the dispatch exercises the real endpoint.
       Tina4::Health.register!
@@ -89,6 +93,8 @@ RSpec.describe Tina4::WebServer do
       expect(payload["status"]).to eq("ok")
       expect(payload["framework"]).to eq("tina4-ruby")
       expect(payload["version"]).to eq(Tina4::VERSION)
+    ensure
+      saved_debug == :absent ? ENV.delete("TINA4_DEBUG") : ENV["TINA4_DEBUG"] = saved_debug
     end
   end
 

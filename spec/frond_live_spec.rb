@@ -143,6 +143,48 @@ RSpec.describe "Tina4::Frond {% live %} blocks" do
     end
   end
 
+  # -- the real route --------------------------------------------------------
+
+  describe "GET /__frond/live/{name} through the real dispatch pipeline" do
+    # The route is always on, so its 404 must not reflect the (URL-decoded)
+    # name as markup. PHP and Python answer it as text/plain; Ruby answered
+    # text/html, so /__frond/live/<img src=x onerror=...> came back as live
+    # HTML on the app's own origin.
+    before do
+      Tina4::Router.clear!
+      Tina4::Frond.register_live_endpoint!
+    end
+
+    after { Tina4::Router.clear! }
+
+    def dispatch(path)
+      env = {
+        "REQUEST_METHOD" => "GET", "PATH_INFO" => path, "QUERY_STRING" => "",
+        "SERVER_NAME" => "localhost", "SERVER_PORT" => "7147", "REMOTE_ADDR" => "203.0.113.9",
+        "rack.input" => StringIO.new(""), "rack.errors" => $stderr, "rack.url_scheme" => "http"
+      }
+      status, headers, body = Tina4::RackApp.new.call(env)
+      text = +""
+      body.each { |chunk| text << chunk }
+      [status, (headers["content-type"] || headers["Content-Type"]).to_s, text]
+    end
+
+    it "an unknown live name is echoed as plain text never as html" do
+      status, content_type, _body = dispatch("/__frond/live/%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E")
+      expect(status).to eq(404)
+      expect(content_type).to start_with("text/plain")
+    end
+
+    it "a rendered fragment is still served as html" do
+      engine.render_string('{% live "cart" poll 5 %}<b>{{ count }}</b>{% endlive %}', { "count" => 1 })
+      Tina4::Frond.live_source("cart", ->(_r) { { "count" => 7 } })
+      status, content_type, body = dispatch("/__frond/live/cart")
+      expect(status).to eq(200)
+      expect(content_type).to start_with("text/html")
+      expect(body).to include("<b>7</b>")
+    end
+  end
+
   # -- push_live -------------------------------------------------------------
 
   describe "push_live" do
