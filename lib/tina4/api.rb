@@ -49,6 +49,17 @@ module Tina4
   API_KEEP_ON_CROSS_ORIGIN = %w[user-agent accept accept-encoding accept-language
                                 content-type content-length].freeze
 
+  # A header field name must be an RFC 9110 token. Net::HTTP writes a name
+  # verbatim, so a CR/LF in it would add a header line of the caller's choosing.
+  API_HEADER_NAME = /\A[!\#$%&'*+.^_`|~0-9A-Za-z-]+\z/
+
+  # CR and LF end a header line and NUL truncates it in many parsers: none may
+  # appear in a header value. Checked here rather than left to Net::HTTP.
+  API_HEADER_VALUE_FORBIDDEN = /[\r\n\0]/
+
+  # The redirects that keep the method and body on the next hop.
+  API_BODY_PRESERVING_REDIRECTS = [307, 308].freeze
+
   # A curated extension -> MIME map for guessing a multipart part's Content-Type
   # from its filename (Ruby core ships no mimetypes db, and pulling one in would
   # break the zero-dependency promise). tina4: a small built-in map covering the
@@ -150,41 +161,30 @@ module Tina4
       end
     end
 
+    # Every verb refuses a header that could split the header block (see
+    # check_header!) with the normal error result; nothing is sent.
     def get(path, params: {})
       uri = build_uri(path, params)
       request = Net::HTTP::Get.new(uri)
       apply_headers(request, {})
       execute(uri, request)
+    rescue APIHeaderError => e
+      error_response(e.message)
     end
 
     # POST/PUT/PATCH Content-Type precedence: an explicit `content_type:` wins;
     # when omitted (nil) the Content-Type configured in the client's headers
     # applies, and that is application/json unless the caller configured another.
     def post(path, body: nil, content_type: nil)
-      uri = build_uri(path)
-      request = Net::HTTP::Post.new(uri)
-      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
-      apply_headers(request, {})
-      request["Content-Type"] = content_type if body && content_type
-      execute(uri, request)
+      send_with_body(Net::HTTP::Post, path, body, content_type)
     end
 
     def put(path, body: nil, content_type: nil)
-      uri = build_uri(path)
-      request = Net::HTTP::Put.new(uri)
-      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
-      apply_headers(request, {})
-      request["Content-Type"] = content_type if body && content_type
-      execute(uri, request)
+      send_with_body(Net::HTTP::Put, path, body, content_type)
     end
 
     def patch(path, body: nil, content_type: nil)
-      uri = build_uri(path)
-      request = Net::HTTP::Patch.new(uri)
-      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
-      apply_headers(request, {})
-      request["Content-Type"] = content_type if body && content_type
-      execute(uri, request)
+      send_with_body(Net::HTTP::Patch, path, body, content_type)
     end
 
     def delete(path, body: nil)
@@ -193,6 +193,8 @@ module Tina4
       request.body = body.is_a?(String) ? body : JSON.generate(body) if body
       apply_headers(request, {})
       execute(uri, request)
+    rescue APIHeaderError => e
+      error_response(e.message)
     end
 
     # POST a multipart/form-data body — a file plus optional text fields.
@@ -243,16 +245,7 @@ module Tina4
       body = build_multipart_body(boundary, field_name, upload_name, content,
                                   part_content_type, extra_fields)
 
-      uri = build_uri(path)
-      request = Net::HTTP::Post.new(uri)
-      request.body = body
-      # Apply the client default headers (auth, etc.) FIRST, then force the
-      # multipart Content-Type so it wins over the default application/json,
-      # then any per-call headers last (parity with the Python master's order).
-      apply_headers(request, {})
-      request["Content-Type"] = "multipart/form-data; boundary=#{boundary}"
-      headers.each { |key, value| request[key] = value }
-      execute(uri, request)
+      send_multipart(path, boundary, body, headers)
     end
 
     # Stream a GET response body to dest_path in chunks.
@@ -275,9 +268,10 @@ module Tina4
       headers["Cookie"] = cookie if @cookies_enabled && cookie
       headers = origin_headers(uri, headers)
 
-      return download_via_transport(uri, headers, dest_path) if @transport
-
       begin
+        headers.each { |key, value| check_header!(key, value) }
+        return download_via_transport(uri, headers, dest_path) if @transport
+
         result = network_call("GET", uri, headers, nil, stream_to: dest_path)
         code = result[:status]
         if result[:path]
@@ -470,20 +464,7 @@ module Tina4
         raise APIStreamError.new(e.message)
       end
 
-      request = request_class.new(uri)
-      apply_headers(request, headers || {})
-      cookie = cookie_header
-      request["Cookie"] = cookie if @cookies_enabled && cookie
-      unless same_origin?(uri, URI.parse(@base_url))
-        request.delete("Authorization")
-        request.delete("Cookie")
-      end
-      if body
-        request.body = body.is_a?(String) ? body : JSON.generate(body)
-        request["Content-Type"] = content_type if content_type
-      elsif content_type
-        request["Content-Type"] = content_type
-      end
+      request = build_stream_request(request_class, uri, headers, body, content_type)
 
       # ADR-0060: connect_timeout (else TINA4_API_CONNECT_TIMEOUT, else 10s)
       # bounds establishment and raises Net::OpenTimeout; timeout (else
@@ -526,6 +507,25 @@ module Tina4
       raise APIStreamTimeoutError, "stream exceeded its total timeout of #{total_bound}s"
     end
 
+    # The Net::HTTP request for one stream: client headers, per-call headers,
+    # the cookie jar and the body. A header that could split the header block
+    # raises APIStreamError, the stream's error contract, before any connect.
+    def build_stream_request(request_class, uri, headers, body, content_type)
+      request = request_class.new(uri)
+      apply_headers(request, headers || {})
+      cookie = cookie_header
+      request["Cookie"] = cookie if @cookies_enabled && cookie
+      unless same_origin?(uri, URI.parse(@base_url))
+        request.delete("Authorization")
+        request.delete("Cookie")
+      end
+      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
+      set_header(request, "Content-Type", content_type) if content_type
+      request
+    rescue APIHeaderError => e
+      raise APIStreamError.new(e.message)
+    end
+
     # A positive number of seconds from an env var; anything else falls back.
     def stream_env_seconds(name, fallback)
       seconds = Float(ENV[name].to_s.strip, exception: false)
@@ -548,8 +548,54 @@ module Tina4
 
     def apply_headers(request, extra_headers)
       configured_headers(request.uri).merge(extra_headers).each do |key, value|
-        request[key] = value
+        set_header(request, key, value)
       end
+    end
+
+    # POST/PUT/PATCH: JSON-encode a non-String body, apply the client headers, then
+    # label it with an explicit content_type (which beats the configured one).
+    def send_with_body(request_class, path, body, content_type)
+      uri = build_uri(path)
+      request = request_class.new(uri)
+      request.body = body.is_a?(String) ? body : JSON.generate(body) if body
+      apply_headers(request, {})
+      set_header(request, "Content-Type", content_type) if body && content_type
+      execute(uri, request)
+    rescue APIHeaderError => e
+      error_response(e.message)
+    end
+
+    # Send an assembled multipart body. The client default headers (auth, etc.)
+    # go FIRST, then the multipart Content-Type so it wins over the default
+    # application/json, then any per-call headers last (parity with the Python
+    # master's order).
+    def send_multipart(path, boundary, body, headers)
+      uri = build_uri(path)
+      request = Net::HTTP::Post.new(uri)
+      request.body = body
+      apply_headers(request, {})
+      request["Content-Type"] = "multipart/form-data; boundary=#{boundary}"
+      headers.each { |key, value| set_header(request, key, value) }
+      execute(uri, request)
+    rescue APIHeaderError => e
+      error_response(e.message)
+    end
+
+    # Set one header on a Net::HTTP request once check_header! accepts it.
+    def set_header(request, key, value)
+      check_header!(key, value)
+      request[key] = value
+    end
+
+    # Raise APIHeaderError unless the name is an RFC 9110 token and the value
+    # (each element, for an Array) holds no CR, LF or NUL. The value is never
+    # echoed: it may be a credential.
+    def check_header!(key, value)
+      name = key.to_s.b
+      raise APIHeaderError, "refused header: invalid name #{name.inspect}" unless name.match?(API_HEADER_NAME)
+      return unless Array(value).any? { |item| item.to_s.b.match?(API_HEADER_VALUE_FORBIDDEN) }
+
+      raise APIHeaderError, "refused header #{name}: CR, LF and NUL are not allowed in a value"
     end
 
     # Headers configured on the client belong to its base origin, like the
@@ -641,17 +687,15 @@ module Tina4
         resp_headers = {}
         body_string = nil
         wrote_file = false
-        location = nil
-        redirect_code = nil
+        next_uri = nil
 
         http.start do |conn|
           conn.request(request) do |response|
             status = response.code.to_i
             resp_headers = response.to_hash
-            if API_REDIRECT_STATUSES.include?(status) && remaining.positive? && response["location"]
+            if remaining.positive? &&
+               (next_uri = redirect_target(status, current_uri, response["location"], current_method, current_body))
               response.read_body { |_chunk| } # drain (and discard) the redirect body
-              location = response["location"]
-              redirect_code = status
             else
               store_cookies(response.get_fields("Set-Cookie"))
               if stream_to && (200..299).cover?(status)
@@ -681,16 +725,15 @@ module Tina4
           end
         end
 
-        if location
-          new_uri = URI.join(current_uri.to_s, location)
-          current_headers = keep_cross_origin(current_headers) unless same_origin?(current_uri, new_uri)
+        if next_uri
+          current_headers = keep_cross_origin(current_headers) unless same_origin?(current_uri, next_uri)
           # 301/302/303 downgrade a non-GET/HEAD to GET and drop the body
           # (matches urllib); 307/308 preserve method + body.
-          if [301, 302, 303].include?(redirect_code) && !%w[GET HEAD].include?(current_method)
+          if [301, 302, 303].include?(status) && !%w[GET HEAD].include?(current_method)
             current_method = "GET"
             current_body = nil
           end
-          current_uri = new_uri
+          current_uri = next_uri
           remaining -= 1
           next
         end
@@ -713,10 +756,30 @@ module Tina4
               end
       request = klass.new(uri)
       headers.each do |key, value|
-        request[key] = value.is_a?(Array) ? value.first : value
+        set_header(request, key, value.is_a?(Array) ? value.first : value)
       end
       request.body = body if body && !%w[GET HEAD].include?(method)
       request
+    end
+
+    # The URI of the next hop, or nil when the response is not a redirect to
+    # follow and goes back to the caller as it is. Two hops are never followed:
+    # https -> http, which would send the request (and any credential the
+    # caller set for the target) in cleartext, and a 307/308 that would resend
+    # a request body to a different origin than the caller addressed.
+    def redirect_target(status, current_uri, location, method, body)
+      return nil unless API_REDIRECT_STATUSES.include?(status) && location
+
+      target = URI.join(current_uri.to_s, location)
+      return nil if current_uri.scheme.to_s.casecmp?("https") && target.scheme.to_s.casecmp?("http")
+      return target unless API_BODY_PRESERVING_REDIRECTS.include?(status) && sends_body?(method, body)
+
+      same_origin?(current_uri, target) ? target : nil
+    end
+
+    # True when a request with this method and body puts a body on the wire.
+    def sends_body?(method, body)
+      !body.nil? && !body.to_s.empty? && !%w[GET HEAD].include?(method)
     end
 
     # Invoke a user-injected transport and normalize its result into an
@@ -887,6 +950,11 @@ module Tina4
   # TimeoutError, and deliberately NOT an APIStreamError: callers such as
   # AiClient treat APIStreamError as an HTTP status failure.
   class APIStreamTimeoutError < Timeout::Error; end
+
+  # A header name or value that could split the request's header block. The
+  # verbs turn it into their normal error result (status 0, nothing sent) and
+  # the stream_* calls into an APIStreamError; it never reaches a caller.
+  class APIHeaderError < ArgumentError; end
 
   class APIResponse
     attr_reader :status, :body, :headers, :error, :path
