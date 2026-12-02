@@ -162,7 +162,7 @@ module Tina4
       return nil unless idx
 
       driver = @driver_factory.call
-      driver.connect(@connection_string, username: @username, password: @password)
+      driver.connect(@connection_string, username: @username, password: @password) if @connection_string
       @drivers[idx] = driver
       @owners[idx] = Thread.current
       driver
@@ -650,10 +650,8 @@ module Tina4
         connect
         @pool = ConnectionPool.new(
           @pool_size,
-          driver_factory: method(:create_driver),
-          connection_string: driver_connection_string,
-          username: @username,
-          password: @password,
+          driver_factory: method(:open_pooled_driver),
+          connection_string: nil, # the factory connects
           seed: (@connect_error ? nil : @driver)
         )
       else
@@ -668,6 +666,7 @@ module Tina4
     def connect
       @driver.connect(driver_connection_string, username: @username, password: @password)
       @connected = true
+      @closed = false
 
       # Push the resolved autocommit setting down to the driver when it exposes a
       # native toggle (default ON — see @autocommit in #initialize). The
@@ -698,6 +697,7 @@ module Tina4
 
     def close
       if @pool
+        @closed = true
         @pool.close_all
       elsif @driver && @connected
         @driver.close
@@ -718,9 +718,9 @@ module Tina4
       return active if active
 
       # Fail with the REAL reason, at the point of use. Without this the caller
-      # gets a nil dereference from deep inside the driver and has to guess. (A
-      # pool retries its connect on the next borrow instead.)
-      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error && !@pool
+      # gets a nil dereference from deep inside the driver and has to guess.
+      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error
+      raise_if_closed
 
       if @pool
         @pool.peek
@@ -1641,10 +1641,30 @@ module Tina4
     # Borrow a connection for this thread, waiting for one if all are lent out.
     # A single connection that failed to open raises its real cause first.
     def lend_driver
-      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error && !@pool
+      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error
 
+      raise_if_closed
       reopen_after_fork unless @pool
       lender.checkout
+    end
+
+    # A closed pool stays closed: it never quietly reopens connections a
+    # shutdown just closed (the single connection's closed driver refuses too).
+    def raise_if_closed
+      raise Tina4::DatabaseConnectionError, "Database is closed (#{@driver_name})" if @closed && @pool
+    end
+
+    # A pooled connection opened after the first: connected through the same
+    # path as the first, so a failure is logged and raised without credentials.
+    def open_pooled_driver
+      driver = create_driver
+      driver.connect(driver_connection_string, username: @username, password: @password)
+      driver.autocommit = @autocommit if driver_implements?(driver, :autocommit=)
+      driver
+    rescue Tina4::DatabaseConnectionError
+      raise
+    rescue StandardError => e
+      raise Tina4::DatabaseConnectionError, "Database connection failed (#{@driver_name}): "                                             "#{e.class}: #{scrub_connection_string(e.message)}"
     end
 
     # The single connection a forked child left is reopened on first use.
@@ -1692,7 +1712,7 @@ module Tina4
     end
 
     private :with_operation_driver, :release_transaction_driver, :lender, :lend_driver,
-            :reopen_after_fork, :single_connection_only?
+            :reopen_after_fork, :single_connection_only?, :raise_if_closed, :open_pooled_driver
 
     private
 

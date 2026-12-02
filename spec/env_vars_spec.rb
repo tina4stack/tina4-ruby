@@ -756,12 +756,12 @@ RSpec.describe "TINA4 environment variables (v3.12.4 parity)" do
 
   # ── TINA4_DB_POOL ──────────────────────────────────────────────────
   describe "TINA4_DB_POOL" do
-    it "defaults to single connection (pool_size 0)" do
+    it "defaults to a pool of 10 (ADR-0074)" do
       Dir.mktmpdir do |dir|
         db_path = File.join(dir, "p.db")
         with_env("TINA4_DB_POOL" => nil) do
           db = Tina4::Database.new("sqlite:///#{db_path}")
-          expect(db.instance_variable_get(:@pool_size)).to eq(0)
+          expect(db.instance_variable_get(:@pool_size)).to eq(10)
           db.close
         end
       end

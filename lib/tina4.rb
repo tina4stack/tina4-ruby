@@ -1002,15 +1002,9 @@ module Tina4
         safe_url = Tina4::DatabaseUrl.without_credentials(db_url)
         begin
           database = bind_database(Tina4::Database.new(db_url))
-          if database.pool
-            # Pooled mode connects lazily on first use, so `connected` is true
-            # before anything has connected. Say what is actually known: the pool
-            # exists. Verifying a connection here would change boot behaviour
-            # (an unreachable database would cost a connect timeout at boot);
-            # the first query reports a failure with its cause instead.
-            Tina4::Log.info("Database pool configured (#{database.pool_size} connections, " \
-                            "not yet connected - connects on first use): #{safe_url}")
-          elsif !database.connected
+          # A pool opens its first connection at construction exactly as the
+          # single connection does (ADR-0074), so both report the same way.
+          if !database.connected
             # Database.new logs-and-degrades on a failed connect instead of
             # raising, so only claim a connection the database itself reports.
             Tina4::Log.warning("Database not connected: #{safe_url}")

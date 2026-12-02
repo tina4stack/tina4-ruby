@@ -65,26 +65,40 @@ RSpec.describe Tina4::Database, "pool transaction atomicity" do
       expect(n).to eq(3), "commit() persisted only #{n} of 3 rows under pool=4"
     end
 
-    it "releases the driver pin after commit (round-robin resumes)" do
+    # Every connection another thread can borrow at once: the whole pool, when
+    # nothing is pinned. A short TINA4_DB_POOL_TIMEOUT turns a still-pinned
+    # connection into a fast failure instead of a 30s wait.
+    def borrowable_from_another_thread
+      before = ENV["TINA4_DB_POOL_TIMEOUT"]
+      ENV["TINA4_DB_POOL_TIMEOUT"] = "0.3"
+      Thread.new do
+        borrowed = Array.new(4) { db.checkout }
+        borrowed.each { |driver| db.checkin(driver) }
+        borrowed
+      rescue Tina4::DatabasePoolExhausted
+        []
+      end.value
+    ensure
+      before.nil? ? ENV.delete("TINA4_DB_POOL_TIMEOUT") : ENV["TINA4_DB_POOL_TIMEOUT"] = before
+    end
+
+    it "releases the driver pin after commit (the connection is lendable again)" do
       db.start_transaction
       pinned_during = db.current_driver
       expect(db.current_driver.equal?(pinned_during)).to be true
       db.commit
 
-      seen = []
-      8.times { seen << db.current_driver.object_id }
-      expect(seen.uniq.length).to be > 1,
-        "after commit() the pin was not released — current_driver never rotated"
+      expect(borrowable_from_another_thread).to include(pinned_during),
+        "after commit() the pin was not released - the connection could not be lent again"
     end
 
-    it "releases the driver pin after rollback (round-robin resumes)" do
+    it "releases the driver pin after rollback (the connection is lendable again)" do
       db.start_transaction
+      pinned_during = db.current_driver
       db.rollback
 
-      seen = []
-      8.times { seen << db.current_driver.object_id }
-      expect(seen.uniq.length).to be > 1,
-        "after rollback() the pin was not released — current_driver never rotated"
+      expect(borrowable_from_another_thread).to include(pinned_during),
+        "after rollback() the pin was not released - the connection could not be lent again"
     end
 
     it "pins to the same driver for every call inside a transaction" do
