@@ -1057,8 +1057,8 @@ module Tina4
 
     # Load every route/API/ORM file. A file that fails to load - any error
     # Ruby raises while loading it, a SyntaxError or LoadError included - is
-    # logged and marked in data/.broken, and discovery moves on. With
-    # strict: true (the boot pass outside debug, ADR-0109) it raises
+    # logged and marked (Router.record_broken_route_import), and discovery
+    # moves on. With strict: true (the boot pass outside debug, ADR-0109) it raises
     # Tina4::DiscoveryError instead, naming the file, with the original error
     # as its cause.
     def auto_discover(root_dir, strict: false)
