@@ -85,6 +85,10 @@ module Tina4
         @connection.nil? || @connection.status == PG::CONNECTION_BAD
       end
 
+      # The owning Database's connect hooks (one shared Array), replayed on a
+      # connection this driver re-opens after the server dropped it (ADR-0110).
+      attr_writer :connect_hooks
+
       def reconnect
         begin
           @connection&.close
@@ -92,18 +96,65 @@ module Tina4
           # already gone
         end
         @connection = nil
+        @hooks_owed = true
         cs, user, pass = @connect_args
         connect(cs, username: user, password: pass)
+        Tina4::Log.warning("PostgreSQL connection was closed by the server - reconnected.")
+        replay_connect_hooks
+      end
+
+      # Run the connect hooks on a connection a reconnect just opened, before
+      # any statement runs on it: session state (SET, set_config) does not
+      # survive a reconnect otherwise (ADR-0110, tina4-python#337). A hook that
+      # fails closes the new connection again, so the next statement reconnects
+      # and replays them afresh instead of running on a session without its
+      # state.
+      def replay_connect_hooks
+        return unless @hooks_owed
+
+        begin
+          (@connect_hooks || []).each { |hook| hook.call(self) }
+        rescue StandardError
+          begin
+            @connection&.close
+          rescue StandardError
+            nil
+          end
+          @connection = nil
+          raise
+        end
+        @hooks_owed = false
+      end
+
+      # The SERVER's transaction status from the last ReadyForQuery - a local
+      # read, no round trip. A transaction opened with raw SQL ("BEGIN")
+      # leaves @in_transaction false but is not idle here.
+      def connection_idle?
+        !@connection.nil? && @connection.transaction_status == PG::PQTRANS_IDLE
       end
 
       def exec_with_reconnect
         reconnect if !@in_transaction && connection_dead?
+        # Read before the statement: once the link is gone it is unknown.
+        idle = connection_idle?
         begin
           yield
         rescue PG::Error => e
           # A real SQL error leaves the link OK; only a dropped link outside an
           # explicit transaction is reconnected and retried once.
           raise e if @in_transaction || !connection_dead?
+
+          unless idle && Tina4::DatabaseAdapter.reconnect_retry?
+            # Uncommitted work went down with the old link (a raw BEGIN), or
+            # TINA4_DB_RECONNECT_RETRY=false: heal the link now, but the
+            # caller sees the error - nothing is re-run on its own (ADR-0110).
+            begin
+              reconnect
+            rescue StandardError
+              # the next statement's pre-check retries the reconnect
+            end
+            raise e
+          end
 
           reconnect
           yield
