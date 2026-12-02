@@ -400,6 +400,57 @@ RSpec.describe "Tina4 migration contract (feature 15)" do
     end
   end
 
+  # ── engine-ddl-through-the-public-factory (ADR-0109, tina4-nodejs#227) ──
+  #
+  # Node chose the tracking-table DDL by the adapter's class NAME and unwrapped
+  # the cache wrapper only when that name was exactly "CachedDatabaseAdapter";
+  # the published bundle renamed it, so every PostgreSQL app got SQLite DDL.
+  # The suites drove raw adapters, never the factory, and stayed green. Ruby
+  # reads the canonical engine (get_database_type) through the SAME object an
+  # app holds - Tina4::Database, query cache ON - and this locks that in on the
+  # real engines: the ledger is created FRESH with the engine's own
+  # auto-increment id and the migration applies.
+  {
+    "postgres" => lambda { |db|
+      db.fetch_one("SELECT column_default AS d FROM information_schema.columns "                    "WHERE table_name = 'tina4_migration' AND column_name = 'id'")[:d].to_s
+        .start_with?("nextval(")
+    },
+    "mysql" => lambda { |db|
+      db.fetch_one("SELECT EXTRA AS x FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "                    "AND TABLE_NAME = 'tina4_migration' AND COLUMN_NAME = 'id'")[:x].to_s.include?("auto_increment")
+    },
+    "mssql" => lambda { |db|
+      db.fetch_one("SELECT COLUMNPROPERTY(OBJECT_ID('tina4_migration'), 'id', 'IsIdentity') AS i")[:i].to_i == 1
+    }
+  }.each do |engine, engine_id_column|
+    it "tracking_table_uses_engine_ddl_through_the_public_factory (#{engine})" do
+      previous = ENV["TINA4_DB_CACHE"]
+      ENV["TINA4_DB_CACHE"] = "true"
+      db = nil
+      table = "a2rb_factory_#{engine}"
+      begin
+        db = send(engine == "postgres" ? "pg_or_skip" : "#{engine}_or_skip")
+        expect(db.get_database_type.to_s).to start_with(engine == "postgres" ? "postgres" : engine)
+        db.execute("DROP TABLE #{table}") if db.table_exists?(table)
+        db.execute("DROP TABLE tina4_migration") if db.table_exists?("tina4_migration")
+        write_migration("000001_#{table}.sql", "CREATE TABLE #{table} (id INTEGER PRIMARY KEY, name VARCHAR(20))")
+
+        results = Tina4::Migration.new(db, migrations_dir: @mig_dir).migrate
+        expect(results.map { |r| r[:status] }).to eq(["success"]), results.inspect
+        expect(db.table_exists?(table)).to be true
+        expect(engine_id_column.call(db)).to be(true), "tina4_migration.id does not carry #{engine}'s auto-increment DDL"
+      ensure
+        begin
+          db&.execute("DROP TABLE #{table}") if db&.table_exists?(table)
+          clean_ledger_row(db, "000001_#{table}.sql") if db
+        rescue StandardError
+          nil
+        end
+        db&.close
+        previous.nil? ? ENV.delete("TINA4_DB_CACHE") : ENV["TINA4_DB_CACHE"] = previous
+      end
+    end
+  end
+
   it "should_skip_create_table does NOT skip on sqlite/postgres (IF NOT EXISTS engines)" do
     db = Tina4::Database.new("sqlite://:memory:")
     begin
