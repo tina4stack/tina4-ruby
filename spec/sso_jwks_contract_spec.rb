@@ -12,6 +12,9 @@
 # OpenSSL, the discovery document, JWKS, token and UserInfo endpoints are served
 # by a real TCPServer speaking HTTP on a loopback socket, every token carries a
 # real signature, and the Tina4 Session is a real file Session.
+#
+# Sso delegates the verification to Tina4::JwksVerifier (lib/tina4/sso_jwks.rb), so
+# this spec is that class's test: every case below runs through JwksVerifier#verify.
 
 require "spec_helper"
 require "openssl"
