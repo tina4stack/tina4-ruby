@@ -1678,6 +1678,15 @@ module Tina4
       nil
     end
 
+    # Exit non-zero, writing nothing, when +name+ is unusable for +what+.
+    def refuse_bad_name!(what, name)
+      problem = name_problem(what, name)
+      return unless problem
+
+      warn "  Cannot generate #{what}: #{problem}. Nothing was written."
+      exit 1
+    end
+
     def written_state
       @written_state ||= { files: [], dirs: [] }
     end
@@ -1801,10 +1810,7 @@ module Tina4
       end
 
       name = no_name_generators.include?(what) ? "" : argv.shift
-      if (problem = name_problem(what, name))
-        warn "  Cannot generate #{what}: #{problem}. Nothing was written."
-        exit 1
-      end
+      refuse_bad_name!(what, name)
       flags, _positional = parse_flags(argv)
 
       json_mode = flags.delete("json") ? true : false
