@@ -47,19 +47,20 @@ module Tina4
       seconds <= 0 ? nil : seconds
     end
 
-    # `existing:` lends an already-open driver instead of opening connections -
+    # `source:` lends the driver a block returns instead of opening connections -
     # the single-connection mode (pool 0) is a pool of exactly that one driver,
     # LENT like any other (ADR-0074). It used to be shared, so a concurrent
     # request's statement ran inside another request's open transaction and its
     # auto-commit committed that transaction (tina4-nodejs#231). With no factory
     # a discarded driver is kept: there is nothing to reopen it with.
-    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, existing: nil)
+    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil)
       @pool_size = pool_size
       @driver_factory = driver_factory
       @connection_string = connection_string
       @username = username
       @password = password
-      @drivers = existing ? existing.dup : Array.new(pool_size)  # nil slots — lazy creation
+      @source = source
+      @drivers = Array.new(pool_size)  # nil slots — lazy creation
       @index = 0
       @owners = {}
       @mutex = Mutex.new
@@ -143,6 +144,8 @@ module Tina4
         idx = @index
         @index = (@index + 1) % @pool_size
         next if @owners.key?(idx)
+        # The single connection is whatever driver the Database holds now.
+        @drivers[idx] = @source.call if @source
         unless @drivers[idx]
           next unless @driver_factory
 
@@ -577,7 +580,7 @@ module Tina4
         @pool = nil
         @driver = create_driver
         connect
-        @single_lease = ConnectionPool.new(1, driver_factory: nil, connection_string: nil, existing: [@driver])
+        @single_lease = ConnectionPool.new(1, driver_factory: nil, connection_string: nil, source: -> { @driver })
       end
     end
 
