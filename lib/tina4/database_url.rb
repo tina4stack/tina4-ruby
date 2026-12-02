@@ -103,16 +103,22 @@ module Tina4
                     "or an '@' appears outside the user:password part (percent-encode it as %40). " \
                     "The URL itself is not shown because it can contain a password."
 
-    # Credential KEYWORDS in the two keyword=value forms that carry one: the
-    # ODBC connection string (";"-separated) and the libpq/JDBC query string
-    # ("&"-separated). A braced value is matched FIRST because an ODBC value
-    # containing ";" must be braced - stopping at the ";" would leave the tail
-    # of the password in the output, which is exactly the bug shape this file
-    # exists to close.
+    # A secret-valued KEY (ADR-0113): one named, case-insensitively, password,
+    # pass, pwd, passwd or sslpassword, or one whose name contains password,
+    # secret or token (api_token, client_secret, ...). The same rule in all four
+    # frameworks. A key is only matched whole: "bypass" and "passfile" are not
+    # secret-valued, and sslmode, application_name and charset stay visible.
+    SECRET_KEY = /pass|pwd|passwd|[\w.\-]*?(?:password|secret|token)[\w.\-]*/i.freeze
+
+    # Secret-valued keywords in the two keyword=value forms a connection string
+    # uses: the ODBC connection string (";"-separated) and a URL query or a
+    # libpq conninfo ("&"-separated). The key is kept and its value replaced. A
+    # braced value is matched FIRST because an ODBC value containing ";" must be
+    # braced - stopping at the ";" would leave the tail of the password behind.
     #
     # UID/USER are deliberately NOT redacted: a username is not a secret, and it
     # is most of what makes a failed connection diagnosable.
-    CREDENTIAL_KEYWORDS = /\b(PWD|PASSWORD)\s*=\s*(?:\{[^}]*\}|[^;&]*)/i.freeze
+    CREDENTIAL_KEYWORDS = /(?<![\w.\-])(#{SECRET_KEY.source})\s*=\s*(?:\{[^}]*\}|[^;&]*)/i.freeze
 
     attr_reader :engine, :host, :port, :database, :username, :password,
                 :connection_string, :options
@@ -398,7 +404,9 @@ module Tina4
       span = password_span(raw)
       secrets << raw[span.first...span.last] if span
       begin
-        secrets << new(raw).password
+        parsed = new(raw)
+        secrets << parsed.password
+        secrets.concat(secret_option_values(parsed.options))
       rescue StandardError
         nil
       end
@@ -406,6 +414,13 @@ module Tina4
     rescue StandardError
       REDACTED
     end
+
+    # The values of the secret-valued keys in parsed query options: a driver
+    # that quotes one back on its own (outside its key=value pair) is masked too.
+    def self.secret_option_values(options)
+      options.select { |key, _| key.match?(/\A(?:#{SECRET_KEY.source})\z/i) }.values.flatten
+    end
+    private_class_method :secret_option_values
 
     # Replace each secret, and each piece of it, with the marker. A piece is
     # only masked where it is not part of a longer word: the driver quotes it
