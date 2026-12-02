@@ -4271,11 +4271,18 @@ module Tina4
     # ── shared helpers ────────────────────────────────────────────────────
 
     def load_routes(root_dir, entrypoints: true)
-      route_dirs = %w[src/routes routes src/api api src/orm orm]
-      route_dirs.each do |dir|
-        route_dir = File.join(root_dir, dir)
-        next unless Dir.exist?(route_dir)
-        Dir.glob(File.join(route_dir, "**/*.rb")).sort.each { |f| load f }
+      # Tina4.initialize! has already discovered these folders for this root,
+      # under the boot discovery rules (ADR-0112: strict outside debug, logged
+      # and marked in debug). Loading them a second time here re-ran every
+      # file, and with no rescue, so one broken route file killed `serve`
+      # even in debug.
+      unless Tina4.root_dir == root_dir
+        route_dirs = %w[src/routes routes src/api api src/orm orm]
+        route_dirs.each do |dir|
+          route_dir = File.join(root_dir, dir)
+          next unless Dir.exist?(route_dir)
+          Dir.glob(File.join(route_dir, "**/*.rb")).sort.each { |f| load f }
+        end
       end
 
       return unless entrypoints

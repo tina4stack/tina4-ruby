@@ -53,8 +53,9 @@ module Tina4
     # request's statement ran inside another request's open transaction and its
     # auto-commit committed that transaction (tina4-nodejs#231). With no factory
     # a discarded driver is kept: there is nothing to reopen it with.
-    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil)
+    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil, connect_hooks: [])
       @pool_size = pool_size
+      @connect_hooks = connect_hooks
       @driver_factory = driver_factory
       @connection_string = connection_string
       @username = username
@@ -125,6 +126,11 @@ module Tina4
       end
     end
 
+    # Every connection opened so far (lent or idle).
+    def open_drivers
+      @mutex.synchronize { @drivers.compact }
+    end
+
     # Number of connections that have been created.
     def active_count
       @mutex.synchronize do
@@ -151,6 +157,7 @@ module Tina4
 
           driver = @driver_factory.call
           driver.connect(@connection_string, username: @username, password: @password)
+          Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
           @drivers[idx] = driver
         end
         @owners[idx] = Thread.current
@@ -480,6 +487,8 @@ module Tina4
                      pool
                    end
       @connected = false
+      # Connect hooks (ADR-0110), shared with every driver this database opens.
+      @connect_hooks = []
       # Set by #connect when connecting fails; re-raised with context by
       # #current_driver so the first real call says what went wrong.
       @connect_error = nil
@@ -571,7 +580,8 @@ module Tina4
           driver_factory: method(:create_driver),
           connection_string: driver_connection_string,
           username: @username,
-          password: @password
+          password: @password,
+          connect_hooks: @connect_hooks
         )
         @driver = nil
         @connected = true
@@ -586,6 +596,7 @@ module Tina4
 
     def connect
       @driver.connect(driver_connection_string, username: @username, password: @password)
+      Tina4::Database.attach_connect_hooks(@driver, @connect_hooks)
       @connected = true
 
       # Push the resolved autocommit setting down to the driver when it exposes a
@@ -1548,6 +1559,29 @@ module Tina4
       if driver && !Thread.current[@operation_driver_key].equal?(driver)
         lender.checkin(driver, discard: discard)
       end
+    end
+    # Share +hooks+ with a driver that can replay them after its own reconnect,
+    # and run them on it now, before any statement does (ADR-0110).
+    def self.attach_connect_hooks(driver, hooks)
+      driver.connect_hooks = hooks if driver.respond_to?(:connect_hooks=)
+      hooks.each { |hook| hook.call(driver) }
+    end
+
+    # Run +hook+ (a callable, or the block) with the driver on every open
+    # connection, on each new one, and on each connection a driver re-opens
+    # after the server dropped it - before any statement runs on it (ADR-0110,
+    # tina4-python#337). Use it to restore session state a reconnect would
+    # otherwise lose: SET search_path, set_config(..., false). State that
+    # changes per request cannot be a hook: set TINA4_DB_RECONNECT_RETRY=false
+    # and restore it yourself.
+    def add_connect_hook(hook = nil, &block)
+      hook ||= block
+      raise ArgumentError, "add_connect_hook needs a callable or a block" unless hook.respond_to?(:call)
+
+      @connect_hooks << hook
+      open = @pool ? @pool.open_drivers : [(@driver if @connected)].compact
+      open.each { |driver| hook.call(driver) }
+      hook
     end
 
     # What lends this database's connections: the pool, or the single connection.
