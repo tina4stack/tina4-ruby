@@ -71,6 +71,18 @@ module Tina4
         @connection&.close
       end
 
+      # A forked child must never speak on the parent's session (ADR-0074).
+      # Point this copy of the socket at /dev/null: freeing the client (its
+      # COM_QUIT) or a prepared statement it made (COM_STMT_CLOSE) then writes
+      # nowhere - measured: one freed statement broke the parent's connection.
+      def leave_after_fork!
+        return unless @connection
+
+        @connection.automatic_close = false if @connection.respond_to?(:automatic_close=)
+        fd = @connection.socket
+        IO.for_fd(fd, autoclose: false).reopen(IO::NULL) if fd.is_a?(Integer) && fd >= 0
+      end
+
       # Apply the MySQL dialect rewrites the translator owns: +||+ -> CONCAT and
       # ILIKE -> LOWER() LIKE LOWER() (both literal-safe). MySQL reads a bare +||+
       # as logical OR and has no ILIKE, so portable canonical SQL must be rewritten
