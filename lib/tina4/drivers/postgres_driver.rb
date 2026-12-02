@@ -77,6 +77,13 @@ module Tina4
         @connection&.close
       end
 
+      # A forked child must never speak on the parent's session (ADR-0074):
+      # point this copy of the socket at /dev/null, so freeing the connection
+      # sends its terminate message nowhere.
+      def leave_after_fork!
+        @connection&.socket_io&.reopen(IO::NULL)
+      end
+
       # ── Reconnect after a dropped link (parity with the Python master #236/#242; #244) ──
       # The pg gem does not reconnect itself: once the server drops the link
       # (failover, idle reap, pg_terminate_backend) every exec raises until it is

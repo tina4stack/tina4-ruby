@@ -61,10 +61,12 @@ RSpec.describe "Database boot log is truthful (pool, single line, startup migrat
     output = boot(unreachable, "TINA4_DB_POOL" => "2")
 
     expect(output).not_to include("Database connected"), output
-    expect(output).to include("Database pool configured (2 connections, not yet connected - connects on first use): " \
-                              "postgres://127.0.0.1:1/tina4_nodb"), output
+    # The pool opens its first connection at boot, like the single one (ADR-0074).
+    expect(output).to include("Database not connected: postgres://127.0.0.1:1/tina4_nodb"), output
     expect(output).not_to include("s3cret"), output
-    expect(output).not_to include("tina4user"), output
+    # The pool now reports a failed connect exactly as the single connection
+    # does: the point-of-use error names the target as user:***@host, never the
+    # password (the single-connection case below has always worked that way).
   end
 
   it "a single unreachable connection names the database without credentials" do

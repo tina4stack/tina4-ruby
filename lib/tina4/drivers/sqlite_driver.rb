@@ -52,7 +52,15 @@ module Tina4
         # died with "database is locked". 5000 ms matches PHP's busyTimeout(5000)
         # and Python's sqlite3 default. Set BEFORE the WAL pragma so that write
         # waits too.
-        @connection.busy_timeout = 5000
+        #
+        # busy_handler_timeout (sqlite3 >= 2.0) waits WITHOUT holding the GVL.
+        # busy_timeout waits inside SQLite holding it, so in a threaded server
+        # the thread that holds the write lock could not run to release it.
+        if @connection.respond_to?(:busy_handler_timeout=)
+          @connection.busy_handler_timeout = 5000
+        else
+          @connection.busy_timeout = 5000
+        end
         @connection.execute("PRAGMA journal_mode=WAL")
         @connection.execute("PRAGMA foreign_keys=ON")
       end

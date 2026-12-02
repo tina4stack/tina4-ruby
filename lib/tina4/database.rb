@@ -53,7 +53,11 @@ module Tina4
     # request's statement ran inside another request's open transaction and its
     # auto-commit committed that transaction (tina4-nodejs#231). With no factory
     # a discarded driver is kept: there is nothing to reopen it with.
-    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil, connect_hooks: [])
+    # `seed:` is a driver already open (the Database's first connection), lent
+    # from slot 0; the other slots open only when every open one is lent out.
+    # `connect_hooks:` (ADR-0110) run on every driver this pool connects itself.
+    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil,
+                   seed: nil, connect_hooks: [])
       @pool_size = pool_size
       @connect_hooks = connect_hooks
       @driver_factory = driver_factory
@@ -62,6 +66,7 @@ module Tina4
       @password = password
       @source = source
       @drivers = Array.new(pool_size)  # nil slots — lazy creation
+      @drivers[0] = seed if seed
       @index = 0
       @owners = {}
       @mutex = Mutex.new
@@ -145,26 +150,60 @@ module Tina4
     private
 
     # A free driver lent to this thread, or nil. Caller holds @mutex.
+    # An open, free driver first (round-robin); a new connection only when every
+    # open one is lent out - so a pool of 10 serving one request at a time holds
+    # one connection, not ten.
     def take_locked
+      # The single connection is whatever driver the Database holds now.
+      @drivers[0] = @source.call if @source
       @pool_size.times do
-        idx = @index
-        @index = (@index + 1) % @pool_size
-        next if @owners.key?(idx)
-        # The single connection is whatever driver the Database holds now.
-        @drivers[idx] = @source.call if @source
-        unless @drivers[idx]
-          next unless @driver_factory
+        idx = (@index + _1) % @pool_size
+        next if @owners.key?(idx) || @drivers[idx].nil?
 
-          driver = @driver_factory.call
-          driver.connect(@connection_string, username: @username, password: @password)
-          Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
-          @drivers[idx] = driver
-        end
+        @index = (idx + 1) % @pool_size
         @owners[idx] = Thread.current
         return @drivers[idx]
       end
-      nil
+      return nil unless @driver_factory
+
+      idx = @drivers.index(nil)
+      return nil unless idx
+
+      driver = @driver_factory.call
+      # A factory without a connection string connects (and hooks) for itself.
+      if @connection_string
+        driver.connect(@connection_string, username: @username, password: @password)
+        Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
+      end
+      @drivers[idx] = driver
+      @owners[idx] = Thread.current
+      driver
     end
+
+    public
+
+    # In a forked child: never use a driver the parent opened (ADR-0074). Each
+    # is LEFT - neutered so freeing it says nothing on the parent's session, and
+    # held for the rest of the process - and its slot reopens on first use. The
+    # mutex and condition variable start fresh: one held by a thread that did
+    # not survive the fork would never be released. `keep: true` keeps the
+    # drivers (an in-memory SQLite database exists only in its handle).
+    def leave_inherited_connections!(keep: false)
+      @mutex = Mutex.new
+      @returned = ConditionVariable.new
+      @owners = {}
+      @index = 0
+      return if keep
+
+      @drivers.each_with_index do |driver, idx|
+        next unless driver
+
+        Tina4::Database.leave_inherited(driver)
+        @drivers[idx] = nil
+      end
+    end
+
+    private
 
     def exhausted(waited, timeout)
       DatabasePoolExhausted.new(
@@ -187,7 +226,54 @@ module Tina4
     @instances = []
     @instances_mutex = Mutex.new
 
+    #: ADR-0074: the default pool size, the same in every framework.
+    DEFAULT_POOL_SIZE = 10
+
+    #: Drivers a forked child inherited and left: never used, never freed.
+    INHERITED_CONNECTIONS = []
+
     class << self
+      # The pool size: explicit pool:, else TINA4_DB_POOL, else 10 (ADR-0074).
+      # A negative number is the single connection (as in Python); a value that
+      # is not a whole number warns and uses the default.
+      def resolve_pool_size(pool)
+        return [pool.to_i, 0].max unless pool.nil?
+
+        raw = ENV["TINA4_DB_POOL"].to_s.strip
+        return DEFAULT_POOL_SIZE if raw.empty?
+
+        value = Integer(raw, exception: false)
+        if value.nil?
+          Tina4::Log.warning("TINA4_DB_POOL=#{raw.inspect} is not a whole number - using #{DEFAULT_POOL_SIZE}")
+          return DEFAULT_POOL_SIZE
+        end
+        [value, 0].max
+      end
+
+      # Leave a driver a forked child inherited: neuter it so freeing it never
+      # speaks on the parent's session (pg's terminate, mysql2's COM_QUIT), then
+      # hold it for the rest of the process.
+      def leave_inherited(driver)
+        driver.leave_after_fork! if driver.respond_to?(:leave_after_fork!)
+      rescue StandardError
+        nil
+      ensure
+        INHERITED_CONNECTIONS << driver
+      end
+
+      # Process._fork hook, in the child: every live Database leaves the
+      # connections it inherited. The registry's mutex may be held by a thread
+      # that did not survive the fork, so it starts fresh.
+      def after_fork_in_child
+        @instances_mutex = Mutex.new
+        @instances.each do |ref|
+          db = ref.__getobj__
+          db.leave_inherited_connections!
+        rescue WeakRef::RefError
+          next
+        end
+      end
+
       # Register a live connection in the class-level WeakRef registry.
       def register_instance(db)
         @instances_mutex.synchronize do
@@ -479,13 +565,10 @@ module Tina4
       @username = username || ENV["TINA4_DATABASE_USERNAME"]
       @password = password || ENV["TINA4_DATABASE_PASSWORD"]
       @driver_name = driver_name || detect_driver(@connection_string)
-      # TINA4_DB_POOL falls back when caller doesn't pass `pool:` explicitly.
-      # Default 0 = single connection, N>0 = N pooled connections (round-robin).
-      @pool_size = if pool.nil?
-                     (ENV["TINA4_DB_POOL"] || "0").to_i
-                   else
-                     pool
-                   end
+      # ADR-0074: pool: > TINA4_DB_POOL > 10. 0 is the single connection, lent
+      # to one thread at a time; N > 0 opens up to N, only as concurrency needs.
+      @pool_size = self.class.resolve_pool_size(pool)
+      @pool_size = 0 if single_connection_only?
       @connected = false
       # Connect hooks (ADR-0110), shared with every driver this database opens.
       @connect_hooks = []
@@ -574,17 +657,18 @@ module Tina4
       Tina4::Database.register_instance(self)
 
       if @pool_size > 0
-        # Pooled mode — create a ConnectionPool with lazy driver creation
+        # Pooled mode. The first connection opens now, exactly as the single
+        # mode's does (it names the target in the log and surfaces a connect
+        # failure); the rest open only when every open one is lent out.
+        @driver = create_driver
+        connect
         @pool = ConnectionPool.new(
           @pool_size,
-          driver_factory: method(:create_driver),
-          connection_string: driver_connection_string,
-          username: @username,
-          password: @password,
+          driver_factory: method(:open_pooled_driver),
+          connection_string: nil, # the factory connects and attaches the hooks
+          seed: (@connect_error ? nil : @driver),
           connect_hooks: @connect_hooks
         )
-        @driver = nil
-        @connected = true
       else
         # Single-connection mode: one driver, lent exclusively (ADR-0074).
         @pool = nil
@@ -598,6 +682,7 @@ module Tina4
       @driver.connect(driver_connection_string, username: @username, password: @password)
       Tina4::Database.attach_connect_hooks(@driver, @connect_hooks)
       @connected = true
+      @closed = false
 
       # Push the resolved autocommit setting down to the driver when it exposes a
       # native toggle (default ON — see @autocommit in #initialize). The
@@ -628,6 +713,7 @@ module Tina4
 
     def close
       if @pool
+        @closed = true
         @pool.close_all
       elsif @driver && @connected
         @driver.close
@@ -650,10 +736,12 @@ module Tina4
       # Fail with the REAL reason, at the point of use. Without this the caller
       # gets a nil dereference from deep inside the driver and has to guess.
       raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error
+      raise_if_closed
 
       if @pool
         @pool.peek
       else
+        reopen_after_fork
         @driver
       end
     end
@@ -1592,11 +1680,79 @@ module Tina4
     # Borrow a connection for this thread, waiting for one if all are lent out.
     # A single connection that failed to open raises its real cause first.
     def lend_driver
-      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error && !@pool
+      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error
 
+      raise_if_closed
+      reopen_after_fork unless @pool
       lender.checkout
     end
-    private :with_operation_driver, :release_transaction_driver, :lender, :lend_driver
+
+    # A closed pool stays closed: it never quietly reopens connections a
+    # shutdown just closed (the single connection's closed driver refuses too).
+    def raise_if_closed
+      raise Tina4::DatabaseConnectionError, "Database is closed (#{@driver_name})" if @closed && @pool
+    end
+
+    # A pooled connection opened after the first: connected through the same
+    # path as the first, so a failure is logged and raised without credentials.
+    def open_pooled_driver
+      driver = create_driver
+      driver.connect(driver_connection_string, username: @username, password: @password)
+      Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
+      driver.autocommit = @autocommit if driver_implements?(driver, :autocommit=)
+      driver
+    rescue Tina4::DatabaseConnectionError
+      raise
+    rescue StandardError => e
+      raise Tina4::DatabaseConnectionError, "Database connection failed (#{@driver_name}): "                                             "#{e.class}: #{scrub_connection_string(e.message)}"
+    end
+
+    # The single connection a forked child left is reopened on first use.
+    def reopen_after_fork
+      return unless @driver.nil? && @reopen_after_fork
+
+      @reopen_after_fork = false
+      @driver = create_driver
+      connect
+    end
+
+    # SQLite cases that must stay ONE connection whatever TINA4_DB_POOL says:
+    # an in-memory database (a second connection is a different, empty
+    # database), and a sqlite3 gem without the busy handler that releases the
+    # GVL - with it, a thread waiting on another connection's write lock
+    # blocks every thread, the lock holder included, for the whole 5s timeout.
+    def single_connection_only?
+      return false unless @driver_name == "sqlite"
+      return true if Tina4::DatabaseUrl::SQLITE_MEMORY_FORMS.include?(@connection_string.to_s.strip)
+
+      Tina4.require_sqlite3!
+      !SQLite3::Database.method_defined?(:busy_handler_timeout=)
+    rescue LoadError
+      true
+    end
+
+    public
+
+    # In a forked child (ADR-0074): a pre-fork server (Puma cluster with
+    # preload_app!) or any Process.fork copies this Database, sockets included,
+    # so its drivers are the PARENT's server sessions. Leave them and open this
+    # process's own on first use. This thread's pins came through the fork too.
+    def leave_inherited_connections!
+      Thread.current[@tx_pin_key] = nil
+      Thread.current[@operation_driver_key] = nil
+      Thread.current[@tx_depth_key] = nil
+      memory = @driver_name == "sqlite" && Tina4::DatabaseUrl::SQLITE_MEMORY_FORMS.include?(@connection_string.to_s.strip)
+      @pool&.leave_inherited_connections!(keep: memory)
+      @single_lease&.leave_inherited_connections!(keep: true)
+      return if memory
+
+      self.class.leave_inherited(@driver) if @driver && !@pool
+      @driver = nil
+      @reopen_after_fork = !@pool
+    end
+
+    private :with_operation_driver, :release_transaction_driver, :lender, :lend_driver,
+            :reopen_after_fork, :single_connection_only?, :raise_if_closed, :open_pooled_driver
 
     private
 
@@ -2186,6 +2342,17 @@ module Tina4
       raise "Driver #{klass_name} not loaded. Install the required gem."
     end
   end
+  # Runs Tina4::Database.after_fork_in_child in every forked child (Ruby 3.1+
+  # routes Kernel#fork, Process.fork and IO.popen("-") through Process._fork).
+  module DatabaseForkSafety
+    def _fork
+      pid = super
+      Tina4::Database.after_fork_in_child if pid.zero?
+      pid
+    end
+  end
+  Process.singleton_class.prepend(DatabaseForkSafety) if Process.respond_to?(:_fork)
+
   module DatabaseOperationLeases
     %i[fetch_all fetch fetch_one insert primary_key update delete truncate
        get_last_id execute tables columns table_exists? get_next_id commit rollback].each do |operation|

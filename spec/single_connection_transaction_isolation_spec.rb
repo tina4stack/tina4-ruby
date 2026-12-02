@@ -8,8 +8,8 @@
 
 # Single-connection mode lends its one connection exclusively (ADR-0074).
 #
-# Cross-framework regression for tina4stack/tina4-nodejs#231. With TINA4_DB_POOL
-# unset (the default single-connection mode) two concurrent requests on the
+# Cross-framework regression for tina4stack/tina4-nodejs#231. In the
+# single-connection mode (TINA4_DB_POOL=0; it was the default) two concurrent requests on the
 # threaded built-in server shared one driver: request B's plain write ran
 # inside request A's open transaction, B's auto-commit committed A's work, and
 # A's rollback had nothing left to undo. B's reads also saw A's uncommitted row.
@@ -130,7 +130,7 @@ module SingleConnectionProbe
     log_path = File.join(dir, "server.log")
     env = ShutdownProbe.base_env(
       "TINA4_OVERRIDE_CLIENT" => "true", "PROBE_PORT" => port.to_s, "TINA4_SUPPRESS" => "true",
-      "TINA4_DB_POOL" => nil, "TINA4_DB_POOL_TIMEOUT" => "4", "TINA4_DATABASE_URL" => nil, "SC_URL" => url
+      "TINA4_DB_POOL" => "0", "TINA4_DB_POOL_TIMEOUT" => "4", "TINA4_DATABASE_URL" => nil, "SC_URL" => url
     )
     pid = spawn(env, RbConfig.ruby, write_app(dir), chdir: dir, out: log_path, err: log_path, pgroup: true)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")
@@ -165,7 +165,7 @@ ENGINES.each do |engine, url|
     def probe(path) = SingleConnectionProbe.get(@server, path)
     def both(first, second) = SingleConnectionProbe.concurrently(@server, first, second)
 
-    it "runs the default mode on one connection" do
+    it "runs TINA4_DB_POOL=0 on one connection" do
       expect(probe("/pool")).to eq("size" => 1, "pooled" => false)
     end
 
