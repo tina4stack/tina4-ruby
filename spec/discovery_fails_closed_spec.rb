@@ -76,12 +76,22 @@ RSpec.describe "Boot discovery fails closed in production (ADR-0109)" do
     false
   end
 
+  # Whether OUR app answers on the port (its /ping), not merely whether the
+  # port accepts: on Windows a free 127.0.0.1 port can still be held by an
+  # orphaned server listening on 0.0.0.0, and a bare connect would count it.
+  def serves_our_app?(server)
+    return false unless port_open?(server.port)
+  
+    code, body = server.get("/ping", timeout: 2)
+    code == 200 && body.to_s.include?('"ok":true')
+  end
+  
   # [exit status or nil, served?]
   def run_to_exit(server, timeout: 40)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
       return [server.wait_for_exit(0)&.exitstatus, false] if server.exited?
-      return [nil, true] if port_open?(server.port)
+      return [nil, true] if serves_our_app?(server)
 
       sleep 0.1
     end
