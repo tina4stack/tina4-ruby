@@ -771,7 +771,7 @@ endpoint validating credentials inside the handler, or an explicitly anonymous r
 
 ## Language Version
 
-Framework minimum is **Ruby 3.1** (`tina4.gemspec` `required_ruby_version = ">= 3.1.0"`); the Docker image ships **Ruby 3.3-alpine**, and 3.3+ is the recommended deployment target. Use
+Framework minimum is **Ruby 3.1** (`tina4.gemspec` `required_ruby_version = ">= 3.1.0"`); the Docker image ships **Ruby 4.0-alpine** (CI tests 3.2 and 4.0), and 3.3+ is the recommended deployment target. Use
 modern Ruby features — keyword arguments, pattern matching, `Comparable`, safe navigation (`&.`).
 
 ## Staying current: check for Tina4 updates

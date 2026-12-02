@@ -23,6 +23,18 @@ jobs:
     # when mongo:8 runs cleanly on 26.04 (pin mongo to the 8.0 LTS line too).
     runs-on: ubuntu-24.04
 
+    # Ruby legs: 3.2 is the oldest the gemspec's >= 3.1 floor is exercised on, and
+    # 4.0 is the Ruby the docker base image (Dockerfile, ruby:4.0.x-alpine) ships,
+    # so the image never runs a Ruby this suite has not passed on. The 3.2 leg
+    # keeps the plain check name `test` (the name any branch rule matches); only
+    # extra legs get a suffix. fail-fast is off so one Ruby's failure never hides
+    # the other's result.
+    name: ${{ matrix.ruby == '3.2' && 'test' || format('test (ruby {0})', matrix.ruby) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.2', '4.0']
+
     # Real-service test gate. Every backend the suite can touch runs for real in
     # CI so the integration specs execute instead of skipping (the gap that let
     # the migration / queue bugs ship). Service containers are health-checked, so
@@ -436,7 +448,7 @@ jobs:
 
       - uses: ruby/setup-ruby@651ff0d62c5c79bed6d53ec518387aae20e72c1a # v1
         with:
-          ruby-version: '3.2'
+          ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
 
       # MongoDB 8 as a single-node REPLICA SET, beside the mongo:7 STANDALONE
