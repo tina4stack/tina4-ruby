@@ -286,6 +286,14 @@ module Tina4
     # whole or fractional, at a cost of at most one extra second on a path that
     # has already failed. (libpq also reads connect_timeout=0 as "wait forever",
     # so the +1 doubles as the guard against rounding a sub-second bound to 0.)
+    # Whether a statement that hit a dropped connection is run again, once, on
+    # the new one. TINA4_DB_RECONNECT_RETRY=false turns the silent re-run off:
+    # the connection still heals, but the caller sees the error, so an app that
+    # keeps per-request session state can restore it first (ADR-0110).
+    def self.reconnect_retry?
+      Tina4::Env.is_truthy(ENV.fetch("TINA4_DB_RECONNECT_RETRY", "true"))
+    end
+
     def self.connect_timeout_whole_seconds
       seconds = connect_timeout_seconds
       seconds && [seconds.floor + 1, 1].max

@@ -177,7 +177,13 @@ module Tina4
         end
       end
 
+      # The URL query options Firebird honours (ADR-0113); anything else is
+      # refused. (PHP's `driver` option picks between its two Firebird drivers;
+      # Ruby has one, so it is refused here like any unknown key.)
+      URL_OPTIONS = { "charset" => nil }.freeze
+
       def connect(connection_string, username: nil, password: nil, charset: nil)
+        Tina4::DatabaseUrl.driver_options!(connection_string, "firebird", URL_OPTIONS)
         require "fb"
         require "uri"
         uri = URI.parse(connection_string)

@@ -119,6 +119,22 @@ RSpec.describe "Database default pool (ADR-0074)" do
         db&.close
       end
 
+      if engine == "postgres"
+        # ADR-0110 connect hooks reach the connections the pool opens LATER,
+        # as concurrency needs them - not only the one open when it was added.
+        it "runs a connect hook on every connection the pool opens later" do
+          db = with_pool_env(nil) { Tina4::Database.new(url) }
+          db.add_connect_hook { |driver| driver.execute("SET application_name = 'tina4-hooked'") }
+          names = Array.new(3) do
+            Thread.new { db.fetch_one("SELECT current_setting('application_name') AS name, pg_sleep(0.2) AS s")[:name] }
+          end.map(&:value)
+          expect(db.active_count).to eq(3)
+          expect(names).to all(eq("tina4-hooked"))
+        ensure
+          db&.close
+        end
+      end
+
       it "keeps TINA4_DB_POOL=0 on one connection, where statements take turns" do
         db = with_pool_env("0") { Tina4::Database.new(url) }
         expect(db.pool).to be_nil

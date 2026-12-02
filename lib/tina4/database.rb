@@ -55,8 +55,11 @@ module Tina4
     # a discarded driver is kept: there is nothing to reopen it with.
     # `seed:` is a driver already open (the Database's first connection), lent
     # from slot 0; the other slots open only when every open one is lent out.
-    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil, seed: nil)
+    # `connect_hooks:` (ADR-0110) run on every driver this pool connects itself.
+    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil,
+                   seed: nil, connect_hooks: [])
       @pool_size = pool_size
+      @connect_hooks = connect_hooks
       @driver_factory = driver_factory
       @connection_string = connection_string
       @username = username
@@ -128,6 +131,11 @@ module Tina4
       end
     end
 
+    # Every connection opened so far (lent or idle).
+    def open_drivers
+      @mutex.synchronize { @drivers.compact }
+    end
+
     # Number of connections that have been created.
     def active_count
       @mutex.synchronize do
@@ -162,7 +170,11 @@ module Tina4
       return nil unless idx
 
       driver = @driver_factory.call
-      driver.connect(@connection_string, username: @username, password: @password) if @connection_string
+      # A factory without a connection string connects (and hooks) for itself.
+      if @connection_string
+        driver.connect(@connection_string, username: @username, password: @password)
+        Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
+      end
       @drivers[idx] = driver
       @owners[idx] = Thread.current
       driver
@@ -558,6 +570,8 @@ module Tina4
       @pool_size = self.class.resolve_pool_size(pool)
       @pool_size = 0 if single_connection_only?
       @connected = false
+      # Connect hooks (ADR-0110), shared with every driver this database opens.
+      @connect_hooks = []
       # Set by #connect when connecting fails; re-raised with context by
       # #current_driver so the first real call says what went wrong.
       @connect_error = nil
@@ -651,8 +665,9 @@ module Tina4
         @pool = ConnectionPool.new(
           @pool_size,
           driver_factory: method(:open_pooled_driver),
-          connection_string: nil, # the factory connects
-          seed: (@connect_error ? nil : @driver)
+          connection_string: nil, # the factory connects and attaches the hooks
+          seed: (@connect_error ? nil : @driver),
+          connect_hooks: @connect_hooks
         )
       else
         # Single-connection mode: one driver, lent exclusively (ADR-0074).
@@ -665,6 +680,7 @@ module Tina4
 
     def connect
       @driver.connect(driver_connection_string, username: @username, password: @password)
+      Tina4::Database.attach_connect_hooks(@driver, @connect_hooks)
       @connected = true
       @closed = false
 
@@ -1632,6 +1648,29 @@ module Tina4
         lender.checkin(driver, discard: discard)
       end
     end
+    # Share +hooks+ with a driver that can replay them after its own reconnect,
+    # and run them on it now, before any statement does (ADR-0110).
+    def self.attach_connect_hooks(driver, hooks)
+      driver.connect_hooks = hooks if driver.respond_to?(:connect_hooks=)
+      hooks.each { |hook| hook.call(driver) }
+    end
+
+    # Run +hook+ (a callable, or the block) with the driver on every open
+    # connection, on each new one, and on each connection a driver re-opens
+    # after the server dropped it - before any statement runs on it (ADR-0110,
+    # tina4-python#337). Use it to restore session state a reconnect would
+    # otherwise lose: SET search_path, set_config(..., false). State that
+    # changes per request cannot be a hook: set TINA4_DB_RECONNECT_RETRY=false
+    # and restore it yourself.
+    def add_connect_hook(hook = nil, &block)
+      hook ||= block
+      raise ArgumentError, "add_connect_hook needs a callable or a block" unless hook.respond_to?(:call)
+
+      @connect_hooks << hook
+      open = @pool ? @pool.open_drivers : [(@driver if @connected)].compact
+      open.each { |driver| hook.call(driver) }
+      hook
+    end
 
     # What lends this database's connections: the pool, or the single connection.
     def lender
@@ -1659,6 +1698,7 @@ module Tina4
     def open_pooled_driver
       driver = create_driver
       driver.connect(driver_connection_string, username: @username, password: @password)
+      Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
       driver.autocommit = @autocommit if driver_implements?(driver, :autocommit=)
       driver
     rescue Tina4::DatabaseConnectionError

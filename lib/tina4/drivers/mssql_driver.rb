@@ -23,7 +23,21 @@ module Tina4
       include SchemaSplit
       attr_reader :connection
 
+      # The URL query options SQL Server honours here (ADR-0113). tiny_tds sits
+      # on FreeTDS, which has no per-connection TLS setting (tiny_tds 3.4 takes
+      # none) and never verifies a server certificate without a configured CA:
+      # encrypt=false and either trustServerCertificate value describe what it
+      # does; encrypt=true would connect in plain text, so it is refused.
+      URL_OPTIONS = {
+        "encrypt" => %w[true false],
+        "trustServerCertificate" => %w[true false]
+      }.freeze
+
       def connect(connection_string, username: nil, password: nil)
+        url_options = Tina4::DatabaseUrl.driver_options!(connection_string, "mssql", URL_OPTIONS)
+        if url_options["encrypt"] == "true"
+          raise ArgumentError.new("DatabaseUrl: option 'encrypt=true' is not supported by the tiny_tds "                                   "driver: it cannot require TLS per connection"), cause: nil
+        end
         begin
           require "tiny_tds"
         rescue LoadError
@@ -229,8 +243,10 @@ module Tina4
         # polynomial-redos without altering a single successful parse.
         match = str.match(%r{(?:mssql|sqlserver)://(?:(\w++):([^@]++)@)?([^:/]++)(?::(\d++))?/(.+)})
         if match
+          # The query is connection OPTIONS (ADR-0113), never part of the
+          # database name: `.../sales?encrypt=false` connects to `sales`.
           { username: match[1], password: match[2], host: match[3],
-            port: match[4]&.to_i, database: match[5] }
+            port: match[4]&.to_i, database: match[5].sub(/[?#].*\z/m, "") }
         else
           { host: "localhost", database: str }
         end

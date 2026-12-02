@@ -14,6 +14,7 @@ require "openssl"
 require "securerandom"
 require "uri"
 require_relative "parse_json"
+require_relative "sso_jwks"
 
 module Tina4
   class SsoError < StandardError; end
@@ -47,8 +48,20 @@ module Tina4
       lifetime.positive? ? Time.now.to_i + lifetime : 0
     end
     attr_reader :issuer, :client_id, :client_secret, :redirect_uri, :scopes,
-                :verify, :post_logout_redirect_uri, :claim_map
+                :verify, :post_logout_redirect_uri, :claim_map, :clock_skew, :jwks_max_age
     @mounted = false
+
+    # TINA4_SSO_CLOCK_SKEW: seconds of leeway on ID-token exp/nbf, a non-negative integer (default 60).
+    # A non-negative integer number of seconds: option, else env, else default.
+    # TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/nbf;
+    # TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
+    def self.parse_seconds(options, key, name, default)
+      raw = options.key?(key) ? options[key] : (ENV[name] || default)
+      raw = raw.strip.to_i if raw.is_a?(String) && raw.strip.match?(/\A\d+\z/)
+      raise SsoError, "#{name} must be a non-negative integer" unless raw.is_a?(Integer) && raw >= 0
+
+      raw
+    end
 
     def initialize(options = {})
       @issuer = (options[:issuer] || ENV["TINA4_SSO_ISSUER"] || "").sub(%r{/$}, "")
@@ -59,7 +72,10 @@ module Tina4
       @verify = (options[:verify] || ENV["TINA4_SSO_VERIFY"] || "introspection").downcase
       @post_logout_redirect_uri = options[:post_logout_redirect_uri] || ENV["TINA4_SSO_POST_LOGOUT_REDIRECT_URI"]
       @claim_map = options[:claim_map] || json_env("TINA4_SSO_CLAIM_MAP", {})
+      @clock_skew = self.class.parse_seconds(options, :clock_skew, "TINA4_SSO_CLOCK_SKEW", 60)
+      @jwks_max_age = self.class.parse_seconds(options, :jwks_max_age, "TINA4_SSO_JWKS_MAX_AGE", 3600)
       @metadata = {}
+      @jwks_verifier = nil
       validate_config!
     end
 
@@ -95,7 +111,6 @@ module Tina4
       self.class.secure_url!(@issuer, "issuer")
       self.class.secure_url!(@redirect_uri, "redirect URI")
       raise SsoError, "TINA4_SSO_VERIFY must be introspection or jwks" unless %w[introspection jwks].include?(@verify)
-      raise SsoError, "jwks verification requires an installed cryptography capability" if @verify == "jwks"
       raise SsoError, "introspection verification requires TINA4_SSO_CLIENT_SECRET" if @verify == "introspection" && @client_secret.to_s.empty?
       raise SsoError, "TINA4_SSO_SCOPES must be a list containing openid" unless @scopes.is_a?(Array) && @scopes.include?("openid")
     end
@@ -126,7 +141,7 @@ module Tina4
       result = request_json("#{@issuer}/.well-known/openid-configuration")
       raise SsoError, "OIDC discovery issuer does not exactly match configuration" unless result["issuer"] == @issuer
       required = %w[authorization_endpoint token_endpoint]
-      required << "introspection_endpoint" if @verify == "introspection"
+      required << (@verify == "introspection" ? "introspection_endpoint" : "jwks_uri")
       required.each do |key|
         raise SsoError, "OIDC discovery is missing #{key}" if result[key].to_s.empty?
         self.class.secure_url!(result[key], key)
@@ -189,6 +204,37 @@ module Tina4
       result
     end
 
+    # jwks mode: the ID token's verified claims (ADR-0114, Tina4::JwksVerifier).
+    def verify_id_token(token, nonce = nil)
+      @jwks_verifier ||= JwksVerifier.new(@issuer, @client_id, @clock_skew, -> { request_json(discover["jwks_uri"]) }, @jwks_max_age)
+      @jwks_verifier.verify(token, nonce)
+    end
+
+    # Merge UserInfo over verified claims, only for the same subject (OIDC Core 5.3.2).
+    # Both modes: the subject is the ID token's (jwks) or the introspected one; an
+    # introspection response without a sub (RFC 7662 makes it optional) takes UserInfo's.
+    def with_userinfo(claims, access_token, metadata)
+      return claims unless metadata["userinfo_endpoint"]
+
+      info = request_json(metadata["userinfo_endpoint"], bearer: access_token)
+      if !claims["sub"].nil? && info["sub"] != claims["sub"]
+        raise SsoError, "OIDC UserInfo subject does not match the verified token"
+      end
+
+      claims.merge(info)
+    end
+
+    # jwks mode: verify a returned ID token (no nonce) for the same subject, else keep the identity.
+    def refreshed_identity(stored, tokens, metadata)
+      raise SsoError, "OIDC refresh response is incomplete" if tokens["access_token"].to_s.empty?
+      return stored["identity"] if tokens["id_token"].to_s.empty?
+
+      claims = verify_id_token(tokens["id_token"])
+      raise SsoError, "OIDC refreshed ID token subject changed" unless normalize(claims)["subject"] == stored.dig("identity", "subject")
+
+      normalize(with_userinfo(claims, tokens["access_token"], metadata))
+    end
+
     def claim(claims, configured, fallback)
       (configured || fallback).split(".").reduce(claims) { |value, key| value.is_a?(Hash) ? value[key] : nil }
     end
@@ -234,12 +280,15 @@ module Tina4
                               client_id: @client_id, code_verifier: pending["verifier"]
                             }, basic: !@client_secret.to_s.empty?)
       raise SsoError, "OIDC token response is incomplete" if tokens["access_token"].to_s.empty? || tokens["id_token"].to_s.empty?
-      raise SsoError, "JWKS verification requires an installed cryptography capability" if @verify == "jwks"
-      claims = introspect(tokens["access_token"])
-      unless self.class.secure_equal(self.class.jwt_payload(tokens["id_token"])["nonce"], pending["nonce"])
-        raise SsoError, "OIDC ID token nonce mismatch"
+      if @verify == "jwks"
+        claims = with_userinfo(verify_id_token(tokens["id_token"], pending["nonce"].to_s), tokens["access_token"], metadata)
+      else
+        claims = introspect(tokens["access_token"])
+        unless self.class.secure_equal(self.class.jwt_payload(tokens["id_token"])["nonce"], pending["nonce"])
+          raise SsoError, "OIDC ID token nonce mismatch"
+        end
+        claims = with_userinfo(claims, tokens["access_token"], metadata)
       end
-      claims.merge!(request_json(metadata["userinfo_endpoint"], bearer: tokens["access_token"])) if metadata["userinfo_endpoint"]
       identity = normalize(claims)
       current.regenerate
       current.set(SESSION_KEY, {
@@ -267,9 +316,11 @@ module Tina4
       tokens = request_json(metadata["token_endpoint"], form: {
                               grant_type: "refresh_token", refresh_token: stored["refresh_token"], client_id: @client_id
                             }, basic: !@client_secret.to_s.empty?)
-      claims = introspect(tokens["access_token"])
-      claims.merge!(request_json(metadata["userinfo_endpoint"], bearer: tokens["access_token"])) if metadata["userinfo_endpoint"]
-      value = normalize(claims)
+      if @verify == "jwks"
+        value = refreshed_identity(stored, tokens, metadata)
+      else
+        value = normalize(with_userinfo(introspect(tokens["access_token"]), tokens["access_token"], metadata))
+      end
       current.set(SESSION_KEY, stored.merge(
         "identity" => value, "access_token" => tokens["access_token"],
         "refresh_token" => tokens["refresh_token"] || stored["refresh_token"],
