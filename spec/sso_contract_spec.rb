@@ -34,7 +34,8 @@ RSpec.describe "Feature 136 provider-neutral OIDC SSO" do
     expect(Tina4::Sso.safe_return("/dashboard")).to eq("/dashboard")
     expect(Tina4::Sso.safe_return("https://evil.example")).to eq("/")
     expect { Tina4::Sso.new(options.merge(issuer: "http://identity.example/realm")) }.to raise_error(Tina4::SsoError)
-    expect { Tina4::Sso.new(options.merge(verify: "jwks")) }.to raise_error(Tina4::SsoError, /cryptography capability/)
+    # ADR-0114: jwks mode configures with stdlib OpenSSL; spec/sso_jwks_contract_spec.rb proves the verification.
+    expect(Tina4::Sso.new(options.merge(verify: "jwks")).verify).to eq("jwks")
     Dir.mktmpdir("tina4-sso-") do |directory|
       session = file_session(directory)
       session.set("cart", [42])
