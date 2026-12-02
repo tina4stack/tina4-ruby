@@ -1641,6 +1641,122 @@ module Tina4
     # for AI agents that need to know exactly what a `generate model Order`
     # will produce before it runs.
 
+    # ── Generator name rules + transactional writes ──────────────────────
+    #
+    # A generate run that fails part-way must leave NOTHING behind (a route
+    # half-scaffolded with its spec missing is worse than no route), so every
+    # generator write goes through gen_mkdir / gen_write / gen_copy, which record
+    # what this run created; #rollback_writes undoes it. Identical contract in
+    # all four frameworks (tina4-nodejs#232).
+
+    # Generators whose name may nest (`reports/sales`): the name IS a URL path.
+    NESTED_NAME_GENERATORS = %w[route].freeze
+    # Generators that already turn any name into a flat slug, so a `/` is harmless.
+    SLUGGING_GENERATORS = %w[queue websocket listener].freeze
+
+    # Why +name+ can't be used for `generate <what>`, or nil when it can. Checked
+    # BEFORE anything is written. A model, middleware, service, ... name becomes
+    # a class / method identifier, so a nested name has no valid spelling there.
+    def name_problem(what, name)
+      name = name.to_s
+      return nil if name.empty? || SLUGGING_GENERATORS.include?(what)
+
+      nested = NESTED_NAME_GENERATORS.include?(what)
+      body = nested ? name.sub(%r{\A/}, "") : name
+      if body.match?(/[\\:]/)
+        return "'#{name}' has a backslash or colon; use '/' to nest (route only)"
+      end
+      return nil unless body.include?("/")
+
+      unless nested
+        return "nested names ('#{name}') are not supported for 'generate #{what}': use a flat name. " \
+               "Only 'generate route' takes a nested name (reports/sales -> /api/reports/sales)"
+      end
+      if body.split("/", -1).any? { |seg| seg.empty? || seg == "." || seg == ".." }
+        return "'#{name}' has an empty, '.' or '..' segment"
+      end
+      nil
+    end
+
+    def written_state
+      @written_state ||= { files: [], dirs: [] }
+    end
+
+    def begin_writes
+      @written_state = { files: [], dirs: [] }
+    end
+
+    # Undo this run's writes: files first, then the folders it created (deepest first).
+    def rollback_writes
+      st = written_state
+      st[:files].reverse_each { |f| File.delete(f) if File.file?(f) rescue nil }
+      st[:dirs].sort_by { |d| -d.length }.each { |d| Dir.rmdir(d) rescue nil }
+      @written_state = { files: [], dirs: [] }
+    end
+
+    # Every missing folder from +dir+ up to the first one that exists, deepest first.
+    def missing_dirs(dir)
+      missing = []
+      d = File.expand_path(dir)
+      until File.exist?(d)
+        missing << d
+        parent = File.dirname(d)
+        break if parent == d
+        d = parent
+      end
+      missing
+    end
+
+    # Refuse a target that cannot be written BEFORE anything is written: a path
+    # that leaves the project, or one whose nearest existing ancestor is a file.
+    def assert_writable!(path)
+      full = File.expand_path(path)
+      cwd = File.expand_path(Dir.pwd)
+      unless full == cwd || full.start_with?(cwd.end_with?("/") ? cwd : "#{cwd}/")
+        raise "refusing to write outside the project: #{path}"
+      end
+      missing = missing_dirs(File.dirname(full))
+      anchor = missing.empty? ? File.dirname(full) : File.dirname(missing.last)
+      if File.exist?(anchor) && !File.directory?(anchor)
+        raise "cannot create #{path}: #{anchor} is a file, not a folder"
+      end
+    end
+
+    def gen_mkdir(dir)
+      missing = missing_dirs(dir)
+      return if missing.empty?
+      FileUtils.mkdir_p(dir)
+      written_state[:dirs].concat(missing)
+    end
+
+    def gen_write(path, content)
+      assert_writable!(path)
+      gen_mkdir(File.dirname(path)) # a nested name's parent folders
+      File.write(path, content)
+      written_state[:files] << File.expand_path(path)
+    end
+
+    def gen_copy(src, dest)
+      assert_writable!(dest)
+      FileUtils.cp(src, dest)
+      written_state[:files] << File.expand_path(dest)
+    end
+
+    # Run the block as one all-or-nothing generate: any failure rolls back what
+    # it wrote and exits non-zero with a clean one-line reason.
+    def transactional_generate(what)
+      begin_writes
+      yield
+    rescue SystemExit => e
+      rollback_writes unless e.success?
+      raise
+    rescue StandardError, ScriptError => e
+      rollback_writes
+      warn "  Generate #{what} failed: #{e.message}"
+      warn "  Nothing was written."
+      exit 1
+    end
+
     def cmd_generate(argv)
       # ADR-0063: fresh timestamp per command run so the sandbox pre-run + the
       # real generator both agree on the migration filename.
@@ -1685,6 +1801,10 @@ module Tina4
       end
 
       name = no_name_generators.include?(what) ? "" : argv.shift
+      if (problem = name_problem(what, name))
+        warn "  Cannot generate #{what}: #{problem}. Nothing was written."
+        exit 1
+      end
       flags, _positional = parse_flags(argv)
 
       json_mode = flags.delete("json") ? true : false
@@ -1695,7 +1815,7 @@ module Tina4
       # ADR-0063 (3.13.121): form + view joined so their baked `{# tina4:edit ... #}`
       # markers surface in resolution.edit_hints[] under the same v1.1 envelope.
       unless RESOLUTION_TARGETS.include?(what)
-        send(gen_spec[:handler], name, flags)
+        transactional_generate(what) { send(gen_spec[:handler], name, flags) }
         return
       end
 
@@ -1717,13 +1837,26 @@ module Tina4
                                        gen_spec: nil,
                                        generator_kwargs: {})
       gen_spec ||= GENERATORS[what]
+      transactional_generate(what) do
+        run_resolution_aware_generator_body(
+          what, name, flags, json_mode: json_mode, dry_run: dry_run,
+          gen_spec: gen_spec, generator_kwargs: generator_kwargs
+        )
+      end
+    end
 
+    def run_resolution_aware_generator_body(what, name, flags, json_mode:, dry_run:,
+                                            gen_spec:, generator_kwargs:)
       resolution = build_generate_resolution(what, name, flags)
       # ADR-0063 additive v1.1 keys: curated next-steps (pure fn of resolution)
       # and edit_hints (scan of generated files for `# tina4:edit <label>`).
       resolution["next"] = build_next_steps(what, resolution)
       resolution["edit_hints"] =
         collect_edit_hints_via_sandbox(gen_spec, name, flags, **generator_kwargs)
+      # The sandbox pre-run showed every file the real run will write: check
+      # each against the REAL tree now, so a target that cannot be written
+      # fails here (dry-run included) instead of half-way through.
+      @sandbox_files.each { |rel| assert_writable!(File.join(Dir.pwd, rel)) }
 
       if json_mode
         actions_taken =
@@ -1796,6 +1929,9 @@ module Tina4
     # `emit_test: false` + `description:` through without a bespoke sandbox.
     def collect_edit_hints_via_sandbox(gen_spec, name, flags, **generator_kwargs)
       hints = []
+      @sandbox_files = []
+      outer_writes = @written_state # the sandbox keeps its own write record
+      begin_writes
       Dir.mktmpdir("tina4_edit_hints") do |sandbox|
         # Block-form Dir.chdir composes cleanly under an outer block-form
         # Dir.chdir (Ruby 3.x warns on nested non-block chdir). No `ensure`
@@ -1817,10 +1953,12 @@ module Tina4
           Dir.glob("**/*", File::FNM_DOTMATCH).sort.each do |rel_path|
             next if [".", ".."].include?(File.basename(rel_path))
             next unless File.file?(rel_path)
+            @sandbox_files << rel_path
             hints.concat(scan_edit_hints_from_files([rel_path]))
           end
         end
       end
+      @written_state = outer_writes
       hints
     end
 
@@ -1893,7 +2031,7 @@ module Tina4
         "migration_path"  => nil,
         "transformations" => [],
         "routes"          => ["/api/#{route_path}", "/api/#{route_path}/{id}"],
-        "test_paths"      => ["spec/routes/#{route_path}_spec.rb"]
+        "test_paths"      => ["spec/#{route_path.tr("/", "_")}_spec.rb"]
       }
     end
 
@@ -2098,7 +2236,7 @@ module Tina4
 
       # Write model file
       dir = "src/orm"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{snake}.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -2114,7 +2252,7 @@ module Tina4
         end
       RUBY
 
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Generate matching migration (unless --no-migration). The model's own
@@ -2154,8 +2292,10 @@ module Tina4
       public_writes = flags["public"] ? true : false
 
       dir = "src/routes"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{route_path}.rb")
+      # A nested name (reports/sales) puts the route one folder deeper per segment.
+      up = "../" * route_path.split("/").length
       if File.exist?(path)
         puts "  File already exists: #{path}"
         return
@@ -2183,7 +2323,7 @@ module Tina4
           'e.g. enforce ownership; ground: tina4_context("authorize update", "ruby")'
         )
         content = <<~RUBY
-          require_relative "../orm/#{model_snake}"
+          require_relative "#{up}orm/#{model_snake}"
 
           # List all #{route_path} with pagination — public read (GET is ungated).
           Tina4::Router.get "/api/#{route_path}" do |request, response|
@@ -2243,7 +2383,7 @@ module Tina4
         b_list = ai_fill(
           "list_#{route_path}",
           "return the #{route_path} collection (add pagination if it grows)",
-          "#{m}.all(limit:, offset:)  or  #{m}.where(sql, params)  (require_relative \"../orm/#{to_snake_case(m)}\")",
+          "#{m}.all(limit:, offset:)  or  #{m}.where(sql, params)  (require_relative \"#{up}orm/#{to_snake_case(m)}\")",
           "list_#{route_path}: query and return the records",
           ret: 'response.json({ data: rows.map(&:to_h) })',
           ground: 'tina4_context("list ORM records with pagination", "ruby")'
@@ -2251,7 +2391,7 @@ module Tina4
         b_get = ai_fill(
           "get_#{singular}",
           "fetch one #{singular} by id",
-          "#{m}.find(request.params[\"id\"])  (require_relative \"../orm/#{to_snake_case(m)}\")",
+          "#{m}.find(request.params[\"id\"])  (require_relative \"#{up}orm/#{to_snake_case(m)}\")",
           "get_#{singular}: fetch by id or 404",
           given: 'request.params["id"] -> Integer',
           ret: 'response.json(item.to_h)  or  response.json({ error: "Not found" }, 404)',
@@ -2260,7 +2400,7 @@ module Tina4
         b_create = ai_fill(
           "create_#{singular}",
           "validate the body and persist a new #{singular}",
-          "#{m}.create(request.body)  (require_relative \"../orm/#{to_snake_case(m)}\")",
+          "#{m}.create(request.body)  (require_relative \"#{up}orm/#{to_snake_case(m)}\")",
           "create_#{singular}: persist and return the new record",
           given: "request.body -> Hash of fields",
           ret: "response.json(item.to_h, 201)",
@@ -2312,7 +2452,7 @@ module Tina4
         RUBY
       end
 
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real spec. A --model route is working code → reuse the
@@ -2376,7 +2516,7 @@ module Tina4
     def generate_crud_admin_route(model, table, is_public)
       model_snake = to_snake_case(model)
       dir = "src/routes"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{table}.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -2403,7 +2543,7 @@ module Tina4
         end
       RUBY
 
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
     end
 
@@ -2414,13 +2554,13 @@ module Tina4
     def copy_crud_templates
       source_dir = File.join(__dir__, "templates", "crud")
       target_dir = File.join("src", "templates", "crud")
-      FileUtils.mkdir_p(target_dir)
+      gen_mkdir(target_dir)
       Dir.glob(File.join(source_dir, "*.twig")).sort.each do |src|
         dest = File.join(target_dir, File.basename(src))
         if File.exist?(dest)
           puts "  File already exists: #{dest}"
         else
-          FileUtils.cp(src, dest)
+          gen_copy(src, dest)
           puts "  Created #{dest}"
         end
       end
@@ -2436,7 +2576,7 @@ module Tina4
       now = generate_timestamp
       timestamp = now.strftime("%Y%m%d%H%M%S")
       dir = "migrations"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
 
       # `description` (when supplied by `cmd_migrate_create`) keeps the raw
       # human prose that appears in the file HEADER — the filename still uses
@@ -2514,7 +2654,7 @@ module Tina4
         #{up_sql}
       SQL
 
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Also create .down.sql for the migration runner
@@ -2527,7 +2667,7 @@ module Tina4
         #{down_sql}
       SQL
 
-      File.write(down_path, down_content)
+      gen_write(down_path, down_content)
       puts "  Created #{down_path}"
 
       # Co-emit a real apply-UP/DOWN spec — only for CREATE TABLE migrations,
@@ -2541,7 +2681,7 @@ module Tina4
     def generate_middleware(name, flags = {})
       snake = to_snake_case(name)
       dir = "src/middleware"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{snake}.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -2575,7 +2715,7 @@ module Tina4
         end
       RUBY
 
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real dispatch spec (drives the scaffold through the real
@@ -2750,7 +2890,7 @@ module Tina4
       }
 
       dir = "src/templates/forms"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       # Form template is for creating/editing ONE record, so the filename is
       # keyed by the singular class snake (order.twig), never by the plural
       # table (which for a reserved-word class Order would be orders.twig
@@ -2812,7 +2952,7 @@ module Tina4
         {% endblock %}
       HTML
 
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
     end
 
@@ -2827,7 +2967,7 @@ module Tina4
       cols = fields.map { |f, _| f }
 
       dir = "src/templates/pages"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
 
       # List view
       list_path = File.join(dir, "#{route_name}.twig")
@@ -2870,7 +3010,7 @@ module Tina4
           {% endblock %}
         HTML
 
-        File.write(list_path, list_content)
+        gen_write(list_path, list_content)
         puts "  Created #{list_path}"
       end
 
@@ -2904,7 +3044,7 @@ module Tina4
           {% endblock %}
         HTML
 
-        File.write(detail_path, detail_content)
+        gen_write(detail_path, detail_content)
         puts "  Created #{detail_path}"
       end
     end
@@ -2920,7 +3060,7 @@ module Tina4
 
       # 2. Auth routes
       dir = "src/routes"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       auth_path = File.join(dir, "auth.rb")
       unless File.exist?(auth_path)
         content = <<~'RUBY'
@@ -2991,16 +3131,16 @@ module Tina4
           end
         RUBY
 
-        File.write(auth_path, content)
+        gen_write(auth_path, content)
         puts "  Created #{auth_path}"
       end
 
       # 3. Login template
       forms_dir = "src/templates/forms"
-      FileUtils.mkdir_p(forms_dir)
+      gen_mkdir(forms_dir)
       login_path = File.join(forms_dir, "login.twig")
       unless File.exist?(login_path)
-        File.write(login_path, <<~HTML)
+        gen_write(login_path, <<~HTML)
           {% extends "base.twig" %}
           {% block title %}Login{% endblock %}
           {% block content %}
@@ -3032,7 +3172,7 @@ module Tina4
       # 4. Register template
       register_path = File.join(forms_dir, "register.twig")
       unless File.exist?(register_path)
-        File.write(register_path, <<~HTML)
+        gen_write(register_path, <<~HTML)
           {% extends "base.twig" %}
           {% block title %}Register{% endblock %}
           {% block content %}
@@ -3100,7 +3240,7 @@ module Tina4
       end
 
       dir = "src/services"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{snake}.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -3136,7 +3276,7 @@ module Tina4
         # appears in Tina4::ServiceRunner.list.
         Tina4.service("#{snake}", #{options_kw}) { |context| #{snake}_task(context) }
       RUBY
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real ServiceRunner registration/discovery spec.
@@ -3152,7 +3292,7 @@ module Tina4
       slug = "topic" if slug.empty?
 
       dir = "src/services"  # consumer runs as a daemon service (see below)
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{slug}_consumer.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -3203,7 +3343,7 @@ module Tina4
         # wiring a ServiceRunner.
         Tina4.service("#{topic}-consumer", daemon: true, topic: "#{topic}", handle: method(:handle_#{slug})) { |context| consume_#{slug}(context) }
       RUBY
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real file-backed Queue spec (push a real job + daemon wiring).
@@ -3216,7 +3356,7 @@ module Tina4
     def generate_validator(name, flags = {})
       snake = to_snake_case(name)
       dir = "src/validators"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{snake}.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -3248,7 +3388,7 @@ module Tina4
           validator
         end
       RUBY
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real valid + invalid spec against the starter rule.
@@ -3263,7 +3403,7 @@ module Tina4
       table = resolve_table(name, flags)
       model_snake = to_snake_case(name)
       dir = "seeds"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{table}_seeder.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -3304,7 +3444,7 @@ module Tina4
           puts "Seeded #{'#'}{summary.seeded} #{name} row(s), #{'#'}{summary.failed} failed"
         end
       RUBY
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real seeding spec (runs the seeder against real SQLite).
@@ -3325,7 +3465,7 @@ module Tina4
       handler = "#{base}_ws"
 
       dir = "src/routes"  # Tina4.websocket auto-registers on load (src/routes is discovered)
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "ws_#{base}.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -3361,7 +3501,7 @@ module Tina4
           end
         end
       RUBY
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real handler spec (Router registration + drives the handler).
@@ -3377,7 +3517,7 @@ module Tina4
       slug = "event" if slug.empty?
 
       dir = "src/listeners"
-      FileUtils.mkdir_p(dir)
+      gen_mkdir(dir)
       path = File.join(dir, "#{slug}.rb")
       if File.exist?(path)
         puts "  File already exists: #{path}"
@@ -3409,7 +3549,7 @@ module Tina4
         # Wiring: bind the reaction on the real event bus.
         Tina4::Events.on("#{event}") { |data| on_#{slug}(data) }
       RUBY
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
 
       # Co-emit a real event-bus spec (emit the real event, assert it ran).
@@ -3436,13 +3576,13 @@ module Tina4
     # share one rule instead of a dozen copy-pasted write blocks.
     def write_test(test_name, content)
       dir = "spec"
-      FileUtils.mkdir_p(dir)
-      path = File.join(dir, "#{test_name}_spec.rb")
+      gen_mkdir(dir)
+      path = File.join(dir, "#{test_name.to_s.tr("/", "_")}_spec.rb") # a nested route name flattens
       if File.exist?(path)
         puts "  File already exists: #{path}"
         return
       end
-      File.write(path, content)
+      gen_write(path, content)
       puts "  Created #{path}"
     end
 
