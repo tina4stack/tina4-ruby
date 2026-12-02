@@ -115,7 +115,17 @@ module Tina4
     CREDENTIAL_KEYWORDS = /\b(PWD|PASSWORD)\s*=\s*(?:\{[^}]*\}|[^;&]*)/i.freeze
 
     attr_reader :engine, :host, :port, :database, :username, :password,
-                :connection_string
+                :connection_string, :options
+
+    # Engines whose query string is connection OPTIONS (ADR-0113). sqlite and
+    # odbc are parsed raw (a path, a driver string); mongodb keeps handing its
+    # URL to the driver, which validates its own options.
+    OPTION_ENGINES = %w[postgres mysql mssql firebird].freeze
+
+    # libpq keywords that name the endpoint or a credential. They belong in the
+    # URL itself, where the credential precedence applies - in the query libpq
+    # would let them silently override it (ADR-0113).
+    POSTGRES_QUERY_FORBIDDEN = %w[host hostaddr port dbname user password passfile service].freeze
 
     def initialize(url, username: nil, password: nil)
       raise ArgumentError, "DatabaseUrl: the URL is empty" if url.nil? || url.to_s.strip.empty?
@@ -127,6 +137,7 @@ module Tina4
       @username = nil
       @password = nil
       @connection_string = nil
+      @options = {}
 
       if url.start_with?("sqlite:", "sqlite3:")
         parse_sqlite(url)
@@ -151,6 +162,77 @@ module Tina4
       # kind of divergence nobody notices until an account locks out.
       @username = username if @username.nil? && username && !username.empty?
       @password = password if @password.nil? && password && !password.empty?
+    end
+
+    # The query string as connection options (ADR-0113): key => ordered list of
+    # values, each percent-decoded ONCE. "+" stays "+" (a URL query is not a
+    # form). An empty segment is skipped; a key without "=" has the value "".
+    # A "%" not followed by two hex digits is refused - and never echoed, since
+    # an option value can be a secret.
+    def self.parse_query(query)
+      options = {}
+      query.to_s.split("&").each do |segment|
+        next if segment.empty?
+
+        key, _eq, value = segment.partition("=")
+        (options[decode_query_part(key)] ||= []) << decode_query_part(value)
+      end
+      options
+    end
+
+    def self.decode_query_part(text)
+      if text.match?(/%(?![0-9A-Fa-f]{2})/)
+        raise ArgumentError.new("DatabaseUrl: malformed percent-encoding in the query"), cause: nil
+      end
+
+      text.b.gsub(/%[0-9A-Fa-f]{2}/) { |m| [m[1, 2].hex].pack("C") }.force_encoding(Encoding::UTF_8)
+    end
+    private_class_method :decode_query_part
+
+    # The provider's option check (ADR-0113): a key given more than once, a key
+    # the provider does not honour, or a value outside the allowed set is
+    # refused BEFORE connecting. +supported+ maps each key to its allowed
+    # values (nil = any value). The message names the engine and the key,
+    # never the value. Returns the options, one value per key.
+    def self.check_options!(engine, options, supported)
+      options.each_with_object({}) do |(key, values), out|
+        raise ArgumentError.new("DatabaseUrl: option '#{key}' is given more than once"), cause: nil if values.length > 1
+
+        unless supported.key?(key)
+          raise ArgumentError.new("DatabaseUrl: unsupported option '#{key}' for #{engine} "                                   "(supported: #{supported.keys.join(', ')})"), cause: nil
+        end
+        allowed = supported[key]
+        if allowed && !allowed.include?(values.first)
+          raise ArgumentError.new("DatabaseUrl: invalid value for option '#{key}' for #{engine} "                                   "(expected: #{allowed.join(', ')})"), cause: nil
+        end
+        out[key] = values.first
+      end
+    end
+
+    # The options a driver receives, checked against +supported+ - or {} when
+    # +connection_string+ is not a URL (a libpq conninfo, a bare Firebird path).
+    def self.driver_options!(connection_string, engine, supported)
+      text = connection_string.to_s
+      return {} unless text.match?(URL_PREFIX)
+
+      check_options!(engine, new(text).options, supported)
+    end
+
+    # PostgreSQL's check: libpq validates its OWN keywords (an unknown one is
+    # refused by libpq), so the only keys Tina4 refuses are the endpoint and
+    # credential ones, plus a repeated key. Returns the options as given.
+    def self.postgres_options!(connection_string)
+      text = connection_string.to_s
+      return {} unless text.match?(URL_PREFIX)
+
+      options = new(text).options
+      options.each do |key, values|
+        raise ArgumentError.new("DatabaseUrl: option '#{key}' is given more than once"), cause: nil if values.length > 1
+        next unless POSTGRES_QUERY_FORBIDDEN.include?(key)
+
+        raise ArgumentError.new("DatabaseUrl: option '#{key}' is not allowed in the query for postgres "                                 "(set it in the URL itself)"), cause: nil
+      end
+      options
     end
 
     # Parse the configured URL, or nil when the variable is not set.
@@ -579,6 +661,15 @@ module Tina4
       scheme = match[1].downcase
       @engine = engine_for!(scheme)
       userinfo, hostpart = self.class.split_userinfo(url[match[0].length..])
+      # ADR-0113: for the option engines the query is split off HERE and parsed
+      # by #parse_query, so a malformed or URI-hostile option value is refused
+      # by name instead of failing URI.parse with the value in the message.
+      query = nil
+      if OPTION_ENGINES.include?(@engine)
+        without_fragment = hostpart.partition("#").first
+        hostpart, has_query, query = without_fragment.partition("?")
+        query = nil if has_query.empty?
+      end
       parsed = self.class.parse_hostpart(scheme, hostpart)
       # Raised OUTSIDE any rescue, and with cause: nil, so the InvalidURIError
       # (whose message holds the value) is never chained onto this one.
@@ -595,6 +686,9 @@ module Tina4
       # one or two leading slashes and rejects a relative path outright.
       database = strip_one_slash(parsed.path.to_s)
       @database = database.empty? && @engine == "mongodb" ? "tina4" : database
+      # ADR-0113: the query is OPTIONS, split off by the same rule (the
+      # userinfo is already gone, so a "?" in a password is never the query).
+      @options = self.class.parse_query(query) if OPTION_ENGINES.include?(@engine)
     end
 
     # The canonical engine for a scheme, or a refusal naming the scheme only.

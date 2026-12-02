@@ -28,7 +28,17 @@ module Tina4
       include SchemaSplit
       attr_reader :connection
 
+      # The URL query options MySQL honours (ADR-0113); anything else is refused.
+      URL_OPTIONS = { "charset" => nil }.freeze
+
+      # The checked URL options as mysql2 settings: ?charset=<name> is the
+      # connection character set (mysql2 :encoding).
+      def self.url_driver_options(url_options)
+        url_options.key?("charset") ? { encoding: url_options["charset"] } : {}
+      end
+
       def connect(connection_string, username: nil, password: nil)
+        url_options = Tina4::DatabaseUrl.driver_options!(connection_string, "mysql", URL_OPTIONS)
         begin
           require "mysql2"
         rescue LoadError
@@ -62,6 +72,7 @@ module Tina4
         # no bound sat past 20s and needed SIGKILL.
         seconds = Tina4::DatabaseAdapter.connect_timeout_whole_seconds
         options[:connect_timeout] = seconds if seconds
+        options.merge!(self.class.url_driver_options(url_options))
         Tina4::DatabaseAdapter.bounding_connect(options[:host], options[:port]) do
           @connection = Mysql2::Client.new(**options)
         end
