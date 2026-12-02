@@ -54,6 +54,26 @@ module Tina4
     allowed.include?(origin)
   end
 
+  # Default for TINA4_WS_MAX_FRAME_SIZE: 1 MiB, the same as tina4-python and tina4-php.
+  WS_DEFAULT_MAX_FRAME_SIZE = 1_048_576
+
+  # The largest frame payload a WebSocket server accepts, TINA4_WS_MAX_FRAME_SIZE
+  # bytes. A value that is not a positive whole number uses the default.
+  def self.ws_max_frame_size
+    raw = (ENV["TINA4_WS_MAX_FRAME_SIZE"] || "").strip
+    raw.match?(/\A\d+\z/) && raw.to_i.positive? ? raw.to_i : WS_DEFAULT_MAX_FRAME_SIZE
+  end
+
+  # Why a frame's declared payload length is refused, or nil when it is accepted.
+  # Checked on the frame header, before the payload is waited for. A 64-bit length
+  # with its most significant bit set is forbidden by RFC 6455 section 5.2.
+  def self.ws_frame_length_refusal(length, max_payload)
+    return "WebSocket frame length has its most significant bit set" if length >= (1 << 63)
+    return nil if max_payload.nil? || length <= max_payload
+
+    "WebSocket frame payload of #{length} bytes is past the #{max_payload}-byte limit"
+  end
+
   # Extract a bearer token from a WebSocket upgrade handshake.
   #
   # Order (mirrors Python's tina4_python.websocket.ws_token):
@@ -899,9 +919,23 @@ module Tina4
       length = second_byte & 0x7F
 
       if length == 126
-        length = @socket.read(2).unpack1("n")
+        raw = @socket.read(2)
+        return nil unless raw&.bytesize == 2
+
+        length = raw.unpack1("n")
       elsif length == 127
-        length = @socket.read(8).unpack1("Q>")
+        raw = @socket.read(8)
+        return nil unless raw&.bytesize == 8
+
+        length = raw.unpack1("Q>")
+      end
+
+      # Refuse an oversized or malformed length on the header, before the payload
+      # is read; nil ends the frame loop, which closes the connection.
+      refusal = Tina4.ws_frame_length_refusal(length, Tina4.ws_max_frame_size)
+      if refusal
+        Tina4::Log.warning("WebSocket connection closed: #{refusal}")
+        return nil
       end
 
       mask_key = masked ? @socket.read(4).bytes : nil
