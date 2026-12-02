@@ -29,7 +29,7 @@
 # Pinning: prefer an exact version tag. `latest` and `v3` also exist and move.
 #
 # === Build Stage ===
-FROM ruby:3.3-alpine AS builder
+FROM ruby:4.0.10-alpine3.23 AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \
@@ -62,7 +62,7 @@ RUN bundle config set --local without 'development test' && \
     bundle install --jobs 4 --retry 3
 
 # === Runtime Stage ===
-FROM ruby:3.3-alpine
+FROM ruby:4.0.10-alpine3.23
 
 # Runtime packages only
 RUN apk add --no-cache libffi gcompat

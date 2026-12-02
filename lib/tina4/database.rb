@@ -22,48 +22,80 @@ module Tina4
 
   # Thread-safe connection pool with round-robin rotation.
   # Connections are created lazily on first use.
+  # Every connection stayed lent out for longer than TINA4_DB_POOL_TIMEOUT
+  # (ADR-0074). The message names TINA4_DB_POOL, so the fix travels with the
+  # failure. A RuntimeError, so existing `rescue RuntimeError` still catches it.
+  class DatabasePoolExhausted < RuntimeError; end
+
   class ConnectionPool
     attr_reader :size
 
-    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, connect_hooks: [])
+    #: ADR-0074, parity with Python: a borrower waits this long for a connection.
+    DEFAULT_TIMEOUT_SECONDS = 30.0
+
+    # Seconds a checkout may wait: TINA4_DB_POOL_TIMEOUT, default 30; 0 or less
+    # waits forever (nil).
+    def self.timeout_seconds
+      raw = ENV["TINA4_DB_POOL_TIMEOUT"].to_s.strip
+      return DEFAULT_TIMEOUT_SECONDS if raw.empty?
+
+      seconds = Float(raw, exception: false)
+      if seconds.nil?
+        Tina4::Log.warning("TINA4_DB_POOL_TIMEOUT=#{raw.inspect} is not a number of seconds - using #{DEFAULT_TIMEOUT_SECONDS}")
+        return DEFAULT_TIMEOUT_SECONDS
+      end
+      seconds <= 0 ? nil : seconds
+    end
+
+    # `source:` lends the driver a block returns instead of opening connections -
+    # the single-connection mode (pool 0) is a pool of exactly that one driver,
+    # LENT like any other (ADR-0074). It used to be shared, so a concurrent
+    # request's statement ran inside another request's open transaction and its
+    # auto-commit committed that transaction (tina4-nodejs#231). With no factory
+    # a discarded driver is kept: there is nothing to reopen it with.
+    def initialize(pool_size, driver_factory:, connection_string:, username: nil, password: nil, source: nil, connect_hooks: [])
       @pool_size = pool_size
       @connect_hooks = connect_hooks
       @driver_factory = driver_factory
       @connection_string = connection_string
       @username = username
       @password = password
+      @source = source
       @drivers = Array.new(pool_size)  # nil slots — lazy creation
       @index = 0
       @owners = {}
       @mutex = Mutex.new
+      @returned = ConditionVariable.new
     end
 
     # A lease belongs to one thread until checkin; rotating never exposes a
-    # connection with another caller's uncommitted work. Exhaustion is immediate
-    # so a synchronous caller cannot deadlock waiting on its own transaction.
-    def checkout
+    # connection with another caller's uncommitted work. When every connection
+    # is lent out the borrower WAITS for one to come back, up to
+    # TINA4_DB_POOL_TIMEOUT, then raises DatabasePoolExhausted (ADR-0074, parity
+    # with Python). A thread's own transaction never waits on itself: inside one,
+    # every call reuses the pinned driver without a checkout. `wait: false` is the
+    # non-blocking form for peeks.
+    def checkout(wait: true)
+      timeout = wait ? self.class.timeout_seconds : 0
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @mutex.synchronize do
-        @pool_size.times do
-          idx = @index
-          @index = (@index + 1) % @pool_size
-          next if @owners.key?(idx)
-          unless @drivers[idx]
-            driver = @driver_factory.call
-            driver.connect(@connection_string, username: @username, password: @password)
-            Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
-            @drivers[idx] = driver
-          end
-          @owners[idx] = Thread.current
-          return @drivers[idx]
+        loop do
+          driver = take_locked
+          return driver if driver
+
+          waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+          remaining = timeout.nil? ? nil : timeout - waited
+          raise exhausted(waited, timeout) if remaining && remaining <= 0
+
+          @returned.wait(@mutex, remaining)
         end
-        raise "Database connection pool exhausted"
       end
     end
 
     # Compatibility getter for adapter metadata. It never exposes a leased
     # connection; callers performing driver I/O directly must checkout/checkin.
     def peek
-      driver = checkout
+      driver = checkout(wait: false)
       checkin(driver)
       driver
     end
@@ -72,11 +104,12 @@ module Tina4
       @mutex.synchronize do
         idx = @drivers.index { |candidate| candidate.equal?(driver) }
         raise ArgumentError, "Driver is not leased by this thread" unless idx && @owners[idx].equal?(Thread.current)
-        if discard
+        if discard && @driver_factory
           driver.close rescue nil
           @drivers[idx] = nil
         end
         @owners.delete(idx)
+        @returned.signal
       end
     end
 
@@ -107,6 +140,39 @@ module Tina4
 
     def size
       @pool_size
+    end
+
+    private
+
+    # A free driver lent to this thread, or nil. Caller holds @mutex.
+    def take_locked
+      @pool_size.times do
+        idx = @index
+        @index = (@index + 1) % @pool_size
+        next if @owners.key?(idx)
+        # The single connection is whatever driver the Database holds now.
+        @drivers[idx] = @source.call if @source
+        unless @drivers[idx]
+          next unless @driver_factory
+
+          driver = @driver_factory.call
+          driver.connect(@connection_string, username: @username, password: @password)
+          Tina4::Database.attach_connect_hooks(driver, @connect_hooks)
+          @drivers[idx] = driver
+        end
+        @owners[idx] = Thread.current
+        return @drivers[idx]
+      end
+      nil
+    end
+
+    def exhausted(waited, timeout)
+      DatabasePoolExhausted.new(
+        "Database pool exhausted: all #{@pool_size} connection(s) stayed in use for " \
+        "#{format('%.1f', waited)}s (TINA4_DB_POOL=#{@driver_factory ? @pool_size : 0}, " \
+        "TINA4_DB_POOL_TIMEOUT=#{timeout.nil? ? 'none' : timeout}s). Raise TINA4_DB_POOL, " \
+        "commit or roll back long transactions sooner, or raise TINA4_DB_POOL_TIMEOUT."
+      )
     end
   end
 
@@ -520,10 +586,11 @@ module Tina4
         @driver = nil
         @connected = true
       else
-        # Single-connection mode — current behavior
+        # Single-connection mode: one driver, lent exclusively (ADR-0074).
         @pool = nil
         @driver = create_driver
         connect
+        @single_lease = ConnectionPool.new(1, driver_factory: nil, connection_string: nil, source: -> { @driver })
       end
     end
 
@@ -1249,7 +1316,7 @@ module Tina4
         Thread.current[@tx_depth_key] = depth + 1
         return
       end
-      drv = Thread.current[@operation_driver_key] || (@pool ? @pool.checkout : current_driver)
+      drv = Thread.current[@operation_driver_key] || lend_driver
       Thread.current[@tx_pin_key] = drv
       Thread.current[@tx_depth_key] = 1
       begin
@@ -1366,16 +1433,17 @@ module Tina4
       end
     end
 
-    # Check out a driver from the pool (or return the single driver).
+    # Check out a driver from the pool (or the single connection), lent to this
+    # thread until #checkin.
     def checkout
-      @pool ? @pool.checkout : current_driver
+      lend_driver
     end
 
     # Explicit borrowers must return their own lease. Transaction leases are
     # released only by commit/rollback, never by an unrelated checkin.
     def checkin(driver)
       raise ArgumentError, "Cannot check in an active transaction" if driver.equal?(Thread.current[@tx_pin_key])
-      @pool&.checkin(driver)
+      lender.checkin(driver)
     end
 
     # Close all pooled connections (or the single connection).
@@ -1461,9 +1529,8 @@ module Tina4
     # Keep the entire public operation (including nested metadata/query calls)
     # on one lease. A transaction may adopt it and keep it beyond this scope.
     def with_operation_driver
-      return yield unless @pool
       return yield if Thread.current[@tx_pin_key] || Thread.current[@operation_driver_key]
-      driver = @pool.checkout
+      driver = lend_driver
       Thread.current[@operation_driver_key] = driver
       discard = false
       begin
@@ -1481,7 +1548,7 @@ module Tina4
         raise
       ensure
         Thread.current[@operation_driver_key] = nil
-        @pool.checkin(driver, discard: discard) unless Thread.current[@tx_pin_key].equal?(driver)
+        lender.checkin(driver, discard: discard) unless Thread.current[@tx_pin_key].equal?(driver)
       end
     end
 
@@ -1489,8 +1556,8 @@ module Tina4
       driver = Thread.current[@tx_pin_key]
       Thread.current[@tx_pin_key] = nil
       Thread.current[@tx_depth_key] = nil
-      if @pool && driver && !Thread.current[@operation_driver_key].equal?(driver)
-        @pool.checkin(driver, discard: discard)
+      if driver && !Thread.current[@operation_driver_key].equal?(driver)
+        lender.checkin(driver, discard: discard)
       end
     end
     # Share +hooks+ with a driver that can replay them after its own reconnect,
@@ -1517,7 +1584,19 @@ module Tina4
       hook
     end
 
-    private :with_operation_driver, :release_transaction_driver
+    # What lends this database's connections: the pool, or the single connection.
+    def lender
+      @pool || @single_lease
+    end
+
+    # Borrow a connection for this thread, waiting for one if all are lent out.
+    # A single connection that failed to open raises its real cause first.
+    def lend_driver
+      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error && !@pool
+
+      lender.checkout
+    end
+    private :with_operation_driver, :release_transaction_driver, :lender, :lend_driver
 
     private
 

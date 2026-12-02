@@ -13,6 +13,17 @@ require "timeout"
 require_relative "support/live_postgres"
 
 RSpec.describe "Pooled transaction isolation" do
+  # ADR-0074: a borrower WAITS for a lent connection, up to
+  # TINA4_DB_POOL_TIMEOUT, then fails closed. The exhaustion examples shorten
+  # the wait so they observe the failure in a fraction of a second.
+  def with_pool_timeout(seconds)
+    before = ENV["TINA4_DB_POOL_TIMEOUT"]
+    ENV["TINA4_DB_POOL_TIMEOUT"] = seconds
+    yield
+  ensure
+    before.nil? ? ENV.delete("TINA4_DB_POOL_TIMEOUT") : ENV["TINA4_DB_POOL_TIMEOUT"] = before
+  end
+
   it "pool transaction lease prevents cross context dirty reads and lost writes" do
     skip "[needs:postgres] PostgreSQL not reachable" unless LivePostgres.reachable?
     url = ENV["TINA4_TEST_PG_URL"] || LivePostgres.url
@@ -43,7 +54,9 @@ RSpec.describe "Pooled transaction isolation" do
     db = Tina4::Database.new(ENV["TINA4_TEST_PG_URL"] || LivePostgres.url, pool: 1)
     db.start_transaction
     result = Thread.new do
-      expect { db.fetch_one("SELECT 1") }.to raise_error(RuntimeError, /pool exhausted/)
+      with_pool_timeout("0.2") do
+        expect { db.fetch_one("SELECT 1") }.to raise_error(Tina4::DatabasePoolExhausted, /pool exhausted.*TINA4_DB_POOL/)
+      end
       expect { db.get_adapter }.to raise_error(RuntimeError, /pool exhausted/)
     end
     Timeout.timeout(5) { result.value }
@@ -53,7 +66,7 @@ RSpec.describe "Pooled transaction isolation" do
     Thread.new do
       expect { db.checkin(borrowed) }.to raise_error(ArgumentError, /not leased by this thread/)
     end.value
-    expect { db.checkout }.to raise_error(RuntimeError, /pool exhausted/)
+    with_pool_timeout("0.2") { expect { db.checkout }.to raise_error(RuntimeError, /pool exhausted/) }
     db.checkin(borrowed)
     expect(db.fetch_one("SELECT 8 AS value")[:value]).to eq(8)
   ensure
@@ -69,7 +82,7 @@ RSpec.describe "Pooled transaction isolation" do
     db.execute("INSERT INTO #{table} VALUES (1), (1)")
     expect { db.commit }.to raise_error(StandardError)
     Thread.new do
-      expect { db.checkout }.to raise_error(RuntimeError, /pool exhausted/)
+      with_pool_timeout("0.2") { expect { db.checkout }.to raise_error(RuntimeError, /pool exhausted/) }
     end.value
     db.rollback
     expect(db.fetch_all("SELECT id FROM #{table}")).to eq([])
