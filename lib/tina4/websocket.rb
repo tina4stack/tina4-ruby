@@ -54,6 +54,22 @@ module Tina4
     allowed.include?(origin)
   end
 
+  # Default for TINA4_WS_MAX_CONNECTIONS, the same 10000 as tina4-python.
+  WS_DEFAULT_MAX_CONNECTIONS = 10_000
+
+  # The most open WebSocket connections a server holds, TINA4_WS_MAX_CONNECTIONS.
+  # A value that is not a positive whole number uses the default.
+  def self.ws_max_connections
+    raw = (ENV["TINA4_WS_MAX_CONNECTIONS"] || "").strip
+    raw.match?(/\A\d+\z/) && raw.to_i.positive? ? raw.to_i : WS_DEFAULT_MAX_CONNECTIONS
+  end
+
+  # True when +open+ connections already reach TINA4_WS_MAX_CONNECTIONS: the next
+  # upgrade is answered 503 before the handshake. A closed connection frees its slot.
+  def self.ws_at_connection_cap?(open)
+    open >= ws_max_connections
+  end
+
   # Default for TINA4_WS_MAX_FRAME_SIZE: 1 MiB, the same as tina4-python and tina4-php.
   WS_DEFAULT_MAX_FRAME_SIZE = 1_048_576
 
@@ -675,6 +691,15 @@ module Tina4
       payload, ok = Tina4.ws_authorized(auth_required, env, env["QUERY_STRING"].to_s)
       unless ok
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n") rescue nil
+        socket.close rescue nil
+        return
+      end
+
+      # Connection cap (TINA4_WS_MAX_CONNECTIONS, default 10000), counted on the
+      # engine that owns this connection: past it the upgrade is answered 503
+      # before the handshake; a closed connection frees its slot. Mirrors Python.
+      if Tina4.ws_at_connection_cap?(manager.connections.size)
+        socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n") rescue nil
         socket.close rescue nil
         return
       end
