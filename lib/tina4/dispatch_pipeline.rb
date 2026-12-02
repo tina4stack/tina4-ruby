@@ -803,11 +803,17 @@ module Tina4
       route_params = ctx.path_params || {}
 
       invoke = lambda do |req, resp|
+        # :request/:req and :response/:res are resolved BEFORE the path params:
+        # a route "/items/{request}" must not hand the URL segment to the
+        # handler's request argument (parity with tina4-nodejs#233). The segment
+        # is still in request.params.
         args = handler_params.map do |name|
-          if route_params.key?(name)
-            route_params[name]
-          elsif name == :request || name == :req
+          if name == :request || name == :req
             req
+          elsif name == :response || name == :res
+            resp
+          elsif route_params.key?(name)
+            route_params[name]
           else
             resp
           end
