@@ -97,4 +97,16 @@ RSpec.describe "scaffolded Dockerfile" do
     expect(cmd).to include("0.0.0.0"),
       "a server on 127.0.0.1 inside a container is unreachable via docker run -p"
   end
+
+  # The scaffold must not drift from the base image (Dockerfile at the repo root):
+  # Ruby 3.3 loses security support ~March 2027, and an unpinned Alpine minor
+  # makes the builder and runtime stages able to disagree on libc/libffi.
+  it "uses the same Ruby 4.0 Alpine base as the published image in both stages" do
+    froms = dockerfile.lines.grep(/^\s*FROM /).map { |l| l.split[1] }
+    expect(froms.length).to eq(2)
+    froms.each do |image|
+      expect(image).to match(/\Aruby:4\.0-alpine3\.\d+\z/),
+        "scaffolded base #{image.inspect} is not ruby:4.0-alpine3.NN"
+    end
+  end
 end

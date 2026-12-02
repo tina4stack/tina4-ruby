@@ -4229,7 +4229,7 @@ module Tina4
       unless File.exist?(File.join(dir, "Dockerfile"))
         File.write(File.join(dir, "Dockerfile"), <<~DOCKERFILE)
           # === Build Stage ===
-          FROM ruby:3.3-alpine AS builder
+          FROM ruby:4.0-alpine3.23 AS builder
 
           # Install build dependencies
           RUN apk add --no-cache \\
@@ -4250,7 +4250,7 @@ module Tina4
           COPY . .
 
           # === Runtime Stage ===
-          FROM ruby:3.3-alpine
+          FROM ruby:4.0-alpine3.23
 
           # Runtime packages only
           RUN apk add --no-cache libffi gcompat
