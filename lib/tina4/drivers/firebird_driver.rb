@@ -177,7 +177,7 @@ module Tina4
         end
       end
 
-      # The URL query options Firebird honours (ADR-0109); anything else is
+      # The URL query options Firebird honours (ADR-0113); anything else is
       # refused. (PHP's `driver` option picks between its two Firebird drivers;
       # Ruby has one, so it is refused here like any unknown key.)
       URL_OPTIONS = { "charset" => nil }.freeze

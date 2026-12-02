@@ -39,7 +39,7 @@ module Tina4
 
       def connect(connection_string, username: nil, password: nil)
         @connect_args = [connection_string, username, password]
-        # ADR-0109: the URL's query reaches libpq as connection keywords (libpq
+        # ADR-0113: the URL's query reaches libpq as connection keywords (libpq
         # refuses an unknown one itself); Tina4 refuses a repeated key and the
         # endpoint/credential keywords, which belong in the URL itself.
         Tina4::DatabaseUrl.postgres_options!(connection_string)

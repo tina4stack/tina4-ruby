@@ -5,7 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Database URL query options -- ADR-0109 (tina4-nodejs#229, Feature 4 decision
+# Database URL query options -- ADR-0113 (tina4-nodejs#229, Feature 4 decision
 # 4). The SAME case names are proven in all four frameworks; the shared fixture
 # is tina4-documentation/plan/v3/fixtures/database_url_options_contract.json.
 #
@@ -25,7 +25,7 @@ require "spec_helper"
 require "socket"
 require "securerandom"
 
-RSpec.describe "Tina4 database URL query options contract (ADR-0109)" do
+RSpec.describe "Tina4 database URL query options contract (ADR-0113)" do
   DBOPT_PG_HOST = ENV.fetch("TINA4_TEST_PG_HOST", "127.0.0.1")
   DBOPT_PG_PORT = ENV.fetch("TINA4_TEST_PG_PORT", "55432").to_i
   DBOPT_PG_USER = ENV.fetch("TINA4_TEST_PG_USERNAME", "tina4")
@@ -84,7 +84,7 @@ RSpec.describe "Tina4 database URL query options contract (ADR-0109)" do
 
   # The option refusal itself, out of the first-use error. The prefix before it
   # is Database's own connection-target display (the redacted URL, query and
-  # all), which ADR-0109 leaves unchanged; the refusal must not add the value.
+  # all), which ADR-0113 leaves unchanged; the refusal must not add the value.
   def refusal(error)
     error.message[/DatabaseUrl: .*\z/m].to_s
   end

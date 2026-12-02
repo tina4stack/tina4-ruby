@@ -400,7 +400,7 @@ RSpec.describe "Tina4 migration contract (feature 15)" do
     end
   end
 
-  # ── engine-ddl-through-the-public-factory (ADR-0109, tina4-nodejs#227) ──
+  # ── engine-ddl-through-the-public-factory (ADR-0113, tina4-nodejs#227) ──
   #
   # Node chose the tracking-table DDL by the adapter's class NAME and unwrapped
   # the cache wrapper only when that name was exactly "CachedDatabaseAdapter";

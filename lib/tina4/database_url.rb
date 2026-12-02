@@ -117,14 +117,14 @@ module Tina4
     attr_reader :engine, :host, :port, :database, :username, :password,
                 :connection_string, :options
 
-    # Engines whose query string is connection OPTIONS (ADR-0109). sqlite and
+    # Engines whose query string is connection OPTIONS (ADR-0113). sqlite and
     # odbc are parsed raw (a path, a driver string); mongodb keeps handing its
     # URL to the driver, which validates its own options.
     OPTION_ENGINES = %w[postgres mysql mssql firebird].freeze
 
     # libpq keywords that name the endpoint or a credential. They belong in the
     # URL itself, where the credential precedence applies - in the query libpq
-    # would let them silently override it (ADR-0109).
+    # would let them silently override it (ADR-0113).
     POSTGRES_QUERY_FORBIDDEN = %w[host hostaddr port dbname user password passfile service].freeze
 
     def initialize(url, username: nil, password: nil)
@@ -164,7 +164,7 @@ module Tina4
       @password = password if @password.nil? && password && !password.empty?
     end
 
-    # The query string as connection options (ADR-0109): key => ordered list of
+    # The query string as connection options (ADR-0113): key => ordered list of
     # values, each percent-decoded ONCE. "+" stays "+" (a URL query is not a
     # form). An empty segment is skipped; a key without "=" has the value "".
     # A "%" not followed by two hex digits is refused - and never echoed, since
@@ -189,7 +189,7 @@ module Tina4
     end
     private_class_method :decode_query_part
 
-    # The provider's option check (ADR-0109): a key given more than once, a key
+    # The provider's option check (ADR-0113): a key given more than once, a key
     # the provider does not honour, or a value outside the allowed set is
     # refused BEFORE connecting. +supported+ maps each key to its allowed
     # values (nil = any value). The message names the engine and the key,
@@ -661,7 +661,7 @@ module Tina4
       scheme = match[1].downcase
       @engine = engine_for!(scheme)
       userinfo, hostpart = self.class.split_userinfo(url[match[0].length..])
-      # ADR-0109: for the option engines the query is split off HERE and parsed
+      # ADR-0113: for the option engines the query is split off HERE and parsed
       # by #parse_query, so a malformed or URI-hostile option value is refused
       # by name instead of failing URI.parse with the value in the message.
       query = nil
@@ -686,7 +686,7 @@ module Tina4
       # one or two leading slashes and rejects a relative path outright.
       database = strip_one_slash(parsed.path.to_s)
       @database = database.empty? && @engine == "mongodb" ? "tina4" : database
-      # ADR-0109: the query is OPTIONS, split off by the same rule (the
+      # ADR-0113: the query is OPTIONS, split off by the same rule (the
       # userinfo is already gone, so a "?" in a password is never the query).
       @options = self.class.parse_query(query) if OPTION_ENGINES.include?(@engine)
     end

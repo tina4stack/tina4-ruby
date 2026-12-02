@@ -28,7 +28,7 @@ module Tina4
       include SchemaSplit
       attr_reader :connection
 
-      # The URL query options MySQL honours (ADR-0109); anything else is refused.
+      # The URL query options MySQL honours (ADR-0113); anything else is refused.
       URL_OPTIONS = { "charset" => nil }.freeze
 
       # The checked URL options as mysql2 settings: ?charset=<name> is the

@@ -23,7 +23,7 @@ module Tina4
       include SchemaSplit
       attr_reader :connection
 
-      # The URL query options SQL Server honours here (ADR-0109). tiny_tds sits
+      # The URL query options SQL Server honours here (ADR-0113). tiny_tds sits
       # on FreeTDS, which has no per-connection TLS setting (tiny_tds 3.4 takes
       # none) and never verifies a server certificate without a configured CA:
       # encrypt=false and either trustServerCertificate value describe what it
@@ -243,7 +243,7 @@ module Tina4
         # polynomial-redos without altering a single successful parse.
         match = str.match(%r{(?:mssql|sqlserver)://(?:(\w++):([^@]++)@)?([^:/]++)(?::(\d++))?/(.+)})
         if match
-          # The query is connection OPTIONS (ADR-0109), never part of the
+          # The query is connection OPTIONS (ADR-0113), never part of the
           # database name: `.../sales?encrypt=false` connects to `sales`.
           { username: match[1], password: match[2], host: match[3],
             port: match[4]&.to_i, database: match[5].sub(/[?#].*\z/m, "") }
