@@ -6,7 +6,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# ADR-0109 (tina4-python#336): a file that fails to load at boot stops a
+# ADR-0112 (tina4-python#336): a file that fails to load at boot stops a
 # production start instead of the app serving without it.
 #
 # Before: Tina4.run! rescued only StandardError, wrote no marker, and served
@@ -22,7 +22,7 @@ require "spec_helper"
 require "net/http"
 require_relative "support/shutdown_probe"
 
-RSpec.describe "Boot discovery fails closed in production (ADR-0109)" do
+RSpec.describe "Boot discovery fails closed in production (ADR-0112)" do
   guard = <<~RUBY
     # An import-time boot guard: the app must not serve without REQUIRED_SECRET.
     raise "Refusing to boot: REQUIRED_SECRET is not set" unless ENV["REQUIRED_SECRET"]

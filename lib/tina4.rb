@@ -374,7 +374,7 @@ module Tina4
   CI_FALSE_VALUES = %w[false 0 no off].freeze
 
   # A file under src/ failed to load during a STRICT discovery pass - the boot
-  # pass outside debug (ADR-0109, tina4-python#336). The original error is
+  # pass outside debug (ADR-0112, tina4-python#336). The original error is
   # `cause`; `file` names the file.
   class DiscoveryError < StandardError
     attr_reader :file
@@ -383,7 +383,7 @@ module Tina4
       @file = file
       super("Refusing to start: #{file} failed to load (#{error.class}: #{error.message}). " \
             "A production boot stops on a file that cannot load, so the app never serves without it. " \
-            "Fix the file, or set TINA4_STRICT_DISCOVER=false to serve without it (ADR-0109).")
+            "Fix the file, or set TINA4_STRICT_DISCOVER=false to serve without it (ADR-0112).")
     end
   end
 
@@ -537,7 +537,7 @@ module Tina4
       # Python registers its built-ins first for the same reason.
       register_builtin_routes!
 
-      # Auto-discover routes. Outside debug this pass is strict (ADR-0109,
+      # Auto-discover routes. Outside debug this pass is strict (ADR-0112,
       # tina4-python#336): a file that fails to load raises
       # Tina4::DiscoveryError out of initialize!, like the insecure-secret
       # refusal above, so the process exits 1 instead of serving without it.
@@ -1046,7 +1046,7 @@ module Tina4
     end
 
     # Whether the BOOT discovery pass stops on the first file that fails to
-    # load (ADR-0109): strict outside debug, lenient in debug, and
+    # load (ADR-0112): strict outside debug, lenient in debug, and
     # TINA4_STRICT_DISCOVER set to any value overrides that either way.
     def strict_discover?
       raw = ENV.fetch("TINA4_STRICT_DISCOVER", "").strip
@@ -1058,7 +1058,7 @@ module Tina4
     # Load every route/API/ORM file. A file that fails to load - any error
     # Ruby raises while loading it, a SyntaxError or LoadError included - is
     # logged and marked (Router.record_broken_route_import), and discovery
-    # moves on. With strict: true (the boot pass outside debug, ADR-0109) it raises
+    # moves on. With strict: true (the boot pass outside debug, ADR-0112) it raises
     # Tina4::DiscoveryError instead, naming the file, with the original error
     # as its cause.
     def auto_discover(root_dir, strict: false)
