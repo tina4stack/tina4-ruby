@@ -910,42 +910,19 @@ module Tina4
       first_byte = @socket.getbyte
       return nil unless first_byte
 
-      fin = (first_byte & 0x80) != 0
-      opcode = first_byte & 0x0F
       second_byte = @socket.getbyte
       return nil unless second_byte
 
-      masked = (second_byte & 0x80) != 0
-      length = second_byte & 0x7F
-
-      if length == 126
-        raw = @socket.read(2)
-        return nil unless raw&.bytesize == 2
-
-        length = raw.unpack1("n")
-      elsif length == 127
-        raw = @socket.read(8)
-        return nil unless raw&.bytesize == 8
-
-        length = raw.unpack1("Q>")
-      end
-
       # Refuse an oversized or malformed length on the header, before the payload
       # is read; nil ends the frame loop, which closes the connection.
-      refusal = Tina4.ws_frame_length_refusal(length, Tina4.ws_max_frame_size)
-      if refusal
-        Tina4::Log.warning("WebSocket connection closed: #{refusal}")
-        return nil
-      end
+      length = read_payload_length(second_byte & 0x7F)
+      return nil unless length && frame_length_accepted?(length)
 
-      mask_key = masked ? @socket.read(4).bytes : nil
+      mask_key = (second_byte & 0x80) != 0 ? @socket.read(4).bytes : nil
       data = @socket.read(length) || ""
+      data = data.bytes.each_with_index.map { |b, i| b ^ mask_key[i % 4] }.pack("C*") if mask_key
 
-      if masked && mask_key
-        data = data.bytes.each_with_index.map { |b, i| b ^ mask_key[i % 4] }.pack("C*")
-      end
-
-      { fin: fin, opcode: opcode, data: data }
+      { fin: (first_byte & 0x80) != 0, opcode: first_byte & 0x0F, data: data }
     rescue IOError, EOFError
       nil
     end
@@ -955,6 +932,25 @@ module Tina4
     end
 
     private
+
+    # The payload length: the 7-bit value, or the 16- or 64-bit extended length
+    # that follows it (RFC 6455 section 5.2). nil when the extended length is cut short.
+    def read_payload_length(length)
+      size = { 126 => 2, 127 => 8 }[length]
+      return length unless size
+
+      raw = @socket.read(size)
+      raw&.bytesize == size ? raw.unpack1(size == 2 ? "n" : "Q>") : nil
+    end
+
+    # TINA4_WS_MAX_FRAME_SIZE and the RFC 6455 top-bit rule, checked on the header.
+    def frame_length_accepted?(length)
+      refusal = Tina4.ws_frame_length_refusal(length, Tina4.ws_max_frame_size)
+      return true unless refusal
+
+      Tina4::Log.warning("WebSocket connection closed: #{refusal}")
+      false
+    end
 
     def write_lock
       @write_lock ||= Mutex.new
