@@ -24,8 +24,13 @@
 require "spec_helper"
 require "socket"
 require "securerandom"
+require "json"
+require "tmpdir"
+require_relative "support/real_log_capture"
 
 RSpec.describe "Tina4 database URL query options contract (ADR-0113)" do
+  include RealLogCapture
+
   DBOPT_PG_HOST = ENV.fetch("TINA4_TEST_PG_HOST", "127.0.0.1")
   DBOPT_PG_PORT = ENV.fetch("TINA4_TEST_PG_PORT", "55432").to_i
   DBOPT_PG_USER = ENV.fetch("TINA4_TEST_PG_USERNAME", "tina4")
@@ -269,5 +274,72 @@ RSpec.describe "Tina4 database URL query options contract (ADR-0113)" do
     expect(error).not_to be_nil, "the unknown option was ignored: the connection opened"
     expect(error.message).to include("DatabaseUrl: unsupported option 'role' for firebird (supported: charset)")
     expect(refusal(error)).not_to include(DBOPT_SECRET)
+  end
+
+  # ── secret-valued-url-options-redacted ──────────────────────────────────
+
+  # Keys whose VALUE is redacted wherever a URL is shown: named password, pass,
+  # pwd, passwd or sslpassword, or containing password, secret or token.
+  DBOPT_SECRET_KEYS = %w[password pass pwd passwd sslpassword PASSWORD api_token client_secret].freeze
+
+  it "secret_valued_url_options_are_redacted_everywhere" do
+    DBOPT_SECRET_KEYS.each do |key|
+      sentinel = "zq#{key.downcase.delete('_')}#{SecureRandom.hex(4)}"
+      url = pg_url("sslmode=require&#{key}=#{sentinel}")
+      shown = []
+
+      # The shared redaction rule, and every rendering of the parsed value.
+      shown << Tina4::DatabaseUrl.redact(url)
+      expect(shown.last).to include("sslmode=require"), "a non-secret option must stay visible"
+      expect(shown.last).to include("#{key}=***")
+      parsed = Tina4::DatabaseUrl.new(url)
+      shown << parsed.to_safe_string << parsed.inspect << parsed.to_s << parsed.to_json << JSON.generate(parsed)
+
+      # A real failed connect against the lab PostgreSQL (TLS off, so
+      # sslmode=require never connects; libpq or Tina4 refuses the other keys):
+      # the error text, connection-target prefix included, and the real log.
+      error = nil
+      log = capture_real_log(level: "DEBUG") do
+        error = first_use_error(pg_db("sslmode=require&#{key}=#{sentinel}"))
+      end
+      expect(error).to be_a(Tina4::DatabaseConnectionError)
+      shown << error.message << log
+
+      # A real connect that succeeds logs its target too.
+      if key == "sslpassword"
+        connected_log = capture_real_log(level: "DEBUG") do
+          db = pg_db("sslmode=disable&#{key}=#{sentinel}")
+          begin
+            expect(db.fetch_one("SELECT 1 AS one")[:one].to_i).to eq(1)
+          ensure
+            db.close
+          end
+        end
+        shown << connected_log
+      end
+
+      # The dev MCP env_list, with the URL as the configured database.
+      saved = ENV["TINA4_DATABASE_URL"]
+      begin
+        ENV["TINA4_DATABASE_URL"] = url
+        Dir.mktmpdir("tina4-mcp-env") do |tmp|
+          Dir.chdir(tmp) do
+            server = Tina4::McpServer.new("/redaction-options", name: "Redaction Options")
+            Tina4::McpDevTools.register(server)
+            body = server.handle_message({
+              "jsonrpc" => "2.0", "id" => 1, "method" => "tools/call",
+              "params" => { "name" => "env_list", "arguments" => {} }
+            }).to_s
+            expect(body).to include("sslmode=require")
+            shown << body
+          end
+        end
+      ensure
+        saved.nil? ? ENV.delete("TINA4_DATABASE_URL") : ENV["TINA4_DATABASE_URL"] = saved
+      end
+
+      leaks = shown.map(&:to_s).select { |text| text.include?(sentinel) }
+      expect(leaks).to eq([]), "the value of '#{key}' was shown"
+    end
   end
 end
