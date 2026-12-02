@@ -23,13 +23,18 @@ module Tina4
     # become a fetch per request.
     REFETCH_COOLDOWN = 60
 
+    NO_KEY_ID = "OIDC ID token has no key id"
+
     # +fetch_jwks+ is a callable returning the provider's JWKS document.
-    def initialize(issuer, client_id, clock_skew, fetch_jwks)
+    def initialize(issuer, client_id, clock_skew, fetch_jwks, max_age = 3600)
       @issuer = issuer
       @client_id = client_id
       @clock_skew = clock_skew
       @fetch_jwks = fetch_jwks
+      @max_age = max_age
       @keys = nil
+      @published = []
+      @loaded_at = nil
       @refetched_at = nil
     end
 
@@ -37,7 +42,7 @@ module Tina4
     def verify(token, nonce = nil)
       parts, header, claims, signature = self.class.parse(token)
       alg, kid = self.class.algorithm(header)
-      key = self.class.public_key(signing_key(kid), alg)
+      key = self.class.public_key(signing_key(kid, alg), alg)
       self.class.check_signature(alg, key, "#{parts[0]}.#{parts[1]}", signature)
       check_claims(claims, nonce)
       claims
@@ -64,7 +69,7 @@ module Tina4
       alg = header["alg"]
       kid = header["kid"]
       raise SsoError, "OIDC ID token algorithm is not allowed" unless alg.is_a?(String) && ALGORITHMS.key?(alg)
-      raise SsoError, "OIDC ID token has no key id" unless kid.is_a?(String) && !kid.empty?
+      raise SsoError, NO_KEY_ID unless kid.nil? || (kid.is_a?(String) && !kid.empty?)
 
       [alg, kid]
     end
@@ -73,50 +78,46 @@ module Tina4
       OpenSSL::ASN1::Integer.new(OpenSSL::BN.new(bytes, 2))
     end
 
-    def self.sequence(*values)
-      OpenSSL::ASN1::Sequence.new(values)
+    # A key of the algorithm's type (and curve) whose own use and alg agree with it.
+    def self.fits?(jwk, alg)
+      kty, crv = ALGORITHMS[alg]
+      return false if jwk["kty"] != kty || (crv && jwk["crv"] != crv)
+
+      jwk.fetch("use", "sig") == "sig" && jwk.fetch("alg", alg) == alg
     end
 
-    # Import a JWK the algorithm may use; the JWK's own use and alg must agree with it.
+    # Import a JWK the algorithm may use.
     def self.public_key(jwk, alg)
-      kty, crv = ALGORITHMS[alg]
-      raise SsoError, "OIDC ID token signing key does not match its algorithm" if jwk["kty"] != kty || (crv && jwk["crv"] != crv)
-      if jwk.fetch("use", "sig") != "sig" || jwk.fetch("alg", alg) != alg
-        raise SsoError, "OIDC ID token signing key does not match its algorithm"
-      end
+      raise SsoError, "OIDC ID token signing key does not match its algorithm" unless fits?(jwk, alg)
 
-      OpenSSL::PKey.read((kty == "RSA" ? rsa_spki(jwk) : p256_spki(jwk)).to_der)
+      OpenSSL::PKey.read(spki(jwk, ALGORITHMS[alg][0]).to_der)
     rescue ArgumentError, OpenSSL::PKey::PKeyError, OpenSSL::ASN1::ASN1Error, OpenSSL::BNError
       raise SsoError, "OIDC ID token signing key is malformed"
     end
 
-    def self.rsa_spki(jwk)
-      numbers = sequence(der_integer(b64url(jwk["n"])), der_integer(b64url(jwk["e"])))
-      sequence(sequence(OpenSSL::ASN1::ObjectId.new("rsaEncryption"), OpenSSL::ASN1::Null.new(nil)),
-               OpenSSL::ASN1::BitString.new(numbers.to_der))
-    end
-
-    def self.p256_spki(jwk)
+    # The SubjectPublicKeyInfo of an RSA or P-256 JWK (an ASN.1 encoding of its public numbers).
+    def self.spki(jwk, kty)
+      if kty == "RSA"
+        numbers = OpenSSL::ASN1::Sequence.new([der_integer(b64url(jwk["n"])), der_integer(b64url(jwk["e"]))])
+        algorithm = [OpenSSL::ASN1::ObjectId.new("rsaEncryption"), OpenSSL::ASN1::Null.new(nil)]
+        return OpenSSL::ASN1::Sequence.new([OpenSSL::ASN1::Sequence.new(algorithm), OpenSSL::ASN1::BitString.new(numbers.to_der)])
+      end
       x = b64url(jwk["x"])
       y = b64url(jwk["y"])
       raise ArgumentError, "P-256 coordinates are 32 bytes" unless x.bytesize == 32 && y.bytesize == 32
 
-      sequence(sequence(OpenSSL::ASN1::ObjectId.new("id-ecPublicKey"), OpenSSL::ASN1::ObjectId.new("prime256v1")),
-               OpenSSL::ASN1::BitString.new("\x04".b + x + y))
+      algorithm = [OpenSSL::ASN1::ObjectId.new("id-ecPublicKey"), OpenSSL::ASN1::ObjectId.new("prime256v1")]
+      OpenSSL::ASN1::Sequence.new([OpenSSL::ASN1::Sequence.new(algorithm), OpenSSL::ASN1::BitString.new("\x04".b + x + y)])
     end
 
     def self.check_signature(alg, key, signing_input, signature)
       if alg == "ES256"
-        signature = signature.bytesize == 64 ? sequence(der_integer(signature[0, 32]), der_integer(signature[32, 32])).to_der : ""
+        signature = signature.bytesize == 64 ? OpenSSL::ASN1::Sequence.new([der_integer(signature[0, 32]), der_integer(signature[32, 32])]).to_der : ""
       end
       valid = !signature.empty? && key.verify("SHA256", signature, signing_input)
       raise SsoError, "OIDC ID token signature is invalid" unless valid
     rescue OpenSSL::PKey::PKeyError
       raise SsoError, "OIDC ID token signature is invalid"
-    end
-
-    def self.numeric?(value)
-      value.is_a?(Integer) || value.is_a?(Float)
     end
 
     private
@@ -126,20 +127,37 @@ module Tina4
       keys = @fetch_jwks.call["keys"]
       raise SsoError, "OIDC JWKS is malformed" unless keys.is_a?(Array)
 
-      @keys = keys.each_with_object({}) { |key, cache| cache[key["kid"]] = key if key.is_a?(Hash) && key["kid"].is_a?(String) }
+      @published = keys.select { |key| key.is_a?(Hash) }
+      @keys = @published.each_with_object({}) { |key, cache| cache[key["kid"]] = key if key["kid"].is_a?(String) }
+      @loaded_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
-    def signing_key(kid)
-      load if @keys.nil?
+    # The JWK for kid, or the one key that fits alg when the token names none. The set
+    # is fetched on first use and again once older than the max age; an unknown kid
+    # refetches once, unless this verification already fetched, at most once per cooldown.
+    def signing_key(kid, alg)
       now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      if !@keys.key?(kid) && (@refetched_at.nil? || now - @refetched_at >= REFETCH_COOLDOWN)
+      fresh = @keys.nil? || now - @loaded_at >= @max_age
+      load if fresh
+      return only_fitting_key(alg) if kid.nil?
+
+      if !@keys.key?(kid) && !fresh && (@refetched_at.nil? || now - @refetched_at >= REFETCH_COOLDOWN)
         @refetched_at = now
         load
       end
       @keys.fetch(kid) { raise SsoError, "OIDC ID token signing key is unknown" }
     end
 
+    # A token without a kid is verified only when exactly one published key fits its algorithm.
+    def only_fitting_key(alg)
+      fitting = @published.select { |key| self.class.fits?(key, alg) }
+      raise SsoError, NO_KEY_ID unless fitting.length == 1
+
+      fitting.first
+    end
+
     def check_claims(claims, nonce)
+      raise SsoError, "OIDC ID token has no subject" unless claims["sub"].is_a?(String) && !claims["sub"].empty?
       raise SsoError, "OIDC ID token issuer mismatch" unless claims["iss"] == @issuer
 
       check_audience(claims)
@@ -156,10 +174,10 @@ module Tina4
 
     def check_times(claims)
       now = Time.now.to_f
-      raise SsoError, "OIDC ID token exp is missing or invalid" unless self.class.numeric?(claims["exp"])
+      raise SsoError, "OIDC ID token exp is missing or invalid" unless claims["exp"].is_a?(Numeric)
       raise SsoError, "OIDC ID token has expired" if now >= claims["exp"] + @clock_skew
       return unless claims.key?("nbf")
-      raise SsoError, "OIDC ID token nbf is invalid" unless self.class.numeric?(claims["nbf"])
+      raise SsoError, "OIDC ID token nbf is invalid" unless claims["nbf"].is_a?(Numeric)
       raise SsoError, "OIDC ID token is not yet valid" if now < claims["nbf"] - @clock_skew
     end
   end

@@ -33,16 +33,20 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
     "jwks mode needs no client secret or introspection endpoint",
     "discovery without jwks uri fails",
     "negative clock skew fails configuration",
+    "negative jwks max age fails configuration",
     "rs256 token from a published key is accepted",
     "es256 token from a published key is accepted",
     "token naming an unpublished kid is rejected",
-    "token without a kid is rejected",
+    "token without a kid is accepted when exactly one published key fits",
+    "token without a kid is rejected when several published keys fit",
+    "published key without a kid verifies a token without a kid",
     "tampered payload is rejected",
     "token signed by an unpublished key under a published kid is rejected",
     "encryption key cannot verify a token",
     "key published for another algorithm cannot verify a token",
     "alg none is rejected",
     "hs256 signed with the public key is rejected",
+    "token without a subject is rejected",
     "wrong issuer is rejected",
     "wrong audience is rejected",
     "audience list containing the client is accepted",
@@ -56,10 +60,15 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
     "userinfo for another subject is rejected",
     "key rotation refetches once and then serves from the cache",
     "unknown kid refetches at most once",
+    "a removed key stops verifying once the cache is older than the max age",
     "refresh with a new id token updates the identity",
     "refresh id token for another subject clears sso",
     "refresh with a forged id token clears sso",
-    "refresh without an id token keeps the identity"
+    "refresh without an id token keeps the identity",
+    "introspection userinfo for the same subject is merged",
+    "introspection userinfo for another subject is rejected",
+    "introspection without a subject takes the userinfo subject",
+    "introspection refresh with userinfo for another subject clears sso"
   ]
   python_only = ["jwks without cryptography fails configuration"]
 
@@ -79,7 +88,8 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
 
   # A real OIDC provider: discovery, JWKS, token and UserInfo over real HTTP.
   provider_class = Class.new do
-    attr_accessor :id_token, :userinfo, :with_jwks_uri
+    # +introspection+ set to a response switches the provider into introspection mode.
+    attr_accessor :id_token, :userinfo, :with_jwks_uri, :introspection
     attr_reader :issuer, :jwks_fetches
 
     def initialize(contract, keys)
@@ -120,11 +130,13 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
         document = { "issuer" => @issuer, "authorization_endpoint" => "#{@issuer}/authorize",
                      "token_endpoint" => "#{@issuer}/token", "userinfo_endpoint" => "#{@issuer}/userinfo" }
         document["jwks_uri"] = "#{@issuer}/jwks" if @with_jwks_uri
+        document["introspection_endpoint"] = "#{@issuer}/introspect" if @introspection
         document
       when "/jwks"
         @jwks_fetches += 1
         { "keys" => @published }
       when "/userinfo" then @userinfo
+      when "/introspect" then @introspection
       when "/token"
         tokens = { "access_token" => "opaque-access-token", "token_type" => "Bearer",
                    "expires_in" => 300, "refresh_token" => "refresh-token" }
@@ -183,9 +195,8 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
   end
 
   around do |example|
-    saved = ENV.to_h.slice("TINA4_SSO_CLIENT_SECRET", "TINA4_SSO_CLOCK_SKEW")
-    ENV.delete("TINA4_SSO_CLIENT_SECRET")
-    ENV.delete("TINA4_SSO_CLOCK_SKEW")
+    saved = ENV.to_h.slice("TINA4_SSO_CLIENT_SECRET", "TINA4_SSO_CLOCK_SKEW", "TINA4_SSO_JWKS_MAX_AGE")
+    saved.each_key { |key| ENV.delete(key) }
     @provider = provider_class.new(contract, keys)
     @sessions = Dir.mktmpdir("tina4-sso-jwks-")
     example.run
@@ -195,9 +206,17 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
     saved&.each { |key, value| ENV[key] = value }
   end
 
-  define_method(:make_sso) do |overrides = {}|
-    Tina4::Sso.new({ issuer: @provider.issuer, client_id: config["client_id"], redirect_uri: config["redirect_uri"],
-                     verify: config["verify"], claim_map: config["claim_map"] }.merge(overrides))
+  # A fresh Sso for a case: jwks by default, introspection (with its secret) when the case says so.
+  define_method(:make_sso) do |overrides = {}, test_case = {}|
+    options = { verify: test_case.fetch("verify", config["verify"]), claim_map: config["claim_map"] }
+    if options[:verify] == "introspection"
+      options[:client_secret] = "tina4-secret"
+      response = contract["introspection_response"].except(*test_case.fetch("remove_introspection", []))
+      @provider.introspection = response.transform_values { |value| resolve.call(value, @provider.issuer, nil) }
+    end
+    options[:jwks_max_age] = test_case.dig("options", "jwks_max_age") if test_case.dig("options", "jwks_max_age")
+    Tina4::Sso.new({ issuer: @provider.issuer, client_id: config["client_id"], redirect_uri: config["redirect_uri"] }
+                     .merge(options).merge(overrides))
   end
 
   define_method(:real_session) do
@@ -216,6 +235,7 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
   end
 
   define_method(:expect_outcome) do |sso, step, userinfo = nil|
+    @provider.publish(step["publish"]) if step["publish"]
     result, session = sign_in(sso, step["token"], userinfo)
     if step["expect"] == "accept"
       expect(result).to be_a(Hash), (result.is_a?(Exception) ? result.message : "")
@@ -255,19 +275,37 @@ RSpec.describe "ADR-0114 SSO JWKS verification" do
     expect { make_sso(clock_skew: -1) }.to raise_error(Tina4::SsoError, /TINA4_SSO_CLOCK_SKEW/)
   end
 
-  %w[id-token-signature-verifies-against-published-keys id-token-algorithm-is-pinned id-token-claims-are-strict].each do |id|
-    cases_of.call(id).each do |test_case|
+  it "negative jwks max age fails configuration" do
+    expect(make_sso.jwks_max_age).to eq(config["jwks_max_age"])
+    expect { make_sso(jwks_max_age: -1) }.to raise_error(Tina4::SsoError, /TINA4_SSO_JWKS_MAX_AGE/)
+  end
+
+  %w[id-token-signature-verifies-against-published-keys id-token-algorithm-is-pinned id-token-claims-are-strict
+     userinfo-subject-must-match-the-verified-token].each do |id|
+    cases_of.call(id).reject { |c| c["refresh_userinfo"] }.each do |test_case|
       it test_case["name"] do
-        expect_outcome(make_sso, test_case, test_case["userinfo"])
+        expect_outcome(make_sso({}, test_case), test_case, test_case["userinfo"])
       end
     end
   end
 
-  cases_of.call("unknown-kid-refetches-the-jwks-once").each do |test_case|
+  cases_of.call("userinfo-subject-must-match-the-verified-token").select { |c| c["refresh_userinfo"] }.each do |test_case|
     it test_case["name"] do
-      sso = make_sso
+      sso = make_sso({}, test_case)
+      session = expect_outcome(sso, test_case.merge("expect" => "accept"))
+      @provider.userinfo = contract["userinfo"].merge(test_case["refresh_userinfo"])
+      expect { sso.refresh(session) }.to raise_error(Tina4::SsoError, /#{Regexp.escape(test_case['error'])}/)
+      expect(session.get(Tina4::Sso::SESSION_KEY)).to be_nil, "a failed refresh must clear SSO"
+    end
+  end
+
+  cases_of.call("jwks-cache-refetches-sparingly-and-expires").each do |test_case|
+    it test_case["name"] do
+      sso = make_sso({}, test_case)
       test_case["steps"].each do |step|
         next @provider.publish(step["publish"]) if step["publish"]
+        # Real wall-clock time: the cache max age is real time.
+        next sleep(step["sleep_seconds"]) if step["sleep_seconds"]
 
         expect_outcome(sso, step)
         expect(@provider.jwks_fetches).to eq(step["jwks_fetches"]), step.to_s

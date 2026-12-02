@@ -48,14 +48,17 @@ module Tina4
       lifetime.positive? ? Time.now.to_i + lifetime : 0
     end
     attr_reader :issuer, :client_id, :client_secret, :redirect_uri, :scopes,
-                :verify, :post_logout_redirect_uri, :claim_map, :clock_skew
+                :verify, :post_logout_redirect_uri, :claim_map, :clock_skew, :jwks_max_age
     @mounted = false
 
     # TINA4_SSO_CLOCK_SKEW: seconds of leeway on ID-token exp/nbf, a non-negative integer (default 60).
-    def self.parse_clock_skew(options)
-      raw = options.key?(:clock_skew) ? options[:clock_skew] : (ENV["TINA4_SSO_CLOCK_SKEW"] || 60)
+    # A non-negative integer number of seconds: option, else env, else default.
+    # TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/nbf;
+    # TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
+    def self.parse_seconds(options, key, name, default)
+      raw = options.key?(key) ? options[key] : (ENV[name] || default)
       raw = raw.strip.to_i if raw.is_a?(String) && raw.strip.match?(/\A\d+\z/)
-      raise SsoError, "TINA4_SSO_CLOCK_SKEW must be a non-negative integer" unless raw.is_a?(Integer) && raw >= 0
+      raise SsoError, "#{name} must be a non-negative integer" unless raw.is_a?(Integer) && raw >= 0
 
       raw
     end
@@ -69,7 +72,8 @@ module Tina4
       @verify = (options[:verify] || ENV["TINA4_SSO_VERIFY"] || "introspection").downcase
       @post_logout_redirect_uri = options[:post_logout_redirect_uri] || ENV["TINA4_SSO_POST_LOGOUT_REDIRECT_URI"]
       @claim_map = options[:claim_map] || json_env("TINA4_SSO_CLAIM_MAP", {})
-      @clock_skew = self.class.parse_clock_skew(options)
+      @clock_skew = self.class.parse_seconds(options, :clock_skew, "TINA4_SSO_CLOCK_SKEW", 60)
+      @jwks_max_age = self.class.parse_seconds(options, :jwks_max_age, "TINA4_SSO_JWKS_MAX_AGE", 3600)
       @metadata = {}
       @jwks_verifier = nil
       validate_config!
@@ -202,16 +206,20 @@ module Tina4
 
     # jwks mode: the ID token's verified claims (ADR-0114, Tina4::JwksVerifier).
     def verify_id_token(token, nonce = nil)
-      @jwks_verifier ||= JwksVerifier.new(@issuer, @client_id, @clock_skew, -> { request_json(discover["jwks_uri"]) })
+      @jwks_verifier ||= JwksVerifier.new(@issuer, @client_id, @clock_skew, -> { request_json(discover["jwks_uri"]) }, @jwks_max_age)
       @jwks_verifier.verify(token, nonce)
     end
 
-    # Merge UserInfo over verified ID-token claims, only for the same subject (OIDC Core 5.3.2).
+    # Merge UserInfo over verified claims, only for the same subject (OIDC Core 5.3.2).
+    # Both modes: the subject is the ID token's (jwks) or the introspected one; an
+    # introspection response without a sub (RFC 7662 makes it optional) takes UserInfo's.
     def with_userinfo(claims, access_token, metadata)
       return claims unless metadata["userinfo_endpoint"]
 
       info = request_json(metadata["userinfo_endpoint"], bearer: access_token)
-      raise SsoError, "OIDC UserInfo subject does not match the ID token" unless info["sub"] == claims["sub"]
+      if !claims["sub"].nil? && info["sub"] != claims["sub"]
+        raise SsoError, "OIDC UserInfo subject does not match the verified token"
+      end
 
       claims.merge(info)
     end
@@ -279,7 +287,7 @@ module Tina4
         unless self.class.secure_equal(self.class.jwt_payload(tokens["id_token"])["nonce"], pending["nonce"])
           raise SsoError, "OIDC ID token nonce mismatch"
         end
-        claims.merge!(request_json(metadata["userinfo_endpoint"], bearer: tokens["access_token"])) if metadata["userinfo_endpoint"]
+        claims = with_userinfo(claims, tokens["access_token"], metadata)
       end
       identity = normalize(claims)
       current.regenerate
@@ -311,9 +319,7 @@ module Tina4
       if @verify == "jwks"
         value = refreshed_identity(stored, tokens, metadata)
       else
-        claims = introspect(tokens["access_token"])
-        claims.merge!(request_json(metadata["userinfo_endpoint"], bearer: tokens["access_token"])) if metadata["userinfo_endpoint"]
-        value = normalize(claims)
+        value = normalize(with_userinfo(introspect(tokens["access_token"]), tokens["access_token"], metadata))
       end
       current.set(SESSION_KEY, stored.merge(
         "identity" => value, "access_token" => tokens["access_token"],
