@@ -7,5 +7,5 @@
 
 
 module Tina4
-  VERSION = "3.13.167"
+  VERSION = "3.13.169"
 end
