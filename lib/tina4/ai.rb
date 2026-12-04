@@ -10,6 +10,7 @@ require "fileutils"
 require "net/http"
 require "uri"
 require_relative "version" # the context files name Tina4::VERSION; `ai` runs before lib/tina4 loads
+require_relative "executable_path" # PATH lookup that works on Windows (no `which`, no /dev/null)
 
 module Tina4
   # Tina4 AI -- Install AI coding assistant context files.
@@ -200,7 +201,7 @@ module Tina4
         end
 
         # tina4-ai tools option
-        tina4_ai_installed = system("which mdview > /dev/null 2>&1")
+        tina4_ai_installed = !Tina4::ExecutablePath.find("mdview").nil?
         marker = tina4_ai_installed ? "  #{green}[installed]#{reset}" : ""
         puts "  8. Install tina4-ai tools  (requires Python)#{marker}"
         puts
@@ -469,7 +470,7 @@ module Tina4
       def install_tina4_ai
         puts "  Installing tina4-ai tools..."
         %w[pip3 pip].each do |cmd|
-          next unless system("which #{cmd} > /dev/null 2>&1")
+          next if Tina4::ExecutablePath.find(cmd).nil?
 
           result = `#{cmd} install --upgrade tina4-ai 2>&1`
           # Subprocess output is ASCII-8BIT — force UTF-8 with byte replacement
