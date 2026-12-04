@@ -18,19 +18,24 @@ require "digest"
 # * the cookie's Secure flag follows X-Forwarded-Proto only when the header
 #   comes from a proxy listed in TINA4_TRUSTED_PROXIES; TINA4_SESSION_SECURE=true
 #   forces it on for a TLS proxy that is not listed;
-# * a TINA4_SESSION_TTL that is not a whole number above zero (0 included) is
-#   replaced by the default 3600, for the stored deadline and the cookie alike;
+# * TINA4_SESSION_TTL=0 means never expires on both sides: the record keeps no
+#   deadline and the cookie carries no Max-Age, so the browser keeps it until it
+#   closes; a value that is not a whole number of zero or more is replaced by
+#   the default 3600;
 # * ending a session sends a cookie that tells the browser to drop it;
 # * every response for a stored session sends the cookie again, so the
 #   browser's copy slides with the stored deadline;
-# * a session id the client chose is never adopted when the store fails to
-#   answer the read;
+# * when the store fails to answer the read, the cookie's id is kept (not
+#   rotated) but nothing is written under it and no cookie of any kind is sent
+#   for that request;
 # * the file store is swept whichever of its two names selected it;
 # * two requests of one session that save at the same instant in one process
 #   keep both changes, and the record is never left unreadable.
 #
 # No mocks: real Rack dispatch and real files. A failing read is a real one:
 # a directory where the record's file should be.
+SESSION_HANDLING_RECOVER = [] # run by /session-handling/outage-write: the store answering again
+
 RSpec.describe "Session handling" do
   let(:tmp_dir) { Dir.mktmpdir("tina4_session_handling") }
   let(:store) { File.join(tmp_dir, "sessions") }
@@ -131,17 +136,24 @@ RSpec.describe "Session handling" do
 
   # ── TINA4_SESSION_TTL values ─────────────────────────────────────────────
 
-  ["0", "-1", "abc", "1e3", "12.5", " "].each do |value|
-    it "ttl that is not a whole number above zero uses the default (#{value.inspect})" do
+  it "ttl zero keeps the record and sends a cookie the browser keeps" do
+    ENV["TINA4_SESSION_TTL"] = "0"
+    line = session_cookie(send_request("/session-handling/touch"))
+    expect(line).not_to be_nil
+    expect(attrs(line).map(&:downcase).grep(/\A(max-age|expires)/)).to eq([])
+    stored = Dir.glob(File.join(store, "sess_*")).map { |f| JSON.parse(File.read(f))["_expires"] }
+    expect(stored).to eq([0.0])
+    expect(send_request("/session-handling/read", headers: { "Cookie" => pair(line) })[:body]).to eq({ "seen" => 1 })
+  end
+
+  ["-1", "abc", "1e3", "12.5", " "].each do |value|
+    it "ttl that is not a whole number uses the default (#{value.inspect})" do
       ENV["TINA4_SESSION_TTL"] = value
       first = send_request("/session-handling/touch")
       expect(first[:body]).to eq({ "seen" => 1 })
       line = session_cookie(first)
       expect(line).not_to be_nil
       expect(attrs(line)).to include("Max-Age=3600")
-      stored = Dir.glob(File.join(store, "sess_*")).map { |f| JSON.parse(File.read(f))["_expires"] - Time.now.to_f }
-      expect(stored.size).to eq(1)
-      expect(stored.first).to be_within(10).of(3600)
       expect(send_request("/session-handling/read", headers: { "Cookie" => pair(line) })[:body]).to eq({ "seen" => 1 })
     end
   end
@@ -187,11 +199,18 @@ RSpec.describe "Session handling" do
     Tina4::Session.new(sid ? { "HTTP_COOKIE" => "tina4_session=#{sid}" } : {})
   end
 
-  it "a client chosen id is not adopted when the store read fails" do
+  it "a failed read keeps the cookie id and writes nothing under it" do
     chosen = "ClientChosenSessionId0001"
     FileUtils.mkdir_p(record_path(chosen)) # the store cannot read this record
     session = session_for(chosen)
-    expect(session.id).not_to eq(chosen)
+    expect(session.id).to eq(chosen) # not rotated (ADR-0021 s6)
+    expect(session.unconfirmed?).to be(true)
+    session.set("user", "alice")
+    FileUtils.rm_rf(record_path(chosen)) # the store answers again
+    expect(session.save).to be(false)
+    expect(session.stored?).to be(false) # so no cookie goes out
+    expect(File.exist?(record_path(chosen))).to be(false)
+    expect(session_for(chosen).id).not_to eq(chosen) # the store never issued it
   end
 
   it "a failed read leaves the user's real session untouched" do
@@ -200,17 +219,96 @@ RSpec.describe "Session handling" do
     real.save
     sid = real.id
 
-    FileUtils.mv(record_path(sid), "#{record_path(sid)}.aside")
-    FileUtils.mkdir_p(record_path(sid)) # the read at the start of the request fails
+    restore = block(sid)
     blip = session_for(sid)
+    expect(blip.id).to eq(sid)
     blip.set("theme", "dark")
-    FileUtils.rm_rf(record_path(sid))
-    FileUtils.mv("#{record_path(sid)}.aside", record_path(sid)) # the store answers again
-    blip.save
+    restore.call # the store answers again
+    expect(blip.save).to be(false)
+    # The browser's cookie is unchanged: no Set-Cookie for this session.
+    expect(blip.stored?).to be(false)
+    expect(blip.unconfirmed?).to be(true)
 
     after = session_for(sid)
     expect(after.id).to eq(sid)
     expect(after.all).to eq({ "user" => "alice" })
+  end
+
+  # Through the real pipeline, with a real failing read: a directory where the
+  # record's file should be. Removing it mid-request is the store answering.
+  def block(sid)
+    path = record_path(sid)
+    aside = "#{path}.aside"
+    FileUtils.mv(path, aside) if File.file?(path)
+    FileUtils.mkdir_p(path)
+    lambda do
+      FileUtils.rm_rf(path) if File.directory?(path)
+      FileUtils.mv(aside, path) if File.file?(aside)
+    end
+  end
+
+  def register_outage_routes
+    Tina4::Router.get("/session-handling/outage-write") do |request, response|
+      request.session.set("theme", "dark")
+      SESSION_HANDLING_RECOVER.each(&:call)
+      response.json({ id: request.session.id })
+    end
+    Tina4::Router.get("/session-handling/outage-logout") do |request, response|
+      kept = request.session.id
+      request.session.destroy
+      response.json({ id: kept })
+    end
+  end
+
+  def first_sid
+    pair(session_cookie(send_request("/session-handling/touch"))).split("=", 2).last
+  end
+
+  %w[fails works].each do |write|
+    it "a failed read request neither saves nor sends a cookie (write #{write})" do
+      register_outage_routes
+      sid = first_sid
+      restore = block(sid)
+      SESSION_HANDLING_RECOVER << restore if write == "works"
+      begin
+        reply = send_request("/session-handling/outage-write", headers: { "Cookie" => "tina4_session=#{sid}" })
+      ensure
+        SESSION_HANDLING_RECOVER.clear
+        restore.call
+      end
+      expect(reply[:body]).to eq({ "id" => sid })
+      expect(reply[:cookies]).to eq([])
+      expect(JSON.parse(File.read(record_path(sid)))["_data"]).to eq({ "seen" => 1 })
+    end
+
+    it "a failed read request stores nothing under a client chosen id (write #{write})" do
+      register_outage_routes
+      chosen = "ClientChosenSessionId0001"
+      FileUtils.mkdir_p(store)
+      restore = block(chosen)
+      SESSION_HANDLING_RECOVER << restore if write == "works"
+      begin
+        reply = send_request("/session-handling/outage-write", headers: { "Cookie" => "tina4_session=#{chosen}" })
+      ensure
+        SESSION_HANDLING_RECOVER.clear
+        restore.call
+      end
+      expect(reply[:cookies]).to eq([])
+      expect(File.exist?(record_path(chosen))).to be(false)
+    end
+  end
+
+  it "a logout during a failed read sends no cookie" do
+    register_outage_routes
+    sid = first_sid
+    restore = block(sid)
+    begin
+      reply = send_request("/session-handling/outage-logout", headers: { "Cookie" => "tina4_session=#{sid}" })
+    ensure
+      restore.call
+    end
+    expect(reply[:body]).to eq({ "id" => sid })
+    expect(reply[:cookies]).to eq([])
   end
 
   # ── The file store's two names ───────────────────────────────────────────

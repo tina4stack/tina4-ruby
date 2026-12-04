@@ -84,22 +84,23 @@ module Tina4
     # the setting, so the stored deadline and the cookie never disagree:
     #
     # * unset or blank: 3600;
-    # * a whole number above zero: that many seconds;
-    # * anything else (0, -1, abc, 1e3, 12.5): 3600, with one warning naming the
-    #   setting. 0 kept the record for ever while the cookie went out with
-    #   Max-Age=0 (deleted at once), -1 did the same, and text failed every
-    #   request.
+    # * a whole number of zero or more: that many seconds. 0 means the session
+    #   never expires: the record keeps no deadline and the cookie carries no
+    #   Max-Age, so the browser keeps it until it closes;
+    # * anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
+    #   setting. A negative lifetime handed the browser a cookie it deletes at
+    #   once, and text failed every request.
     def self.configured_ttl
       raw = ENV["TINA4_SESSION_TTL"]
       return DEFAULT_TTL if raw.nil? || raw.strip.empty?
-      return raw.strip.to_i if raw.strip.match?(/\A\d+\z/) && raw.strip.to_i.positive?
+      return raw.strip.to_i if raw.strip.match?(/\A\d+\z/)
 
       unless @ttl_warned[raw]
         @ttl_warned[raw] = true
         begin
-          Tina4::Log.warning("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds above 0; using #{DEFAULT_TTL}")
+          Tina4::Log.warning("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds (0 or more); using #{DEFAULT_TTL}")
         rescue StandardError
-          warn("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds above 0; using #{DEFAULT_TTL}")
+          warn("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds (0 or more); using #{DEFAULT_TTL}")
         end
       end
       DEFAULT_TTL
@@ -241,7 +242,8 @@ module Tina4
     # so sliding never clobbers a concurrent change. PHP is the reference. The
     # guards above take precedence over the slide: no id → nothing to slide;
     # a record another request ended → forget + end, never re-created; a failed
-    # read → deadline untouched, dirty kept for a retry.
+    # read → deadline untouched, dirty kept for a retry; TINA4_SESSION_TTL=0 →
+    # the slide re-stamps a zero (immortal) deadline (ADR-0027).
     #
     # The slide is scoped to @stored — an id the STORE actually holds (adopted,
     # not freshly minted). ADR-0087's own guard: "a request with no session (no
@@ -258,6 +260,9 @@ module Tina4
     # one changed (last writer wins).
     def save
       return true if @id.nil? || fresh?
+      # The id came from the cookie through a failed read: the store has not
+      # confirmed it, so nothing is written under it (the modified flag is kept).
+      return false if @unconfirmed
 
       SAVE_LOCKS[Digest::SHA256.hexdigest(@id)[0, 8].to_i(16) % SAVE_LOCKS.size].synchronize { save_merged }
     end
@@ -266,6 +271,13 @@ module Tina4
     # it. Only such a session is given a cookie: a cookie for a session whose
     # write failed would name nothing, and would replace the one the browser
     # already holds.
+    # Whether the cookie's id was kept through a failed store read. Such a
+    # session is never written and never given a cookie (not even an expiring
+    # one) for the rest of the request.
+    def unconfirmed?
+      @unconfirmed == true
+    end
+
     def stored?
       !@id.nil? && @stored == true
     end
@@ -404,7 +416,10 @@ module Tina4
         end
       end
       @id = SecureRandom.hex(32)
-      safe_destroy(old_id)
+      # An id kept through a failed read names a record this request never saw:
+      # it is left alone rather than destroyed with nothing carried.
+      safe_destroy(old_id) unless @unconfirmed
+      @unconfirmed = false
       @modified = true
       # Nothing is stored under the new id yet, so the save writes it whole.
       @stored = false
@@ -453,7 +468,8 @@ module Tina4
     end
 
     def cookie_header(cookie_name = nil)
-      build_cookie(cookie_name, @id, @options[:max_age].to_i)
+      max_age = @options[:max_age].to_i
+      build_cookie(cookie_name, @id, max_age.positive? ? max_age : nil)
     end
 
     private def build_cookie(cookie_name, value, max_age)
@@ -477,7 +493,9 @@ module Tina4
       parts << "HttpOnly" if httponly
       parts << "Secure" if secure
       parts << "SameSite=#{samesite}"
-      parts << "Max-Age=#{max_age}"
+      # A lifetime of 0 never expires: no Max-Age, so the browser keeps the
+      # cookie until it closes. Max-Age=0 would delete it at once.
+      parts << "Max-Age=#{max_age}" unless max_age.nil?
       parts.join("; ")
     end
 
@@ -520,7 +538,13 @@ module Tina4
     # Sets @id/@data/@modified and returns the resolved id.
     def adopt_or_mint(session_id)
       session_id = nil unless self.class.valid_session_id?(session_id)
+      @read_failed = false
       data = session_id.nil? ? nil : existing_session_data(session_id)
+      # An id kept through a failed read is not confirmed by the store: nothing
+      # is written under it for the rest of this request and no cookie goes out.
+      # A save would otherwise store an id the client chose, or write a
+      # near-empty record over the user's real one.
+      @unconfirmed = @read_failed
       if data.nil?
         session_id = SecureRandom.hex(32)
         data = {}
@@ -606,12 +630,11 @@ module Tina4
     # backend. An empty STORED session cannot arise anyway — #save is a no-op
     # until something is actually written.
     #
-    # A backend FAILURE is not adopted either: the store did not confirm the id,
-    # so a fresh one is minted. That logs nobody out during an outage: a fresh
-    # session gets no cookie unless it is stored (#stored?), so the browser keeps
-    # its real cookie and resumes once the store answers. Adopting the id let a
-    # save later in the request write under an id the client chose, and write a
-    # near-empty record over the user's real one.
+    # A backend FAILURE is deliberately NOT "no session": it logs and returns {},
+    # so the id is still adopted. Reading an outage as "unknown" would rotate
+    # every id and log the entire userbase out on a single Redis blip — the
+    # opposite of the log-loud + degrade policy below (ADR-0021 s6). The id is
+    # then unconfirmed (@unconfirmed, see #adopt_or_mint).
     def existing_session_data(session_id)
       return nil if degraded?
 
@@ -620,7 +643,8 @@ module Tina4
     rescue StandardError => e
       log_backend_error("read", e)
       raise if @strict
-      nil
+      @read_failed = true
+      {}
     end
 
     # ── Backend-failure policy (parity with Python's Session boundary) ──

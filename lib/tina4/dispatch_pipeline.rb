@@ -681,6 +681,9 @@ module Tina4
     # it) gets an expired cookie, so the browser stops presenting the dead id.
     def session_cookie_line(sess, cookie_val)
       return sess.cookie_header if session_needs_cookie?(sess)
+      # A session kept through a failed store read gets no cookie at all, not
+      # even an expiring one (ADR-0021 s6).
+      return nil if sess.respond_to?(:unconfirmed?) && sess.unconfirmed?
       return nil unless sess.id.nil? && cookie_val && !cookie_val.empty?
 
       sess.respond_to?(:clear_cookie_header) ? sess.clear_cookie_header : nil
