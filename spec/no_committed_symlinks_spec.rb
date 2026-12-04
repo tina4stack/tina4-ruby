@@ -32,7 +32,11 @@ RSpec.describe "scripts/check-no-symlinks.sh" do
 
   it "the guard script is present and executable" do
     expect(File).to exist(script)
-    expect(File.executable?(script)).to be(true)
+    # The COMMITTED mode is what makes it executable for CI and every checkout;
+    # File.executable? reads a filesystem bit Windows does not have.
+    mode = `git -C #{repo_root.inspect} ls-files -s scripts/check-no-symlinks.sh`.split.first
+    expect(mode).to eq("100755"), "scripts/check-no-symlinks.sh is committed as #{mode.inspect}, not 100755"
+    expect(File.executable?(script)).to be(true) unless Gem.win_platform?
   end
 
   it "PASSES (exit 0) against the real repo at HEAD -- no committed symlinks" do
