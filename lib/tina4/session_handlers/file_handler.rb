@@ -8,6 +8,7 @@
 require "json"
 require "fileutils"
 require "digest"
+require "securerandom"
 
 module Tina4
   module SessionHandlers
@@ -36,7 +37,7 @@ module Tina4
         # so an operator setting a 15-minute session got 24 hours here and got
         # it right only on memcached - the one handler that read the variable.
         # 3600 is the default in Python (the master), PHP and Node.
-        @ttl = (options[:ttl] || ENV["TINA4_SESSION_TTL"] || 3600).to_i
+        @ttl = (options[:ttl] || Tina4::Session.configured_ttl).to_i
         FileUtils.mkdir_p(@dir)
       end
 
@@ -44,7 +45,7 @@ module Tina4
         path = session_path(session_id)
         return nil unless File.exist?(path)
 
-        stored = JSON.parse(File.read(path))
+        stored = JSON.parse(retrying { File.read(path) })
         if expired?(stored, path)
           File.delete(path)
           return nil
@@ -74,10 +75,7 @@ module Tina4
       def write(session_id, data, ttl = 0)
         effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
         expires_at = effective_ttl.positive? ? Time.now.to_f + effective_ttl : 0.0
-        File.write(
-          session_path(session_id),
-          JSON.generate({ "_data" => data, "_expires" => expires_at })
-        )
+        replace_file(session_path(session_id), JSON.generate({ "_data" => data, "_expires" => expires_at }))
       end
 
       def destroy(session_id)
@@ -98,6 +96,42 @@ module Tina4
       end
 
       private
+
+      # On Windows a record cannot be opened while a save renames its
+      # replacement into place, and the rename is refused while the record is
+      # open. Either is tried again this many times, 10 ms apart, before the
+      # error is reported. POSIX has neither window.
+      WINDOWS_RETRIES = Gem.win_platform? ? 99 : 0
+
+      def retrying
+        attempts = 0
+        begin
+          yield
+        rescue Errno::EACCES
+          attempts += 1
+          raise if attempts > WINDOWS_RETRIES
+
+          sleep 0.01
+          retry
+        end
+      end
+
+      # Write +text+ to +path+ whole or not at all: to a temporary file beside it,
+      # then renamed over it. A request reading the session while another saves
+      # it sees the old record or the new one, never a half-written file, which
+      # read as no session at all and ended the session for that request. A
+      # record the operator made read-only is still refused, as the in-place
+      # write refused it: the rename alone would replace it.
+      def replace_file(path, text)
+        retrying { File.open(path, "r+") {} } if File.exist?(path)
+        tmp = "#{path}.#{SecureRandom.hex(6)}.tmp"
+        File.write(tmp, text)
+        begin
+          retrying { File.rename(tmp, path) }
+        ensure
+          File.delete(tmp) if File.exist?(tmp)
+        end
+      end
 
       # Delete every genuinely-expired record. An absent or zero deadline means
       # never expires, so such a record is never a sweep candidate.

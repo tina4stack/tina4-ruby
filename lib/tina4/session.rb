@@ -7,6 +7,7 @@
 
 require "securerandom"
 require "json"
+require "digest"
 
 module Tina4
   class Session
@@ -68,6 +69,43 @@ module Tina4
       name.nil? || name.empty? ? "tina4_session" : name
     end
 
+    DEFAULT_TTL = 3600
+
+    # Saves of one session id inside this process take one of these locks, so
+    # two requests (threads) that finish together merge one after the other
+    # instead of both merging into the same old record. Striped, so the set never
+    # grows with the number of sessions. Saves from different processes are not
+    # covered: see #save.
+    SAVE_LOCKS = Array.new(64) { Mutex.new }.freeze
+
+    @ttl_warned = {}
+
+    # The session lifetime in seconds, from TINA4_SESSION_TTL. The one reader of
+    # the setting, so the stored deadline and the cookie never disagree:
+    #
+    # * unset or blank: 3600;
+    # * a whole number of zero or more: that many seconds. 0 means the session
+    #   never expires: the record keeps no deadline and the cookie carries no
+    #   Max-Age, so the browser keeps it until it closes;
+    # * anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
+    #   setting. A negative lifetime handed the browser a cookie it deletes at
+    #   once, and text failed every request.
+    def self.configured_ttl
+      raw = ENV["TINA4_SESSION_TTL"]
+      return DEFAULT_TTL if raw.nil? || raw.strip.empty?
+      return raw.strip.to_i if raw.strip.match?(/\A\d+\z/)
+
+      unless @ttl_warned[raw]
+        @ttl_warned[raw] = true
+        begin
+          Tina4::Log.warning("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds (0 or more); using #{DEFAULT_TTL}")
+        rescue StandardError
+          warn("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds (0 or more); using #{DEFAULT_TTL}")
+        end
+      end
+      DEFAULT_TTL
+    end
+
     def initialize(env, options = {})
       @options = DEFAULT_OPTIONS.merge(options)
       # TINA4_SESSION_NAME — resolved by the ONE shared resolver (Session.cookie_name)
@@ -87,17 +125,14 @@ module Tina4
       # an explicit :max_age (an explicit option always wins). Keeps the cookie
       # honouring TINA4_SESSION_TTL now that rack_app routes the Set-Cookie
       # through #cookie_header instead of hand-writing it (issue #31).
-      unless options.key?(:max_age)
-        ttl_env = ENV["TINA4_SESSION_TTL"]
-        @options[:max_age] = Integer(ttl_env) if ttl_env && !ttl_env.strip.empty?
-      end
+      @options[:max_age] = self.class.configured_ttl unless options.key?(:max_age)
       # The BACKEND lifetime, resolved once and forwarded to handler#write on
       # every save (parity with Python's Session._ttl, which flows the same way).
       # #save used to call safe_write(@id, @data) with NO ttl, so the cookie said
       # Max-Age=900 while the stored record lived for the handler's own default -
       # a silent disagreement between what the browser was told and what the
       # store actually did. One resolver, both directions.
-      @ttl = (options[:ttl] || ENV["TINA4_SESSION_TTL"] || 3600).to_i
+      @ttl = (options[:ttl] || self.class.configured_ttl).to_i
       # TINA4_SESSION_BACKEND — selects the storage handler unless the caller
       # explicitly passed :handler (same precedence as :cookie_name above; an
       # explicit option always wins over the environment). Without this the
@@ -216,9 +251,28 @@ module Tina4
     # deadline to move." A brand-new, unmodified session (minted id, @stored
     # false) therefore still no-ops, exactly as before; a modified session of
     # any kind still writes.
+    #
+    # Two requests of this session finishing together in this process take turns
+    # (SAVE_LOCKS), so each merges into the record the other just wrote and both
+    # changes are kept. Across processes the saves can still overlap: each writes
+    # a whole record (the file store renames a finished file into place), so the
+    # record is never left broken, but the later save can drop what the earlier
+    # one changed (last writer wins).
     def save
       return true if @id.nil? || fresh?
 
+      SAVE_LOCKS[Digest::SHA256.hexdigest(@id)[0, 8].to_i(16) % SAVE_LOCKS.size].synchronize { save_merged }
+    end
+
+    # Whether the store holds this session: it was resumed, or a save has written
+    # it. Only such a session is given a cookie: a cookie for a session whose
+    # write failed would name nothing, and would replace the one the browser
+    # already holds.
+    def stored?
+      !@id.nil? && @stored == true
+    end
+
+    private def save_merged
       record = @data
       if @stored
         current, failed = current_record
@@ -401,6 +455,11 @@ module Tina4
     end
 
     def cookie_header(cookie_name = nil)
+      max_age = @options[:max_age].to_i
+      build_cookie(cookie_name, @id, max_age.positive? ? max_age : nil)
+    end
+
+    private def build_cookie(cookie_name, value, max_age)
       name = cookie_name || @options[:cookie_name]
       samesite = ENV["TINA4_SESSION_SAMESITE"] || "Lax"
       # HttpOnly defaults to true (existing behaviour); flip off only when explicitly false.
@@ -408,18 +467,30 @@ module Tina4
       # Secure is set when ANY of the unified-contract conditions hold (parity
       # with tina4-php#175/#179): TINA4_SESSION_SECURE is truthy, OR SameSite is
       # None (browsers reject a None cookie without Secure per RFC 6265bis), OR
-      # the request itself is https (proxy-aware, from @request_secure). A plain
-      # HTTP request with the flag unset and SameSite != None stays non-Secure.
+      # the request itself is https (@request_secure: the connection's scheme, or
+      # X-Forwarded-Proto from a proxy listed in TINA4_TRUSTED_PROXIES). Behind a
+      # TLS proxy that is not listed, TINA4_SESSION_SECURE=true forces it on. A
+      # plain HTTP request with the flag unset and SameSite != None stays
+      # non-Secure.
       secure = %w[true 1 yes on].include?((ENV["TINA4_SESSION_SECURE"] || "false").to_s.strip.downcase) ||
                samesite.to_s.strip.casecmp("none").zero? ||
                @request_secure == true
 
-      parts = ["#{name}=#{@id}", "Path=/"]
+      parts = ["#{name}=#{value}", "Path=/"]
       parts << "HttpOnly" if httponly
       parts << "Secure" if secure
       parts << "SameSite=#{samesite}"
-      parts << "Max-Age=#{@options[:max_age]}"
+      # A lifetime of 0 never expires: no Max-Age, so the browser keeps the
+      # cookie until it closes. Max-Age=0 would delete it at once.
+      parts << "Max-Age=#{max_age}" unless max_age.nil?
       parts.join("; ")
+    end
+
+    # A Set-Cookie value that tells the browser to drop the session cookie: an
+    # empty value with Max-Age=0 and the same attributes it was set with. Sent on
+    # the response of a request that ended the session its cookie named.
+    def clear_cookie_header(cookie_name = nil)
+      build_cookie(cookie_name, "", 0)
     end
 
     private
@@ -464,9 +535,7 @@ module Tina4
       @modified = false
       # @stored: this request is working on a record the store holds, so a save
       # must never re-create it once it has gone. An empty record does not
-      # count: it is no session. A failed read adopts the id with {}
-      # (#existing_session_data): not a record this request has seen, so its
-      # first save writes whole.
+      # count: it is no session.
       @stored = !data.empty?
       # @loaded: one fingerprint per key of what this request last saw stored;
       # #save compares the live data against it to find what THIS request
@@ -542,10 +611,12 @@ module Tina4
     # backend. An empty STORED session cannot arise anyway — #save is a no-op
     # until something is actually written.
     #
-    # A backend FAILURE is deliberately NOT "no session": it logs and returns {},
-    # so the id is still adopted. Reading an outage as "unknown" would rotate
-    # every id and log the entire userbase out on a single Redis blip — the
-    # opposite of the log-loud + degrade policy below.
+    # A backend FAILURE is not adopted either: the store did not confirm the id,
+    # so a fresh one is minted. That logs nobody out during an outage: a fresh
+    # session gets no cookie unless it is stored (#stored?), so the browser keeps
+    # its real cookie and resumes once the store answers. Adopting the id let a
+    # save later in the request write under an id the client chose, and write a
+    # near-empty record over the user's real one.
     def existing_session_data(session_id)
       return nil if degraded?
 
@@ -554,7 +625,7 @@ module Tina4
     rescue StandardError => e
       log_backend_error("read", e)
       raise if @strict
-      {}
+      nil
     end
 
     # ── Backend-failure policy (parity with Python's Session boundary) ──

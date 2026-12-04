@@ -238,10 +238,14 @@ RSpec.describe "Auth + session contract" do
     expect(resumed_start.start(known)).to eq(known), "start() did not resume a KNOWN session id"
     expect(resumed_start.get("owner")).to eq("victim")
 
-    # A backend OUTAGE must not be read as "unknown id". If it were, one blip
-    # would rotate every id and log the entire userbase out. Triggered for REAL
-    # (no doubles): a directory where the session file belongs makes File.read
-    # raise Errno::EISDIR, deterministically and regardless of uid.
+    # A backend OUTAGE confirms nothing either, so the cookie's id is not
+    # adopted: the request runs with an empty session under a fresh id. That
+    # logs nobody out: a session the store does not hold gets no cookie
+    # (#stored?), so the browser keeps its cookie and resumes once the store
+    # answers. Adopting the id let a save later in the request write under an
+    # id the client chose. Triggered for REAL (no doubles): a directory where
+    # the session file belongs makes File.read raise, deterministically and
+    # regardless of uid.
     outage_dir = File.join(tmp_dir, "outage")
     FileUtils.mkdir_p(outage_dir)
     outage_id = "outage0123456789abcdef0123456789"
@@ -252,9 +256,10 @@ RSpec.describe "Auth + session contract" do
       .to raise_error(StandardError), "fixture no longer produces a REAL backend read failure"
 
     during_outage = file_session(outage_dir, outage_id)
-    expect(during_outage.id).to eq(outage_id),
-      "a backend outage rotated the session id - one blip logs every user out"
+    expect(during_outage.id).not_to eq(outage_id),
+      "an id the store did not confirm was adopted during a backend outage"
     expect(during_outage.all).to eq({})
+    expect(during_outage.stored?).to be(false), "a session the store does not hold must get no cookie"
   end
 
   it "legitimate session round trips end to end" do
