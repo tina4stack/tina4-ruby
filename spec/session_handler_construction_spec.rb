@@ -231,7 +231,8 @@ RSpec.describe "Session handler construction performs no network I/O" do
       # DRIVER SANITY for the side-effect probe: a fresh connection must be able
       # to SEE a table in this file, or "the table is absent" proves nothing.
       database.execute("CREATE TABLE tina4_session_probe (id INTEGER)")
-      expect(Tina4::Database.new("sqlite:///#{database_path}").table_exists?("tina4_session_probe")).to be(true),
+      sanity = Tina4::Database.new("sqlite:///#{database_path}")
+      expect(sanity.table_exists?("tina4_session_probe")).to be(true),
                                                                                                        "an independent connection cannot see a table that definitely exists - the " \
                                                                                                        "probe below could not detect the DDL it is looking for"
 
@@ -243,6 +244,8 @@ RSpec.describe "Session handler construction performs no network I/O" do
                                                       "connection, outside the failure policy. Because Request#session builds a " \
                                                       "Session per request, that ran on EVERY request."
     ensure
+      # Close every connection first: Windows cannot remove an open SQLite file.
+      [database, sanity, probe].each { |db| db&.close }
       FileUtils.remove_entry(directory) if Dir.exist?(directory)
     end
   end
@@ -354,6 +357,7 @@ RSpec.describe "Session handler construction performs no network I/O" do
                                                    "the database round-trip broke - the table is created on first use, so a " \
                                                    "deferred ensure_table that never runs shows up exactly here"
     ensure
+      database&.close # Windows cannot remove an open SQLite file
       FileUtils.remove_entry(directory) if Dir.exist?(directory)
     end
   end

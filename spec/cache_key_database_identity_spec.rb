@@ -142,6 +142,8 @@ RSpec.describe "cache key database identity" do
     Dir.mktmpdir("tina4-cachekey") do |tmp|
       @tmp = tmp
       example.run
+    ensure
+      SqliteHandles.close_under(tmp) # Windows cannot remove an open SQLite file
     end
   end
 

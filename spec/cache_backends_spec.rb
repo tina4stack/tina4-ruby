@@ -113,6 +113,9 @@ RSpec.describe Tina4::CacheBackends do
       Dir.mktmpdir do |dir|
         b = described_class.create_backend(backend: "database", url: "sqlite:///#{dir}/cache.db")
         roundtrip(b, "database")
+      ensure
+        # Windows cannot remove the temp dir while cache.db is still open.
+        b&.instance_variable_get(:@db)&.close
       end
     end
 
@@ -312,6 +315,8 @@ RSpec.describe "Persistent DB query cache backend" do
       expect(db.cache_stats[:mode]).to eq("persistent")
       expect(db.cache_stats[:hits]).to be >= 1
       expect(db.cache_stats[:backend]).to eq("memory")
+    ensure
+      db&.close # Windows cannot remove the temp dir while qc.db is open
     end
   end
 
@@ -325,6 +330,8 @@ RSpec.describe "Persistent DB query cache backend" do
       expect(db.cache_stats[:size]).to eq(1)
       Tina4::Database.reset_request_caches # no-op in persistent mode
       expect(db.cache_stats[:size]).to eq(1)
+    ensure
+      db&.close # Windows cannot remove the temp dir while qc.db is open
     end
   end
 
@@ -350,6 +357,8 @@ RSpec.describe "Persistent DB query cache backend" do
       expect(r.map { |row| row[:n] }).to eq(%w[x y])
       expect(stats[:backend]).to eq("redis")
       db2.cache_clear
+    ensure
+      [db1, db2].each { |db| db&.close } # Windows cannot remove the dir while shared.db is open
     end
   end
 

@@ -47,6 +47,7 @@ at_exit { SpecTmpdir.reap }
 require_relative "support/spec_home"
 require_relative "support/process_group"
 require_relative "support/test_services"
+require_relative "support/sqlite_handles"
 TestServices.derive_runtime_env!
 SpecHome.sandbox!(SpecTmpdir.root)
 

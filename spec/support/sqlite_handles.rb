@@ -1,0 +1,31 @@
+# frozen_string_literal: true
+# Copyright (c) 2026 Code Infinity
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Close every Tina4::Database whose SQLite file lives under a directory before
+# that directory is removed. Windows cannot delete a file that is still open
+# (Errno::EACCES), so a spec that opens throwaway connections inside a
+# Dir.mktmpdir block fails at the block's cleanup there. Calling
+# SqliteHandles.close_under(dir) in the block's ensure closes exactly the
+# connections into that directory (real connections, really closed), and
+# nothing else.
+module SqliteHandles
+  module_function
+
+  def close_under(dir)
+    root = File.expand_path(dir).tr("\\", "/").downcase
+    ObjectSpace.each_object(Tina4::Database) do |db|
+      url = db.instance_variable_get(:@connection_string).to_s.tr("\\", "/").downcase
+      next unless url.start_with?("sqlite") && url.include?(root)
+
+      begin
+        db.close
+      rescue StandardError
+        nil # already closed
+      end
+    end
+  end
+end

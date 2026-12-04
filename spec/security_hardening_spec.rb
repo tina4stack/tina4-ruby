@@ -372,8 +372,15 @@ RSpec.describe "Security hardening" do
         err = err.cause
       end
 
-      expect(raised.message).to match(/Connection refused/i)
-      expect(chain.map(&:class)).to include(Errno::ECONNREFUSED),
+      # Windows (measured 2026-12-05, Windows 11): a connect to a closed loopback
+      # port is never refused - the SYN goes unanswered and the connect times
+      # out (Errno::ETIMEDOUT, "did not properly respond", even with a 5s
+      # timeout). That is still the REAL socket error off a real socket, so it
+      # is the platform's closed-port root cause there.
+      root_causes = [Errno::ECONNREFUSED]
+      root_causes << Errno::ETIMEDOUT if Gem.win_platform?
+      expect(raised.message).to match(Gem.win_platform? ? /Connection refused|did not properly respond|timed? ?out/i : /Connection refused/i)
+      expect(chain.map(&:class) & root_causes).not_to be_empty,
                                    "strict mode must re-raise the REAL socket error; " \
                                    "cause chain was #{chain.map { |e| "#{e.class}: #{e.message}" }.inspect}"
     end
