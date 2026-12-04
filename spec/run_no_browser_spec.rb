@@ -37,9 +37,16 @@ RSpec.describe "Tina4.run! browser launch", :slow do
   def boot(env: {}, argv: [])
     dir = SpecTmpdir.create("tina4-run-browser")
     marker = File.join(dir, "browser_opened")
-    launcher = File.join(dir, "launcher.sh")
-    File.write(launcher, "#!/bin/sh\necho \"$@\" >> #{marker}\n")
-    File.chmod(0o755, launcher)
+    # A recording launcher the platform can execute: a batch file on Windows
+    # (system() runs it through cmd.exe), a shell script elsewhere.
+    if Gem.win_platform?
+      launcher = File.join(dir, "launcher.cmd")
+      File.write(launcher, "@echo %* >> \"#{marker.tr('/', File::ALT_SEPARATOR)}\"\r\n")
+    else
+      launcher = File.join(dir, "launcher.sh")
+      File.write(launcher, "#!/bin/sh\necho \"$@\" >> #{marker}\n")
+      File.chmod(0o755, launcher)
+    end
     # Belt and braces: the OS launchers are shadowed on PATH by the same
     # recording script, so even a launch that ignored the hook is observed -
     # and never reaches a real browser.

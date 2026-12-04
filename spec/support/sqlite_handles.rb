@@ -27,6 +27,26 @@ module SqliteHandles
         nil # already closed
       end
     end
+    close_contexts_under(root)
+  end
+
+  # Tina4::Context holds its own SQLite index (.tina4/context.db); a shared
+  # one stays open in the process-wide map until it is cleared.
+  def close_contexts_under(root)
+    return unless defined?(Tina4::Context)
+
+    ObjectSpace.each_object(Tina4::Context) do |context|
+      path = context.instance_variable_get(:@path).to_s.tr("\\", "/").downcase
+      next unless path.include?(root)
+
+      begin
+        context.close
+      rescue StandardError
+        nil
+      end
+    end
+    shared = Tina4::Context.instance_variable_get(:@shared_contexts)
+    shared&.delete_if { |key, _| key.to_s.tr("\\", "/").downcase.include?(root) }
   end
 end
 
