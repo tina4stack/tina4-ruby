@@ -516,8 +516,8 @@ module Tina4
   # off), TINA4_RATE_WINDOW (default 60s). Invalid values are logged once and
   # the default is used (see Tina4::RateLimiter).
   #
-  # The framework attaches Tina4::DefaultRateLimiter globally at boot once
-  # TINA4_RATE_LIMIT is set. Attach this one to chosen routes for a separate count; on a route its
+  # The framework already attaches Tina4::DefaultRateLimiter globally at boot.
+  # Attach this one to chosen routes for a separate count; on a route its
   # before_rate_limit hook runs ahead of the auth gate, so requests with a
   # wrong token are counted too. Its table is bounded (RateLimiter::MAX_TRACKED).
   class RateLimiterMiddleware
@@ -606,12 +606,12 @@ module Tina4
     init_store
   end
 
-  # The limiter Tina4.initialize! attaches globally once TINA4_RATE_LIMIT is set
-  # (see Tina4::RateLimiter). Its own class, so its count is separate from a
+  # The limiter Tina4.initialize! attaches globally (on by default; see
+  # Tina4::RateLimiter). Its own class, so its count is separate from a
   # RateLimiterMiddleware attached to a route.
   class DefaultRateLimiter < RateLimiterMiddleware
     class << self
-      # Attach globally when TINA4_RATE_LIMIT is set (and not off), unless the
+      # Attach globally unless TINA4_RATE_LIMIT switches limiting off, or the
       # app already registered RateLimiterMiddleware globally itself.
       def attach_from_env
         return false unless Tina4::RateLimiter.settings[:enabled]
