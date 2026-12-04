@@ -553,11 +553,11 @@ module Tina4
         # Compare BYTES. A character-length check let "AAAé" through to
         # fixed_length_secure_compare against "AAAA" (same length in characters,
         # not in bytes), which raised - a 500 at the route gate.
-        a = provided.to_s.b
-        b = expected.to_s.b
-        return false if a.bytesize != b.bytesize
+        provided = provided.to_s.b
+        expected = expected.to_s.b
+        return false if provided.bytesize != expected.bytesize
 
-        OpenSSL.fixed_length_secure_compare(a, b)
+        OpenSSL.fixed_length_secure_compare(provided, expected)
       end
 
       def auth_handler(&block)

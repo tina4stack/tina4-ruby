@@ -168,8 +168,11 @@ RSpec.describe "Security hardening" do
       expect(validate_api_key_body).not_to match(/provided\s*==\s*expected/)
     end
 
-    it "validate_api_key gates on length before the byte compare" do
-      expect(validate_api_key_body).to include("provided.length != expected.length")
+    it "validate_api_key gates on byte length before the byte compare" do
+      # Byte length, not character length: "AAAé" and "AAAA" have the same
+      # character length, and fixed_length_secure_compare raises on a byte
+      # length mismatch.
+      expect(validate_api_key_body).to include("provided.bytesize != expected.bytesize")
     end
 
     it "both the header and the Rack bearer_auth path route through validate_api_key" do
