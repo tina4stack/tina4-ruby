@@ -8,6 +8,7 @@
 
 require "digest"
 require "json"
+require "openssl"
 require "securerandom"
 require "socket"
 require "uri"
@@ -49,6 +50,9 @@ class LocalOidcProvider
     @lock = Mutex.new
     @server = TCPServer.new("127.0.0.1", 0)
     @issuer = "http://127.0.0.1:#{@server.addr[1]}"
+    # The ID token is RS256-signed with this key and the key is published at
+    # /jwks, because Tina4::Sso verifies the ID token in every mode.
+    @signing_key = OpenSSL::PKey::RSA.generate(2048)
   end
 
   def start
@@ -99,7 +103,11 @@ class LocalOidcProvider
     case path
     when "/.well-known/openid-configuration"
       json("issuer" => @issuer, "authorization_endpoint" => "#{@issuer}/authorize",
-           "token_endpoint" => "#{@issuer}/token", "introspection_endpoint" => "#{@issuer}/introspect")
+           "token_endpoint" => "#{@issuer}/token", "introspection_endpoint" => "#{@issuer}/introspect",
+           "jwks_uri" => "#{@issuer}/jwks")
+    when "/jwks"
+      json("keys" => [{ "kty" => "RSA", "kid" => "local-1", "use" => "sig", "alg" => "RS256",
+                        "n" => b64(@signing_key.n.to_s(2)), "e" => b64(@signing_key.e.to_s(2)) }])
     when "/authorize" then authorize(query)
     when "/token" then token(query)
     when "/introspect" then introspect(headers)
@@ -128,9 +136,12 @@ class LocalOidcProvider
     verifier = query["code_verifier"].to_s
     return json({ "error" => "invalid_grant" }, 400) if grant.nil? || b64(Digest::SHA256.digest(verifier)) != grant["challenge"]
 
-    header = b64(JSON.generate("alg" => "none"))
-    payload = b64(JSON.generate("iss" => @issuer, "sub" => @subject, "nonce" => grant["nonce"]))
-    json("access_token" => "at-#{SecureRandom.hex(8)}", "id_token" => "#{header}.#{payload}.sig",
+    now = Time.now.to_i
+    header = b64(JSON.generate("alg" => "RS256", "kid" => "local-1"))
+    payload = b64(JSON.generate("iss" => @issuer, "aud" => @client_id, "sub" => @subject, "nonce" => grant["nonce"],
+                                "iat" => now, "exp" => now + 300))
+    signature = b64(@signing_key.sign(OpenSSL::Digest.new("SHA256"), "#{header}.#{payload}"))
+    json("access_token" => "at-#{SecureRandom.hex(8)}", "id_token" => "#{header}.#{payload}.#{signature}",
          "refresh_token" => "rt", "expires_in" => 300)
   end
 

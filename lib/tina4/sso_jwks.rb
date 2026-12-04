@@ -11,7 +11,7 @@ require_relative "base64"
 require_relative "parse_json"
 
 module Tina4
-  # ID-token verification against the provider's JWKS (ADR-0114, TINA4_SSO_VERIFY=jwks).
+  # ID-token verification against the provider's JWKS (ADR-0114), in both SSO modes.
   # Stdlib OpenSSL does the signature maths; this class only parses and checks, and
   # builds the SubjectPublicKeyInfo of a JWK with OpenSSL::ASN1.
   class JwksVerifier
@@ -39,11 +39,15 @@ module Tina4
     end
 
     # The verified claims of an ID token, or SsoError. A nil nonce skips the nonce check.
-    def verify(token, nonce = nil)
-      parts, header, claims, signature = self.class.parse(token)
-      alg, kid = self.class.algorithm(header)
-      key = self.class.public_key(signing_key(kid, alg), alg)
-      self.class.check_signature(alg, key, "#{parts[0]}.#{parts[1]}", signature)
+    # signature: false checks the claims only and leaves the signature to TLS, for a
+    # token received straight from the token endpoint (OIDC Core 3.1.3.7).
+    def verify(token, nonce = nil, signature: true)
+      parts, header, claims, raw_signature = self.class.parse(token)
+      if signature
+        alg, kid = self.class.algorithm(header)
+        key = self.class.public_key(signing_key(kid, alg), alg)
+        self.class.check_signature(alg, key, "#{parts[0]}.#{parts[1]}", raw_signature)
+      end
       check_claims(claims, nonce)
       claims
     end
@@ -176,6 +180,8 @@ module Tina4
       now = Time.now.to_f
       raise SsoError, "OIDC ID token exp is missing or invalid" unless claims["exp"].is_a?(Numeric)
       raise SsoError, "OIDC ID token has expired" if now >= claims["exp"] + @clock_skew
+      raise SsoError, "OIDC ID token iat is missing or invalid" unless claims["iat"].is_a?(Numeric)
+      raise SsoError, "OIDC ID token was issued in the future" if claims["iat"] > now + @clock_skew
       return unless claims.key?("nbf")
       raise SsoError, "OIDC ID token nbf is invalid" unless claims["nbf"].is_a?(Numeric)
       raise SsoError, "OIDC ID token is not yet valid" if now < claims["nbf"] - @clock_skew
