@@ -93,7 +93,8 @@ RSpec.describe "Rate limiter settings" do
     RUBY
     output, _status = Open3.capture2e(env, RbConfig.ruby, "-I", lib, "-e", code, chdir: dir, unsetenv_others: true)
     FileUtils.rm_rf(dir)
-    [output[/STATUSES=(.*)$/, 1] || output, output]
+    # Hash#inspect prints {401=>5} before Ruby 3.4 and {401 => 5} from 3.4 on.
+    [(output[/STATUSES=(.*)$/, 1] || output).gsub(" => ", "=>"), output]
   end
 
   it "with no setting there is no limiting after boot" do
