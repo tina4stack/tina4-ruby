@@ -1291,6 +1291,9 @@ module Tina4
       # write came from, not who sent it: it is skipped and the next slot is
       # tried (ADR-0079 s1). So a logged-in user posting a rendered form (form
       # token in the body, auth token in the session) is still authenticated.
+      # A body token that fails verification is skipped too (ADR-0079 s1.3); a
+      # failed Bearer token is a 401 before the session or a live SSO identity
+      # is consulted.
       candidates = []
       auth_header = env["HTTP_AUTHORIZATION"] || ""
       candidates << [Regexp.last_match(1), :header] if auth_header =~ /\ABearer\s++(.+)\z/i
@@ -1356,7 +1359,11 @@ module Tina4
         return :accepted
       end
       payload = Tina4::Auth.valid_token(token)
-      return :denied unless payload
+      # The body slot carries form tokens, so a body token that FAILS (an
+      # expired or invalid form token) is skipped like a valid form token, as if
+      # no body token had been sent (ADR-0079 s1.3). A failed Bearer or session
+      # token is refused.
+      return(source == :body ? :skip : :denied) unless payload
       return :skip unless Tina4::Auth.identity_payload?(payload)
 
       env["tina4.auth_payload"] = payload

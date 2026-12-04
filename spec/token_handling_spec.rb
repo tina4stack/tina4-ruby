@@ -10,6 +10,12 @@
 #
 #   * TINA4_API_KEY sent as Bearer opens a secured route with NO user attached,
 #     and only from the Bearer slot; a role guard still refuses it.
+#   * A Bearer token that is presented and fails verification is a 401, even
+#     next to a valid session or a live SSO session. The body slot is the one
+#     carve-out (ADR-0079 s1.3): a body token that fails (an expired or invalid
+#     form token) is skipped, as if no body token had been sent.
+#   * A lifetime of 0 means the configured default; a negative one falls back
+#     to it.
 #   * One lifetime rule for every helper: the argument (minutes), else
 #     TINA4_TOKEN_EXPIRES_IN, else TINA4_TOKEN_LIMIT, else 60. A setting that is
 #     not a positive whole number falls back to 60.
@@ -46,6 +52,15 @@ RSpec.describe "Token handling" do
     Tina4::Router.get("/tok/secure") { |req, res| res.json({ user: req.user }) }.secure
     Tina4::Router.post("/tok/write") { |req, res| res.json({ user: req.user }) }
     Tina4::Router.get("/tok/admin") { |req, res| res.json({ user: req.user }) }.secure.role("admin")
+    Tina4::Router.get("/tok/login") do |req, res|
+      req.session.set("token", Tina4::Auth.get_token({ "sub" => "u1" }))
+      res.json({ ok: true })
+    end
+    Tina4::Router.get("/tok/sso-login") do |req, res|
+      # A live provider-verified identity, as the SSO callback stores it.
+      req.session.set("_tina4_sso", { "identity" => { "issuer" => "https://id.test", "subject" => "s1" }, "expires_at" => 0 })
+      res.json({ ok: true })
+    end
   end
 
   after(:each) do
@@ -65,6 +80,21 @@ RSpec.describe "Token handling" do
   end
 
   def bearer(token) = { "AUTHORIZATION" => "Bearer #{token}" }
+
+  def session_cookie(path = "/tok/login")
+    _status, headers, _body = call("GET", path)
+    Array(headers["set-cookie"] || headers["Set-Cookie"]).join("
+").split("
+").first.to_s.split(";").first
+  end
+
+  def expired_form_token
+    minted_at = Time.now - 3600
+    allow(Time).to receive(:now).and_return(minted_at)
+    token = Tina4::Auth.get_token({ "type" => "form", "nonce" => "n" }, expires_in: 1)
+    allow(Time).to receive(:now).and_call_original
+    token
+  end
 
   def claims(token)
     part = token.split(".")[1]
@@ -103,6 +133,36 @@ RSpec.describe "Token handling" do
     expect(call("POST", "/tok/write", body: { formToken: api_key })[0]).to eq(401)
   end
 
+  # ── A failed Bearer is a 401; a failed body token is skipped ───
+
+  it "answers 401 for an invalid Bearer even with a valid session" do
+    cookie = session_cookie
+    expect(call("POST", "/tok/write", headers: { "COOKIE" => cookie })[0]).to eq(200)
+    expect(call("POST", "/tok/write", headers: bearer("not-a-token").merge("COOKIE" => cookie))[0]).to eq(401)
+  end
+
+  it "answers 401 for an invalid Bearer even with a live SSO session" do
+    cookie = session_cookie("/tok/sso-login")
+    expect(call("POST", "/tok/write", headers: { "COOKIE" => cookie })[0]).to eq(200)
+    expect(call("POST", "/tok/write", headers: bearer("not-a-token").merge("COOKIE" => cookie))[0]).to eq(401)
+  end
+
+  it "falls through to the session past an expired form token in the body" do
+    cookie = session_cookie
+    token = expired_form_token
+    expect(Tina4::Auth.valid_token(token)).to be_nil
+    expect(call("POST", "/tok/write", headers: { "COOKIE" => cookie }, body: { formToken: token })[0]).to eq(200)
+  end
+
+  it "falls through to the session past an invalid body token" do
+    cookie = session_cookie
+    expect(call("POST", "/tok/write", headers: { "COOKIE" => cookie }, body: { formToken: "not-a-token" })[0]).to eq(200)
+  end
+
+  it "still answers 401 for an invalid body token alone" do
+    expect(call("POST", "/tok/write", body: { formToken: "not-a-token" })[0]).to eq(401)
+  end
+
   # ── One lifetime rule for every helper ─────────────────────────
 
   %w[TINA4_TOKEN_EXPIRES_IN TINA4_TOKEN_LIMIT].each do |name|
@@ -139,10 +199,11 @@ RSpec.describe "Token handling" do
   end
 
   [0, -1].each do |value|
-    it "gives a token minted with a lifetime of #{value} an exp that has already passed" do
-      token = Tina4::Auth.get_token({ "sub" => "u1" }, expires_in: value)
-      expect(claims(token)).to have_key("exp")
-      expect(Tina4::Auth.valid_token(token)).to be_nil
+    it "gives a token minted with a lifetime of #{value} the configured default lifetime" do
+      expect(lifetime(Tina4::Auth.get_token({ "sub" => "u1" }, expires_in: value))).to eq(3600)
+      ENV["TINA4_TOKEN_EXPIRES_IN"] = "5"
+      expect(lifetime(Tina4::Auth.get_token({ "sub" => "u1" }, expires_in: value))).to eq(300)
+      expect(lifetime(Tina4::Auth.refresh_token(Tina4::Auth.get_token({ "sub" => "u1" }), expires_in: value))).to eq(300)
     end
   end
 

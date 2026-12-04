@@ -241,7 +241,12 @@ RSpec.describe Tina4::CsrfMiddleware do
   end
 
   it "rejects an expired token with 403" do
-    token = Tina4::Auth.get_token({ "type" => "form" }, expires_in: -10)
+    # Minted an hour ago with a one-minute lifetime, so it has already expired
+    # (a lifetime of 0 or less now means the configured default).
+    minted_at = Time.now - 3600
+    allow(Time).to receive(:now).and_return(minted_at)
+    token = Tina4::Auth.get_token({ "type" => "form" }, expires_in: 1)
+    allow(Time).to receive(:now).and_call_original
     request = build_request(method: "POST", body: { "formToken" => token })
     response = new_response
 

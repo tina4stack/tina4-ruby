@@ -130,6 +130,23 @@ module Tina4
         DEFAULT_TOKEN_LIFETIME_MINUTES
       end
 
+      # A requested lifetime in minutes, or the configured default: nil or 0
+      # means token_lifetime_minutes, and a negative lifetime falls back to it
+      # too (reported once), so a token is never minted already expired by
+      # accident.
+      def effective_lifetime(minutes)
+        return minutes if minutes.is_a?(Numeric) && minutes.positive?
+
+        if minutes.is_a?(Numeric) && minutes.negative?
+          @reported_bad_lifetimes ||= {}
+          unless @reported_bad_lifetimes["expires_in=#{minutes}"]
+            @reported_bad_lifetimes["expires_in=#{minutes}"] = true
+            log_warning("Auth: a token lifetime of #{minutes} minutes is not positive; "                         "the configured default lifetime is used instead.")
+          end
+        end
+        token_lifetime_minutes
+      end
+
       # True when a VERIFIED payload may stand for a caller's identity. A payload
       # whose "type" is a reserved non-identity purpose (a Frond form token) is
       # refused; application payloads are otherwise untouched.
@@ -409,11 +426,11 @@ module Tina4
       # deliberately post-dated tokens, which stays fully supported when the caller
       # passes its own "nbf" in the payload. Python/PHP/Node never auto-stamped it,
       # so Ruby doing so was the parity break.
-      # `expires_in:` is MINUTES; nil uses token_lifetime_minutes. Every token
-      # carries exp, so a lifetime of 0 or less gives a token that has already
-      # expired.
+      # `expires_in:` is MINUTES; nil or 0 uses token_lifetime_minutes, and a
+      # negative lifetime falls back to it too (reported once). Every token
+      # carries exp.
       def get_token(payload, expires_in: nil, secret: nil, algorithm: nil)
-        expires_in = token_lifetime_minutes if expires_in.nil?
+        expires_in = effective_lifetime(expires_in)
         now = Time.now.to_i
         claims = payload.merge(
           "iat" => now,

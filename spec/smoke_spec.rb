@@ -251,7 +251,12 @@ RSpec.describe "Tina4 Smoke Test" do
     end
 
     it "rejects an expired token" do
-      token = Tina4::Auth.create_token({ "sub" => "expired" }, expires_in: -1)
+      # Minted an hour ago with a one-minute lifetime, so it has already expired
+      # (a lifetime of 0 or less now means the configured default).
+      minted_at = Time.now - 3600
+      allow(Time).to receive(:now).and_return(minted_at)
+      token = Tina4::Auth.create_token({ "sub" => "expired" }, expires_in: 1)
+      allow(Time).to receive(:now).and_call_original
       result = Tina4::Auth.validate_token(token)
       expect(result[:valid]).to be false
       expect(result[:error]).to include("expired").or include("Expired").or include("Signature")
