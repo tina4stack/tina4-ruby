@@ -1275,9 +1275,16 @@ module Tina4
       [code, { "content-type" => "text/html" }, [html]]
     end
 
+    # Whether the gate asks this request for a token on +route+. A bare ANY
+    # route is public for reads and secured for writes (ADR-0019). A role or
+    # permission guard always needs a token, in whichever order .no_auth and
+    # .role/.can were chained: without one the guard could never be satisfied.
+    def self._route_needs_token?(route, http_method)
+      route.auth_required_for?(http_method) || route.guarded?
+    end
+
     def self.enforce_route_auth(env, route)
-      # A bare ANY route is public for reads and secured for writes (ADR-0019).
-      return nil unless route.auth_required_for?(env["REQUEST_METHOD"])
+      return nil unless _route_needs_token?(route, env["REQUEST_METHOD"])
 
       # ERR-DEC-02 (#342): a browser gets errors/401.twig, an API client the JSON
       # envelope — the same negotiation every other framework error uses. Was an

@@ -61,12 +61,19 @@ module Tina4
       self
     end
 
-    # Opt out of the secure-by-default auth on write routes.
+    # Opt out of the secure-by-default auth on write routes. A .role/.can guard
+    # on the same route still applies and still needs a token, in either order.
     # Returns self for chaining: Router.post("/login") { ... }.no_auth
     def no_auth
-      @auth_required = false
+      @auth_required = !@roles.empty? || !@perms.empty?
       @auth_write_methods = false
       self
+    end
+
+    # True when the route carries a .role/.can guard: it needs a token whatever
+    # .no_auth / auth_required say, since the guard could never pass without one.
+    def guarded?
+      !@roles.empty? || !@perms.empty?
     end
 
     # Whether a request with +http_method+ must carry a token on this route.
