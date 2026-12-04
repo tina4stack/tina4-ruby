@@ -20,10 +20,6 @@ ENV["TINA4_LOG_LEVEL"] = "NONE"
 # spec/run_no_browser_spec.rb unsets it on purpose, with a recording launcher.
 ENV["TINA4_NO_BROWSER"] ||= "true"
 ENV["ENVIRONMENT"] = "test"
-# The rate limiter is on by default (100 requests a minute per client), and the
-# whole suite shares one client address and one process. Specs that exercise it
-# set TINA4_RATE_LIMIT themselves.
-ENV["TINA4_RATE_LIMIT"] ||= "off"
 
 # A test run must never open the developer's browser. The server opens a tab
 # after boot unless TINA4_NO_BROWSER is set, and not every spec that spawns a
