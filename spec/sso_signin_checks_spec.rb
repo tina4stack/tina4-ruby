@@ -263,12 +263,12 @@ RSpec.describe "SSO sign-in checks through the mounted routes" do
   end
 
   it "sign-out works after the provider token lifetime and clears the provider's tokens" do
-    @provider.expires_in = 1
+    @provider.expires_in = 2
     response, cookie = sign_in
     expect(response.status).to eq(302), response.body
     expect(client.get("/me", headers: cookie).status).to eq(200)
     expect(stored_records).to eq(1)
-    sleep 1.5
+    sleep 2.5
     expect(client.get("/me", headers: cookie).status).to eq(401)
     response = client.post("/auth/logout", json: {}, headers: cookie)
     expect(response.status).to eq(302), response.body
