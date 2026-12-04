@@ -42,6 +42,11 @@ require_relative "support/spec_tmpdir"
 SpecTmpdir.sandbox!            # BEFORE anything resolves a temp path
 at_exit { SpecTmpdir.reap }
 
+# HOME inside that sandbox, so no spec (or child it spawns) can write the
+# developer's real ~/.claude/skills. See spec/support/spec_home.rb.
+require_relative "support/spec_home"
+SpecHome.sandbox!(SpecTmpdir.root)
+
 # ── Canonical repo paths, defined ONCE ────────────────────────────────────────
 #
 # A constant assigned inside an RSpec.describe block is defined on Object, i.e.
