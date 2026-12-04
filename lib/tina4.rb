@@ -510,9 +510,9 @@ module Tina4
       # Tina4::Auth::InsecureSecretError naming TINA4_SECRET.
       Tina4::Auth.require_boot_secret!
 
-      # Rate limiting: ON by default (100 requests per 60 s per client address);
-      # TINA4_RATE_LIMIT / TINA4_RATE_WINDOW change the numbers and
-      # TINA4_RATE_LIMIT=off switches it off. Attached first, so it is the first
+      # Rate limiting: setting TINA4_RATE_LIMIT switches it on (100 requests per
+      # 60 s per client address unless it says otherwise); TINA4_RATE_LIMIT=off
+      # switches it off. Attached first, so it is the first
       # framework check a request meets - before CSRF and the auth gate.
       Tina4::DefaultRateLimiter.attach_from_env
 

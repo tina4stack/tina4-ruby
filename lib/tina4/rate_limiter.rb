@@ -9,7 +9,8 @@
 module Tina4
   # Sliding-window rate limiter, per client address.
   #
-  # On by default: Tina4.initialize! attaches Tina4::DefaultRateLimiter globally.
+  # Tina4.initialize! attaches Tina4::DefaultRateLimiter globally once
+  # TINA4_RATE_LIMIT is set.
   #   TINA4_RATE_LIMIT  -- requests per window (default 100). off, false or 0
   #                        switches every limiter that reads it off (logged once).
   #   TINA4_RATE_WINDOW -- window in seconds (default 60).
@@ -31,7 +32,7 @@ module Tina4
     MAX_TRACKED = 10_000
     OFF_VALUES = %w[off false 0].freeze
     # Whether Tina4.initialize! attaches the global limiter when TINA4_RATE_LIMIT is not set at all.
-    ON_BY_DEFAULT = true
+    ON_BY_DEFAULT = false
 
     @warned = {}
 
