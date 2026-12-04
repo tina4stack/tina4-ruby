@@ -334,6 +334,15 @@ RSpec.describe "ADR-0060 Api streaming primitives" do
     listener&.close
   end
 
+  # How long a 0.2s connect bound may take to fire. Ruby 3.3's net-http (0.4.1)
+  # enforces open_timeout with Timeout.timeout around a BLOCKING TCPSocket.open;
+  # on Windows the interrupt only lands when that connect returns, after the
+  # OS's own ~2s SYN retry (measured 2.03-2.04s, every run). Still well inside
+  # the 5s total bound, so the example keeps telling the two bounds apart.
+  def connect_bound_ceiling
+    Gem.win_platform? ? 3.0 : 2.0
+  end
+
   it "stream-connect-timeout-honoured" do
     with_stalled_listener do |stalled_port|
       stalled_api = Tina4::API.new("http://127.0.0.1:#{stalled_port}")
@@ -343,7 +352,7 @@ RSpec.describe "ADR-0060 Api streaming primitives" do
         stalled_api.stream_bytes("/never", connect_timeout: 0.2, timeout: 5) { |_chunk| nil }
       end
       expect(outcome).to be_a(Timeout::Error)
-      expect(elapsed).to be < 2.0
+      expect(elapsed).to be < connect_bound_ceiling
 
       # From the environment: TINA4_API_CONNECT_TIMEOUT, no argument.
       with_env("TINA4_API_CONNECT_TIMEOUT", "0.2") do
@@ -351,7 +360,7 @@ RSpec.describe "ADR-0060 Api streaming primitives" do
           stalled_api.stream_bytes("/never") { |_chunk| nil }
         end
         expect(outcome).to be_a(Timeout::Error)
-        expect(elapsed).to be < 2.0
+        expect(elapsed).to be < connect_bound_ceiling
       end
     end
   end
