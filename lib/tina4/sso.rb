@@ -23,6 +23,11 @@ module Tina4
   class Sso
     PENDING_KEY = "_tina4_sso_pending"
     SESSION_KEY = "_tina4_sso"
+    # Ceilings for the two time settings: a larger leeway would switch the ID
+    # token's expiry check off, and keys trusted longer than a day would keep a
+    # key the provider removed working long after it was withdrawn.
+    MAX_CLOCK_SKEW = 300
+    MAX_JWKS_MAX_AGE = 86_400
 
     # The stored SSO identity, only while it is live (ADR-0079 s5). +stored+ is
     # the reserved _tina4_sso session value. The identity needs an issuer and a
@@ -51,14 +56,16 @@ module Tina4
                 :verify, :post_logout_redirect_uri, :claim_map, :clock_skew, :jwks_max_age
     @mounted = false
 
-    # TINA4_SSO_CLOCK_SKEW: seconds of leeway on ID-token exp/nbf, a non-negative integer (default 60).
-    # A non-negative integer number of seconds: option, else env, else default.
-    # TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/nbf;
-    # TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
-    def self.parse_seconds(options, key, name, default)
+    # A whole number of seconds from 0 to the ceiling: option, else env, else default.
+    # TINA4_SSO_CLOCK_SKEW (default 60, at most 300) is the leeway on ID-token exp/nbf;
+    # TINA4_SSO_JWKS_MAX_AGE (default 3600, at most 86400) is how long fetched signing
+    # keys are trusted. Text must be plain ASCII digits.
+    def self.parse_seconds(options, key, name, default, ceiling)
       raw = options.key?(key) ? options[key] : (ENV[name] || default)
-      raw = raw.strip.to_i if raw.is_a?(String) && raw.strip.match?(/\A\d+\z/)
-      raise SsoError, "#{name} must be a non-negative integer" unless raw.is_a?(Integer) && raw >= 0
+      raw = raw.strip.match?(/\A[0-9]+\z/) ? raw.strip.to_i : nil if raw.is_a?(String)
+      unless raw.is_a?(Integer) && raw.between?(0, ceiling)
+        raise SsoError, "#{name} must be a whole number of seconds from 0 to #{ceiling}"
+      end
 
       raw
     end
@@ -72,8 +79,8 @@ module Tina4
       @verify = (options[:verify] || ENV["TINA4_SSO_VERIFY"] || "introspection").downcase
       @post_logout_redirect_uri = options[:post_logout_redirect_uri] || ENV["TINA4_SSO_POST_LOGOUT_REDIRECT_URI"]
       @claim_map = options[:claim_map] || json_env("TINA4_SSO_CLAIM_MAP", {})
-      @clock_skew = self.class.parse_seconds(options, :clock_skew, "TINA4_SSO_CLOCK_SKEW", 60)
-      @jwks_max_age = self.class.parse_seconds(options, :jwks_max_age, "TINA4_SSO_JWKS_MAX_AGE", 3600)
+      @clock_skew = self.class.parse_seconds(options, :clock_skew, "TINA4_SSO_CLOCK_SKEW", 60, MAX_CLOCK_SKEW)
+      @jwks_max_age = self.class.parse_seconds(options, :jwks_max_age, "TINA4_SSO_JWKS_MAX_AGE", 3600, MAX_JWKS_MAX_AGE)
       @metadata = {}
       @jwks_verifier = nil
       validate_config!
