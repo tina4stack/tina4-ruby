@@ -34,7 +34,6 @@ module Tina4
     ON_BY_DEFAULT = true
 
     @warned = {}
-    @warn_mutex = Mutex.new
 
     class << self
       # { enabled:, off:, limit:, window: } from TINA4_RATE_LIMIT / TINA4_RATE_WINDOW.
@@ -70,7 +69,7 @@ module Tina4
       end
 
       def reset_warnings!
-        @warn_mutex.synchronize { @warned = {} }
+        @warned = {}
       end
 
       # One sliding-window step on a bounded table (caller holds the lock).
@@ -100,13 +99,12 @@ module Tina4
 
       private
 
+      # A rare duplicate line under a race is harmless; no lock needed.
       def log_once(key, message)
-        first = @warn_mutex.synchronize do
-          next false if @warned[key]
+        return if @warned[key]
 
-          @warned[key] = true
-        end
-        Tina4::Log.warning(message) if first
+        @warned[key] = true
+        Tina4::Log.warning(message)
       rescue StandardError
         nil # logging must never break a request
       end
