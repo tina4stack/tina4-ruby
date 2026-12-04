@@ -31,6 +31,7 @@
 
 require "spec_helper"
 require_relative "support/live_postgres"
+require_relative "support/odbc_live"
 require "socket"
 require "uri"
 require "tmpdir"
@@ -140,7 +141,8 @@ module PlaceholderSafetySpec
     },
     "ODBC" => {
       skip: lambda {
-        if ODBC_DSN.empty? then "[needs:runtime=odbc] TINA4_TEST_ODBC_DSN not set - odbc case skipped"
+        if OdbcLive.platform_skip_reason then OdbcLive.platform_skip_reason
+        elsif ODBC_DSN.empty? then "[needs:runtime=odbc] TINA4_TEST_ODBC_DSN not set - odbc case skipped"
         elsif !gem?("odbc") then "[needs:runtime=odbc] ruby-odbc gem not installed - odbc case skipped"
         end
       },
