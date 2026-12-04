@@ -189,7 +189,10 @@ RSpec.describe "Session - a request that writes nothing stores no session and se
     expect(files).to eq(before + 1)
     read = SessionAnonymousRequestProbe.raw_get(@server.port, "/read", cookie: session_cookies.first.split(";", 2).first)
     expect(read[:body]).to eq("user=alice")
-    expect(read[:set_cookies]).to eq([])
+    # The replay's response sends the cookie again for the same id, moving its
+    # expiry forward with the stored deadline.
+    expect(read[:set_cookies].map { |c| c.split(";", 2).first })
+      .to eq([session_cookies.first.split(";", 2).first])
   end
 
   it "a fresh session is fresh until its first write" do

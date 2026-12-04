@@ -1004,8 +1004,10 @@ module Tina4
             path: route.path,
             middleware: route.respond_to?(:middleware_count) ? route.middleware_count : 0,
             cache: route.respond_to?(:cached?) ? route.cached? : false,
-            secure: !route.auth_handler.nil?,
-            auth_required: !route.auth_handler.nil?,
+            # What the gates enforce (Route#requires_auth?). Read auth_handler
+            # only, so every plain write route showed as open.
+            secure: route.requires_auth?,
+            auth_required: route.requires_auth?,
             handler: handler_name,
             module: mod
           }

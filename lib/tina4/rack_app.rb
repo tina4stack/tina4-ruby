@@ -1275,9 +1275,16 @@ module Tina4
       [code, { "content-type" => "text/html" }, [html]]
     end
 
+    # Whether the gate asks this request for a token on +route+. A bare ANY
+    # route is public for reads and secured for writes (ADR-0019). A role or
+    # permission guard always needs a token, in whichever order .no_auth and
+    # .role/.can were chained: without one the guard could never be satisfied.
+    def self._route_needs_token?(route, http_method)
+      route.auth_required_for?(http_method) || route.guarded?
+    end
+
     def self.enforce_route_auth(env, route)
-      # A bare ANY route is public for reads and secured for writes (ADR-0019).
-      return nil unless route.auth_required_for?(env["REQUEST_METHOD"])
+      return nil unless _route_needs_token?(route, env["REQUEST_METHOD"])
 
       # ERR-DEC-02 (#342): a browser gets errors/401.twig, an API client the JSON
       # envelope — the same negotiation every other framework error uses. Was an
@@ -1291,6 +1298,9 @@ module Tina4
       # write came from, not who sent it: it is skipped and the next slot is
       # tried (ADR-0079 s1). So a logged-in user posting a rendered form (form
       # token in the body, auth token in the session) is still authenticated.
+      # A body token that fails verification is skipped too (ADR-0079 s1.3); a
+      # failed Bearer token is a 401 before the session or a live SSO identity
+      # is consulted.
       candidates = []
       auth_header = env["HTTP_AUTHORIZATION"] || ""
       candidates << [Regexp.last_match(1), :header] if auth_header =~ /\ABearer\s++(.+)\z/i
@@ -1303,7 +1313,7 @@ module Tina4
       end
       return unauthorized if verdict == :denied
 
-      unless env.key?("tina4.auth_payload")
+      unless _authenticated?(env)
         # Request path, so the same log-loud-then-degrade policy as
         # Request#session (ADR-0021): an unreachable session store must not turn
         # the auth gate into a 500. It degrades to an empty session, which means
@@ -1321,7 +1331,7 @@ module Tina4
           end
         end
       end
-      return unauthorized unless env.key?("tina4.auth_payload")
+      return unauthorized unless _authenticated?(env)
 
       # ── RBAC guards (Feature 138): authorization AFTER authentication ──
       # Auth has passed (401 ruled out above). If the route carries role/
@@ -1332,6 +1342,12 @@ module Tina4
       nil
     end
 
+    # True once a slot has authenticated the request: a verified payload, or
+    # the API key (which attaches no payload).
+    def self._authenticated?(env)
+      env.key?("tina4.auth_payload") || env["tina4.auth_api_key"] == true
+    end
+
     # Judge one token from one slot: :accepted (env["tina4.auth_payload"] set),
     # :skip (a valid form token - not an identity, try the next slot) or
     # :denied (anything else).
@@ -1340,19 +1356,29 @@ module Tina4
     # (OpenSSL.fixed_length_secure_compare), matching tina4_python's _check_auth.
     # A plain `token == api_key` returns as soon as two bytes differ, so response
     # timing would leak the key a character at a time.
+    #
+    # The API key is accepted in the Bearer slot only, and attaches NO user
+    # (request.user stays nil), so a role or permission guard still refuses it.
+    # env["tina4.auth_api_key"] records how the request was authenticated.
     def self._authenticate_token(env, token, source)
-      if Tina4::Auth.validate_api_key(token)
-        env["tina4.auth_payload"] = { "_auth" => "api_key" }
+      if source == :header && Tina4::Auth.validate_api_key(token)
+        env["tina4.auth_api_key"] = true
         return :accepted
       end
       payload = Tina4::Auth.valid_token(token)
-      return :denied unless payload
+      # The body slot carries form tokens, so a body token that FAILS (an
+      # expired or invalid form token) is skipped like a valid form token, as if
+      # no body token had been sent (ADR-0079 s1.3). A failed Bearer or session
+      # token is refused.
+      return(source == :body ? :skip : :denied) unless payload
       return :skip unless Tina4::Auth.identity_payload?(payload)
 
       env["tina4.auth_payload"] = payload
-      # When a body token authenticates, store a refreshed token for the
-      # FreshToken response header (identity tokens only).
-      env["tina4.fresh_token"] = Tina4::Auth.refresh_token(token) if source == :body
+      # When a body token authenticates, hand the same token back as FreshToken
+      # (identity tokens only) so frond.js can send it in the Authorization
+      # header from now on. It is NOT re-signed with a new lifetime: renewal here
+      # would let one token be kept alive for ever, so it keeps its own expiry.
+      env["tina4.fresh_token"] = token if source == :body
       :accepted
     end
 

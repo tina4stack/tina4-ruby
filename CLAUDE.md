@@ -403,10 +403,10 @@ Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
 
 ```ruby
 # expires_in is in MINUTES (default 60). Reads TINA4_SECRET from env.
-Tina4::Auth.get_token(payload, expires_in: 60) -> String
-Tina4::Auth.valid_token(token) -> Hash | nil
+Tina4::Auth.get_token(payload, expires_in: nil) -> String  # minutes; nil = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
+Tina4::Auth.valid_token(token) -> Hash | nil  # JSON-object payloads only; also accepts a form token, so gate a login on identity_payload?
 Tina4::Auth.get_payload(token) -> Hash | nil
-Tina4::Auth.refresh_token(token, expires_in: 60) -> String | nil
+Tina4::Auth.refresh_token(token, expires_in: nil) -> String | nil
 Tina4::Auth.hash_password(password, salt=nil, iterations=260000) -> String  # PBKDF2-SHA256, $ delimiter
 Tina4::Auth.check_password(password, hash) -> Boolean  # timing-safe
 Tina4::Auth.validate_api_key(provided, expected: nil) -> Boolean  # timing-safe, reads TINA4_API_KEY
@@ -494,6 +494,8 @@ Backends: file, redis, valkey, mongodb, memcached, database.
 **An unrecognised backend name RAISES at startup**, naming the bad value and the valid ones. It used to fall through to the file backend silently, so a typo in `TINA4_SESSION_BACKEND` produced a running app writing sessions to local disk while the operator believed they were in Redis. The name is normalised (trimmed + lowercased), so ` Redis ` resolves; unset or blank still means file. Aliases: `filesystem`, `mongo`, `memcache`, `db`.
 
 **Backend-failure policy (all 4 frameworks): log-loud + degrade.** A backend (Redis/Valkey/Mongo/DB) that becomes unreachable mid-request is logged via `Tina4::Log.error` and degraded rather than crashing the app or losing data silently: a read failure yields an empty session (the request still serves), and `save` returns `false` (best-effort, the modified flag retained for a later retry). A genuinely empty session (no data yet) is NOT an error and is never logged. Set `TINA4_SESSION_STRICT=true` to re-raise instead. Call `regenerate` right after a successful login or privilege change to defeat session fixation. (`authenticate_request`/`bearer_auth` route the API-key fast-path through the timing-safe `validate_api_key`, and the session no longer carries a guessable default secret.)
+
+**Session cookie (all 4 frameworks).** Every response for a stored session sends the cookie again, so its lifetime slides with the stored deadline (`TINA4_SESSION_TTL` seconds of inactivity; `0` = never expires, sent with no Max-Age so the browser keeps it until it closes; a value that is not a whole number of 0 or more uses 3600 and logs a warning). `destroy()` sends an expired cookie. When the store fails to answer the read, the cookie's id is kept (ADR-0021: an outage never rotates ids) but the session is marked unconfirmed: nothing is written under that id and no cookie of any kind is sent for that request, so the browser keeps its cookie and resumes once the store answers. `Secure` follows the real connection, or `X-Forwarded-Proto` only from a proxy listed in `TINA4_TRUSTED_PROXIES`; behind a TLS proxy that is not listed, set `TINA4_SESSION_SECURE=true`. Two saves of one session at the same instant in one process both keep their changes; across processes the record is always whole, but the later save can drop the earlier one's change (last writer wins).
 
 ### Database extras
 
@@ -894,10 +896,10 @@ keeps the exit code.
 
 ```ruby
 Tina4::Auth.setup(root_dir = Dir.pwd)
-Tina4::Auth.get_token(payload, expires_in: 60) -> String
+Tina4::Auth.get_token(payload, expires_in: nil) -> String  # minutes; nil = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
 Tina4::Auth.valid_token(token) -> Hash | nil
 Tina4::Auth.get_payload(token) -> Hash | nil
-Tina4::Auth.refresh_token(token, expires_in: 60) -> String | nil
+Tina4::Auth.refresh_token(token, expires_in: nil) -> String | nil
 Tina4::Auth.authenticate_request(headers) -> Hash | nil
 Tina4::Auth.hash_password(password) -> String
 Tina4::Auth.check_password(password, hash) -> Boolean

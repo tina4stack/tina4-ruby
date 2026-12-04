@@ -647,7 +647,9 @@ module Tina4
   #     blank (there is NO built-in default), and a blank HMAC key is publicly
   #     reproducible -- so no token can be trusted and every write is rejected
   #     (403). This is the SEC-01 no-default-secret guarantee.
-  #   - Skips a request carrying a valid Authorization: Bearer token (API clients).
+  #   - Skips a request whose Authorization: Bearer value is a valid identity
+  #     token or the TINA4_API_KEY (API clients), read untrimmed: a value with whitespace
+  #     around it does not skip.
   #   - Reads request.body["formToken"] then the X-Form-Token header.
   #   - Rejects a token sent in the query string (403 + a logged warning) -- a
   #     URL leaks through logs, referers and history.
@@ -706,11 +708,19 @@ module Tina4
         #    not subject to the cookie-replay attack CSRF defends against.
         headers = request.respond_to?(:headers) ? request.headers : {}
         auth_header = (headers["authorization"] || headers["Authorization"] || "").to_s
-        if auth_header.start_with?("Bearer ")
-          bearer_token = auth_header[7..].to_s.strip
+        # The scheme is read with the shared helper, so "bearer" and "BEARER"
+        # count like "Bearer" (RFC 9110 s11.1). A value with whitespace around
+        # it still does not excuse the request from the form-token check: only
+        # "<scheme> <token>" with exactly one space and no padding skips it.
+        bearer_token = Tina4::Auth.bearer_from_header(auth_header).to_s
+        bearer_token = "" unless auth_header == "#{auth_header[0, 6]} #{bearer_token}"
+        unless bearer_token.empty?
           # Only an IDENTITY token marks an API client; a form token in the
           # Bearer slot is not one and does not skip the check (ADR-0079 s1).
           return [request, response] if !bearer_token.empty? && Tina4::Auth.identity_payload?(Tina4::Auth.valid_token(bearer_token))
+          # The TINA4_API_KEY authenticates a client, not a browser: no form
+          # token is asked of it either.
+          return [request, response] if Tina4::Auth.validate_api_key(bearer_token)
         end
 
         # 7. A token in the query string leaks through logs/referers/history --
