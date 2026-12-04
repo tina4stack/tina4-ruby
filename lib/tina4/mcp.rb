@@ -970,7 +970,9 @@ module Tina4
           {
             "method"        => route.method.to_s,
             "path"          => route.path.to_s,
-            "auth_required" => route.auth_required ? true : false,
+            # Both gates (Route#requires_auth?): a legacy auth_handler route
+            # 403s an anonymous caller though auth_required is false.
+            "auth_required" => route.requires_auth?,
             "middleware"    => route.middleware.map { |attached| Tina4.middleware_label(attached) }
           }
         end

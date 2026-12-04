@@ -52,7 +52,7 @@ module Tina4
       def initialize(options = {})
         # TINA4_SESSION_TTL reaches every backend (ADR-0024); was a hard-coded
         # 86400. 3600 matches Python (the master), PHP and Node.
-        @ttl = (options[:ttl] || ENV["TINA4_SESSION_TTL"] || 3600).to_i
+        @ttl = (options[:ttl] || Tina4::Session.configured_ttl).to_i
         @uri = options[:uri] || ENV["TINA4_SESSION_MONGO_URI"] || ENV["TINA4_SESSION_MONGO_URL"] || "mongodb://localhost:27017"
         @database = options[:database] || ENV["TINA4_SESSION_MONGO_DB"] || "tina4"
         @collection_name = options[:collection] || ENV["TINA4_SESSION_MONGO_COLLECTION"] || "sessions"
