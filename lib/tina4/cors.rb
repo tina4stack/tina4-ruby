@@ -171,14 +171,16 @@ module Tina4
       # Whether the request's Origin is the request's OWN origin
       # (tina4-python #139). Own origin = scheme://host[:port], the scheme
       # proxy-aware (Request.secure_scheme?, X-Forwarded-Proto first hop) and
-      # the host from X-Forwarded-Host, else Host. Both sides are normalised:
+      # the host from X-Forwarded-Host, else Host. Both forwarded headers count
+      # only from a proxy listed in TINA4_TRUSTED_PROXIES. Both sides are normalised:
       # lower-cased, default ports (http:80, https:443) dropped.
       def same_origin?(env)
         origin = normalize_origin(env["HTTP_ORIGIN"])
         return false if origin.nil?
 
         scheme = Tina4::Request.secure_scheme?(env) ? "https" : "http"
-        host = (env["HTTP_X_FORWARDED_HOST"] || env["HTTP_HOST"]).to_s.split(",").first.to_s.strip
+        forwarded_host = Tina4.trusted_proxy?(env["REMOTE_ADDR"].to_s) ? env["HTTP_X_FORWARDED_HOST"] : nil
+        host = (forwarded_host || env["HTTP_HOST"]).to_s.split(",").first.to_s.strip
         return false if host.empty?
 
         origin == normalize_origin("#{scheme}://#{host}")

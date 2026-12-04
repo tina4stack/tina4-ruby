@@ -54,7 +54,7 @@ module Tina4
         @host = options[:host] || ENV["TINA4_SESSION_MEMCACHED_HOST"] || "localhost"
         @port = (options[:port] || ENV["TINA4_SESSION_MEMCACHED_PORT"] || 11_211).to_i
         @prefix = options[:prefix] || ENV["TINA4_SESSION_MEMCACHED_PREFIX"] || "tina4:session:"
-        @ttl = (options[:ttl] || ENV["TINA4_SESSION_TTL"] || 3600).to_i
+        @ttl = (options[:ttl] || Tina4::Session.configured_ttl).to_i
         @timeout = (options[:timeout] || 5).to_f
       end
 

@@ -278,9 +278,11 @@ RSpec.describe Tina4::RackApp do
   # The WRITE side (Session#cookie_header) and the SERVER read (extract_session_id)
   # already honoured the name; the leftover hardcoded "tina4_session=" read in
   # rack_app.rb re-issued the auto-Set-Cookie on EVERY request that already carried
-  # a renamed cookie. The load-bearing assertion is the resume request emitting NO
-  # redundant Set-Cookie — it fails against the pre-fix hardcoded read, and passes
-  # only when the read is resolved through Session.cookie_name.
+  # a renamed cookie. The load-bearing assertion is the resume request continuing
+  # the SAME session: it fails against the pre-fix hardcoded read (a new session,
+  # count 1), and passes only when the read is resolved through
+  # Session.cookie_name. The cookie itself is sent on every response now, so its
+  # Max-Age slides with the stored deadline.
   describe "session cookie name on the wire — read honours TINA4_SESSION_NAME (3.13.79)" do
     def with_env(pairs)
       saved = pairs.keys.to_h { |key| [key, [ENV.key?(key), ENV[key]]] }
@@ -313,13 +315,13 @@ RSpec.describe Tina4::RackApp do
         expect(set_cookie1).not_to include("tina4_session=")
 
         # Replay that cookie: the READ side must recognise it by the configured
-        # name, so the session resumes AND the server does not needlessly
-        # re-issue the cookie it already received.
+        # name, so the session resumes and the cookie sent back names the SAME
+        # session (sent again so its Max-Age slides), not a new one.
         replay = set_cookie1.split(";", 2).first          # "my_app_session=<sid>"
         status2, set_cookie2, count2 = bump(cookie: replay)
         expect(status2).to eq(200)
         expect(count2).to eq(2)                            # resumed
-        expect(set_cookie2).to be_nil                      # read side recognised the incoming cookie
+        expect(set_cookie2.split(";", 2).first).to eq(replay) # read side recognised the incoming cookie
       end
     end
 
@@ -333,7 +335,7 @@ RSpec.describe Tina4::RackApp do
         replay = set_cookie1.split(";", 2).first
         _status2, set_cookie2, count2 = bump(cookie: replay)
         expect(count2).to eq(2)
-        expect(set_cookie2).to be_nil
+        expect(set_cookie2.split(";", 2).first).to eq(replay)
       end
     end
   end
