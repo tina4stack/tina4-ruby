@@ -84,23 +84,22 @@ module Tina4
     # the setting, so the stored deadline and the cookie never disagree:
     #
     # * unset or blank: 3600;
-    # * a whole number of zero or more: that many seconds. 0 means the session
-    #   never expires: the record keeps no deadline and the cookie carries no
-    #   Max-Age, so the browser keeps it until it closes;
-    # * anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
-    #   setting. A negative lifetime handed the browser a cookie it deletes at
-    #   once, and text failed every request.
+    # * a whole number above zero: that many seconds;
+    # * anything else (0, -1, abc, 1e3, 12.5): 3600, with one warning naming the
+    #   setting. 0 kept the record for ever while the cookie went out with
+    #   Max-Age=0 (deleted at once), -1 did the same, and text failed every
+    #   request.
     def self.configured_ttl
       raw = ENV["TINA4_SESSION_TTL"]
       return DEFAULT_TTL if raw.nil? || raw.strip.empty?
-      return raw.strip.to_i if raw.strip.match?(/\A\d+\z/)
+      return raw.strip.to_i if raw.strip.match?(/\A\d+\z/) && raw.strip.to_i.positive?
 
       unless @ttl_warned[raw]
         @ttl_warned[raw] = true
         begin
-          Tina4::Log.warning("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds (0 or more); using #{DEFAULT_TTL}")
+          Tina4::Log.warning("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds above 0; using #{DEFAULT_TTL}")
         rescue StandardError
-          warn("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds (0 or more); using #{DEFAULT_TTL}")
+          warn("TINA4_SESSION_TTL=#{raw.inspect} is not a whole number of seconds above 0; using #{DEFAULT_TTL}")
         end
       end
       DEFAULT_TTL
@@ -242,8 +241,7 @@ module Tina4
     # so sliding never clobbers a concurrent change. PHP is the reference. The
     # guards above take precedence over the slide: no id → nothing to slide;
     # a record another request ended → forget + end, never re-created; a failed
-    # read → deadline untouched, dirty kept for a retry; TINA4_SESSION_TTL=0 →
-    # the slide re-stamps a zero (immortal) deadline (ADR-0027).
+    # read → deadline untouched, dirty kept for a retry.
     #
     # The slide is scoped to @stored — an id the STORE actually holds (adopted,
     # not freshly minted). ADR-0087's own guard: "a request with no session (no
@@ -455,8 +453,7 @@ module Tina4
     end
 
     def cookie_header(cookie_name = nil)
-      max_age = @options[:max_age].to_i
-      build_cookie(cookie_name, @id, max_age.positive? ? max_age : nil)
+      build_cookie(cookie_name, @id, @options[:max_age].to_i)
     end
 
     private def build_cookie(cookie_name, value, max_age)
@@ -480,9 +477,7 @@ module Tina4
       parts << "HttpOnly" if httponly
       parts << "Secure" if secure
       parts << "SameSite=#{samesite}"
-      # A lifetime of 0 never expires: no Max-Age, so the browser keeps the
-      # cookie until it closes. Max-Age=0 would delete it at once.
-      parts << "Max-Age=#{max_age}" unless max_age.nil?
+      parts << "Max-Age=#{max_age}"
       parts.join("; ")
     end
 

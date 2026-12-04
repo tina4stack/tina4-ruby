@@ -18,10 +18,8 @@ require "digest"
 # * the cookie's Secure flag follows X-Forwarded-Proto only when the header
 #   comes from a proxy listed in TINA4_TRUSTED_PROXIES; TINA4_SESSION_SECURE=true
 #   forces it on for a TLS proxy that is not listed;
-# * TINA4_SESSION_TTL=0 means never expires on both sides: the record keeps no
-#   deadline and the cookie carries no Max-Age, so the browser keeps it until it
-#   closes; a value that is not a whole number of zero or more is replaced by
-#   the default 3600;
+# * a TINA4_SESSION_TTL that is not a whole number above zero (0 included) is
+#   replaced by the default 3600, for the stored deadline and the cookie alike;
 # * ending a session sends a cookie that tells the browser to drop it;
 # * every response for a stored session sends the cookie again, so the
 #   browser's copy slides with the stored deadline;
@@ -133,24 +131,17 @@ RSpec.describe "Session handling" do
 
   # ── TINA4_SESSION_TTL values ─────────────────────────────────────────────
 
-  it "ttl zero keeps the record and sends a cookie the browser keeps" do
-    ENV["TINA4_SESSION_TTL"] = "0"
-    line = session_cookie(send_request("/session-handling/touch"))
-    expect(line).not_to be_nil
-    expect(attrs(line).map(&:downcase).grep(/\A(max-age|expires)/)).to eq([])
-    stored = Dir.glob(File.join(store, "sess_*")).map { |f| JSON.parse(File.read(f))["_expires"] }
-    expect(stored).to eq([0.0])
-    expect(send_request("/session-handling/read", headers: { "Cookie" => pair(line) })[:body]).to eq({ "seen" => 1 })
-  end
-
-  ["-1", "abc", "1e3", "12.5", " "].each do |value|
-    it "ttl that is not a whole number uses the default (#{value.inspect})" do
+  ["0", "-1", "abc", "1e3", "12.5", " "].each do |value|
+    it "ttl that is not a whole number above zero uses the default (#{value.inspect})" do
       ENV["TINA4_SESSION_TTL"] = value
       first = send_request("/session-handling/touch")
       expect(first[:body]).to eq({ "seen" => 1 })
       line = session_cookie(first)
       expect(line).not_to be_nil
       expect(attrs(line)).to include("Max-Age=3600")
+      stored = Dir.glob(File.join(store, "sess_*")).map { |f| JSON.parse(File.read(f))["_expires"] - Time.now.to_f }
+      expect(stored.size).to eq(1)
+      expect(stored.first).to be_within(10).of(3600)
       expect(send_request("/session-handling/read", headers: { "Cookie" => pair(line) })[:body]).to eq({ "seen" => 1 })
     end
   end

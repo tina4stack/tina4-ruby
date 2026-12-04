@@ -41,12 +41,10 @@ module Tina4
         key = "#{@prefix}#{session_id}"
         payload = JSON.generate(data)
         effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
-        client = @redis || @resp
-        # TINA4_SESSION_TTL=0 never expires: a plain SET. SETEX refuses 0.
-        if effective_ttl.positive?
-          client.setex(key, effective_ttl, payload)
+        if @redis
+          @redis.setex(key, effective_ttl, payload)
         else
-          client.set(key, payload)
+          @resp.setex(key, effective_ttl, payload)
         end
       end
 
