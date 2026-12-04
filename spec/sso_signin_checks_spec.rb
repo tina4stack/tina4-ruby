@@ -176,6 +176,8 @@ RSpec.describe "SSO sign-in checks through the mounted routes" do
   end
 
   {
+    "unsigned" => [->(t, n) { t.sign(t.claims(n), alg: "none") }, "algorithm is not allowed"],
+    "signed by an unpublished key" => [->(t, n) { t.sign(t.claims(n), key: "k2") }, "signature is invalid"],
     "from another issuer" => [->(t, n) { t.sign(t.claims(n, "iss" => "https://issuer.invalid")) }, "issuer mismatch"],
     "for another audience" => [->(t, n) { t.sign(t.claims(n, "aud" => "another-app")) }, "audience mismatch"],
     "for another authorized party" => [->(t, n) { t.sign(t.claims(n, "azp" => "another-app")) }, "authorized party"],
@@ -191,6 +193,19 @@ RSpec.describe "SSO sign-in checks through the mounted routes" do
       expect(response.json["message"]).to include(error)
       expect(client.get("/me", headers: cookie).status).to eq(401)
     end
+  end
+
+  it "introspection mode refetches the key set for an unknown kid" do
+    response, = sign_in
+    expect(response.status).to eq(302), response.body
+    expect(@provider.jwks_fetches).to eq(1)
+    @provider.published = [keys["k2"][:jwk]]
+    response, = sign_in(->(nonce) { sign(claims(nonce), key: "k2", kid: "k2") })
+    expect(response.status).to eq(302), response.body
+    expect(@provider.jwks_fetches).to eq(2)
+    response, = sign_in(->(nonce) { sign(claims(nonce), key: "k2", kid: "k2") })
+    expect(response.status).to eq(302), response.body
+    expect(@provider.jwks_fetches).to eq(2), "a known kid is served from the cache"
   end
 
   # ── the callback state ─────────────────────────────────────────────────────
