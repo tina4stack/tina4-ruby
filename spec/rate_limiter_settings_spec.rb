@@ -9,8 +9,8 @@
 # auth gate, and its size. The rules, the same in tina4-python, tina4-php and
 # tina4-nodejs:
 #
-# * Setting TINA4_RATE_LIMIT alone switches the limiter on at boot (default 100
-#   requests per 60 seconds per client address); unset means off.
+# * The limiter is on by default after boot: 100 requests per 60 seconds per
+#   client address. TINA4_RATE_LIMIT and TINA4_RATE_WINDOW only change the numbers.
 # * TINA4_RATE_LIMIT=off (or false, or 0) switches it off, logged once as
 #   "rate limiting disabled".
 # * Any other limit or window that is not a positive whole number is logged once
@@ -97,11 +97,11 @@ RSpec.describe "Rate limiter settings" do
     [(output[/STATUSES=(.*)$/, 1] || output).gsub(" => ", "=>"), output]
   end
 
-  it "with no setting there is no limiting after boot" do
-    expect(boot_and_count("TINA4_DEBUG=false\n").first).to eq("{401=>150}")
+  it "with no setting the default limit applies after boot" do
+    expect(boot_and_count("TINA4_DEBUG=false\n").first).to eq("{401=>100, 429=>50}")
   end
 
-  it "the limit setting alone switches limiting on at boot" do
+  it "the limit setting changes the number after boot" do
     expect(boot_and_count("TINA4_RATE_LIMIT=5\n").first).to eq("{401=>5, 429=>145}")
   end
 
