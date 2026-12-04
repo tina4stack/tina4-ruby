@@ -33,9 +33,20 @@ module Tina4
       RUBY_PLATFORM.match?(/mswin|mingw|cygwin/)
     end
 
+    # Raise SocketError for a port outside 0..65535. Windows does not reject
+    # one: it binds the port number modulo 65536 (66535 became 999), so a
+    # server would listen somewhere other than where it says it is.
+    def ensure_valid_port!(port)
+      value = Integer(port)
+      return value if value.between?(0, 65_535)
+
+      raise SocketError, "port #{port} is out of range (0-65535)"
+    end
+
     # True when nothing holds *port* for *host*. Port 0 (any free port) is
     # always free.
     def free?(host, port)
+      ensure_valid_port!(port)
       return true if port.to_i.zero?
 
       hosts = windows? ? [host, wildcard_for(host)].uniq : [host]

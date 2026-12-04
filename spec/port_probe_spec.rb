@@ -67,6 +67,13 @@ RSpec.describe Tina4::PortProbe do
       expect { Tina4::HttpServer.new(server_name: "probe-spec").listen("127.0.0.1", port, nil) }.to raise_error(Errno::EADDRINUSE)
     end
 
+    # Windows binds an out-of-range port modulo 65536 (66535 -> 999), so the
+    # aux test port (main + 1000) above 65535 "bound" somewhere else entirely.
+    it "refuses a port above 65535 instead of binding it modulo 65536" do
+      expect { Tina4::HttpServer.new(server_name: "probe-spec").listen("127.0.0.1", 66_535, nil) }
+        .to raise_error(SocketError, /out of range/)
+    end
+
     it "still binds a free port" do
       port = free_port
       socket = Tina4::HttpServer.new(server_name: "probe-spec").listen("127.0.0.1", port, nil)

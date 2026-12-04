@@ -252,6 +252,7 @@ module Tina4
     # seen and no handshake could complete (the socket was left open, too).
     def start(host: "0.0.0.0", port: 7147)
       require "socket"
+      Tina4::PortProbe.ensure_valid_port!(port)
       Tina4::PortProbe.ensure_free!(host, port) if Tina4::PortProbe.windows? # see HttpServer#listen
       @server_socket = TCPServer.new(host, port)
       @running = true

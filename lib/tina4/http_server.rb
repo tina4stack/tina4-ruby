@@ -116,6 +116,7 @@ module Tina4
     def listen(host, port, app)
       # Windows binds 0.0.0.0:P beside another process's 127.0.0.1:P (and the
       # reverse), so refuse a held port first, as POSIX's bind itself does.
+      Tina4::PortProbe.ensure_valid_port!(port)
       Tina4::PortProbe.ensure_free!(host, port) if Tina4::PortProbe.windows?
       socket = TCPServer.new(host, port)
       @listeners << Listener.new(socket, app, port.to_s)
