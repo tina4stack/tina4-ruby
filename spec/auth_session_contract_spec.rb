@@ -492,8 +492,11 @@ RSpec.describe "Auth + session contract" do
     allowed = gate_env.call("gate-key-contract-value")
     expect(Tina4::RackApp.enforce_route_auth(allowed, route)).to be_nil,
       "the correct API key did not pass the write-route gate"
-    expect(allowed["tina4.auth_payload"]).to eq({ "_auth" => "api_key" }),
-      "gate api_key payload shape drifted: #{allowed['tina4.auth_payload'].inspect}"
+    # The API key attaches no user (request.user stays nil, so role and
+    # permission guards refuse it); the gate records how it authenticated.
+    expect(allowed["tina4.auth_api_key"]).to be(true)
+    expect(allowed["tina4.auth_payload"]).to be_nil,
+      "the API key attached a user: #{allowed['tina4.auth_payload'].inspect}"
 
     # Negative half: a wrong key of the SAME length, and of a different length,
     # are both refused with a 401 (a different length must not raise, either).

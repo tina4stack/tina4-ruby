@@ -403,10 +403,10 @@ Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
 
 ```ruby
 # expires_in is in MINUTES (default 60). Reads TINA4_SECRET from env.
-Tina4::Auth.get_token(payload, expires_in: 60) -> String
-Tina4::Auth.valid_token(token) -> Hash | nil
+Tina4::Auth.get_token(payload, expires_in: nil) -> String  # minutes; nil = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
+Tina4::Auth.valid_token(token) -> Hash | nil  # JSON-object payloads only; also accepts a form token, so gate a login on identity_payload?
 Tina4::Auth.get_payload(token) -> Hash | nil
-Tina4::Auth.refresh_token(token, expires_in: 60) -> String | nil
+Tina4::Auth.refresh_token(token, expires_in: nil) -> String | nil
 Tina4::Auth.hash_password(password, salt=nil, iterations=260000) -> String  # PBKDF2-SHA256, $ delimiter
 Tina4::Auth.check_password(password, hash) -> Boolean  # timing-safe
 Tina4::Auth.validate_api_key(provided, expected: nil) -> Boolean  # timing-safe, reads TINA4_API_KEY
@@ -896,10 +896,10 @@ keeps the exit code.
 
 ```ruby
 Tina4::Auth.setup(root_dir = Dir.pwd)
-Tina4::Auth.get_token(payload, expires_in: 60) -> String
+Tina4::Auth.get_token(payload, expires_in: nil) -> String  # minutes; nil = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
 Tina4::Auth.valid_token(token) -> Hash | nil
 Tina4::Auth.get_payload(token) -> Hash | nil
-Tina4::Auth.refresh_token(token, expires_in: 60) -> String | nil
+Tina4::Auth.refresh_token(token, expires_in: nil) -> String | nil
 Tina4::Auth.authenticate_request(headers) -> Hash | nil
 Tina4::Auth.hash_password(password) -> String
 Tina4::Auth.check_password(password, hash) -> Boolean

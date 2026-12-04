@@ -91,6 +91,25 @@ RSpec.describe "CSRF and route guards" do
       status, _h, body = call("POST", "/transfer", { "HTTP_AUTHORIZATION" => "Bearer #{token}" })
       expect(status).to eq(200), body
     end
+
+    # The scheme name is case-insensitive (RFC 9110 s11.1): the CSRF check
+    # reads it with the same helper as the route gate.
+    %w[bearer BEARER BeArEr].each do |scheme|
+      it "skips the form token check for the scheme written #{scheme.inspect}" do
+        token = Tina4::Auth.get_token({ "sub" => "api-client" })
+        status, _h, body = call("POST", "/transfer", { "HTTP_AUTHORIZATION" => "#{scheme} #{token}" })
+        expect(status).to eq(200), body
+        status, _h, body = call("POST", "/public-write", { "HTTP_AUTHORIZATION" => "#{scheme} #{api_key}" })
+        expect(status).to eq(200), body
+      end
+    end
+
+    it "does not skip the check for a padded value after a lower-case scheme" do
+      cookie = victim_cookie
+      header = { "HTTP_AUTHORIZATION" => "bearer #{Tina4::Auth.get_token({ "sub" => "someone-else" })} " }
+      status, _h, body = call("POST", "/public-write", cookie.merge(header))
+      expect(status).to eq(403), body
+    end
   end
 
   describe "a role or permission guard on a route also marked public" do
