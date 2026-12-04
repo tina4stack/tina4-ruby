@@ -319,7 +319,9 @@ module Tina4
         #
         # Both flags are honoured. A custom auth_handler protects a route even
         # when auth_required is false for its method, so it is still documented.
-        if route.auth_required || route.auth_handler
+        # A role/permission guard needs a token whatever auth_required says
+        # (the gate's own rule), so a guarded route is documented as secured.
+        if route.auth_required || route.auth_handler || route.guarded?
           requirements = [{ default_scheme => [] }]
           requirements << { "ssoSession" => [] } if default_scheme == "bearerAuth" && schemes.key?("ssoSession")
           return sanitize_security(requirements, schemes)
