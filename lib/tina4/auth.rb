@@ -147,6 +147,19 @@ module Tina4
         token_lifetime_minutes
       end
 
+      # The token from an "Authorization: Bearer <token>" value, or nil. The
+      # scheme name is matched without regard to case (RFC 9110 s11.1) and
+      # blanks around the scheme and the token are ignored, so "bearer x",
+      # "BEARER x" and "Bearer  x" all yield "x". Same helper as
+      # bearer_token_from_header (Python), Auth::bearerFromHeader (PHP) and
+      # bearerFromHeader (Node).
+      def bearer_from_header(value)
+        return nil unless value.is_a?(String)
+
+        match = value.match(/\A\s*bearer\s+(\S(?:.*\S)?)\s*\z/im)
+        match && match[1]
+      end
+
       # True when a VERIFIED payload may stand for a caller's identity. A payload
       # whose "type" is a reserved non-identity purpose (a Frond form token) is
       # refused; application payloads are otherwise untouched.
