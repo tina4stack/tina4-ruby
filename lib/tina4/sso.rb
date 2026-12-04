@@ -140,10 +140,8 @@ module Tina4
       return @metadata.dup unless @metadata.empty? || force
       result = request_json("#{@issuer}/.well-known/openid-configuration")
       raise SsoError, "OIDC discovery issuer does not exactly match configuration" unless result["issuer"] == @issuer
-      # Both modes verify the ID token against the provider's keys, so both need
-      # jwks_uri; introspection mode also needs the introspection endpoint.
-      required = %w[authorization_endpoint token_endpoint jwks_uri]
-      required << "introspection_endpoint" if @verify == "introspection"
+      required = %w[authorization_endpoint token_endpoint]
+      required << (@verify == "introspection" ? "introspection_endpoint" : "jwks_uri")
       required.each do |key|
         raise SsoError, "OIDC discovery is missing #{key}" if result[key].to_s.empty?
         self.class.secure_url!(result[key], key)
@@ -200,11 +198,13 @@ module Tina4
     end
 
     # The ID token's verified claims, in both modes (ADR-0114, Tina4::JwksVerifier):
-    # signature against the provider's JWKS, then iss, aud/azp, exp, iat, sub and
-    # (at sign-in) the nonce.
-    def verify_id_token(token, nonce = nil)
+    # iss, aud/azp, exp, iat, sub and (at sign-in) the nonce. jwks mode also checks
+    # the signature against the provider's JWKS; introspection mode leaves the
+    # signature to TLS, as the token comes straight from the token endpoint
+    # (OIDC Core 3.1.3.7).
+    def verify_id_token(token, nonce = nil, signature: true)
       @jwks_verifier ||= JwksVerifier.new(@issuer, @client_id, @clock_skew, -> { request_json(discover["jwks_uri"]) }, @jwks_max_age)
-      @jwks_verifier.verify(token, nonce)
+      @jwks_verifier.verify(token, nonce, signature: signature)
     end
 
     # Merge UserInfo over verified claims, only for the same subject (OIDC Core 5.3.2).
@@ -289,7 +289,7 @@ module Tina4
                               client_id: @client_id, code_verifier: pending["verifier"]
                             }, basic: !@client_secret.to_s.empty?)
       raise SsoError, "OIDC token response is incomplete" if tokens["access_token"].to_s.empty? || tokens["id_token"].to_s.empty?
-      claims = verify_id_token(tokens["id_token"], pending["nonce"].to_s)
+      claims = verify_id_token(tokens["id_token"], pending["nonce"].to_s, signature: @verify == "jwks")
       claims = self.class.introspected_subject(introspect(tokens["access_token"]), claims) if @verify == "introspection"
       claims = with_userinfo(claims, tokens["access_token"], metadata)
       identity = normalize(claims)
@@ -324,7 +324,7 @@ module Tina4
       else
         claims = introspect(tokens["access_token"])
         unless tokens["id_token"].to_s.empty?
-          claims = self.class.introspected_subject(claims, verify_id_token(tokens["id_token"]))
+          claims = self.class.introspected_subject(claims, verify_id_token(tokens["id_token"], signature: false))
         end
         value = normalize(with_userinfo(claims, tokens["access_token"], metadata))
       end
