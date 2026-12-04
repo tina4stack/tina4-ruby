@@ -1280,9 +1280,7 @@ module Tina4
     # permission guard always needs a token, in whichever order .no_auth and
     # .role/.can were chained: without one the guard could never be satisfied.
     def self._route_needs_token?(route, http_method)
-      return true if route.auth_required_for?(http_method)
-
-      !Array(route.roles).empty? || !Array(route.perms).empty?
+      route.auth_required_for?(http_method) || route.guarded?
     end
 
     def self.enforce_route_auth(env, route)

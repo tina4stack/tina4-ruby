@@ -117,6 +117,16 @@ RSpec.describe "CSRF and route guards" do
       expect(route.auth_required).to be(true)
     end
 
+    it "is documented by Swagger as needing a token" do
+      spec = Tina4::Swagger.generate
+      [%w[/purge-a post], %w[/purge-b post], %w[/purge-p post], %w[/report-a get], %w[/purge-o post]].each do |path, method|
+        operation = spec["paths"][path][method]
+        expect(operation["security"]).not_to be_nil, "#{method} #{path} documented as public"
+        expect(operation["security"]).not_to be_empty, "#{method} #{path} documented as public"
+      end
+      expect(spec["paths"]["/public-write"]["post"]["security"].to_a).to be_empty
+    end
+
     %w[/purge-a /purge-b].each do |path|
       it "admits the right role and refuses the wrong one on #{path}" do
         admin = Tina4::Auth.get_token({ "sub" => "a", "roles" => ["admin"] })

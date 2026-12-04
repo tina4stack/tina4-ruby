@@ -70,6 +70,12 @@ module Tina4
       self
     end
 
+    # True when the route carries a .role/.can guard: it needs a token whatever
+    # .no_auth / auth_required say, since the guard could never pass without one.
+    def guarded?
+      !@roles.empty? || !@perms.empty?
+    end
+
     # Whether a request with +http_method+ must carry a token on this route.
     def auth_required_for?(http_method)
       return true if @auth_required
