@@ -82,7 +82,7 @@ module BuiltinWireProbe
 
   def boot(env = {})
     dir = SpecTmpdir.create("tina4-builtin-wire")
-    port = ShutdownProbe.free_port
+    port = ShutdownProbe.free_port_with_ai_port
     app_path = write_app(dir)
     log_path = File.join(dir, "server.log")
     child_env = ShutdownProbe.base_env(
