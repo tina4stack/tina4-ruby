@@ -29,3 +29,24 @@ module SqliteHandles
     end
   end
 end
+
+# On Windows, every Dir.mktmpdir BLOCK closes the SQLite connections into its
+# directory before the directory is removed. Hundreds of specs open
+# throwaway SQLite files inside a mktmpdir block; on POSIX an open file can be
+# unlinked, on Windows the removal raises Errno::EACCES and fails the example
+# for a reason that has nothing to do with what it tests. Test-harness only
+# (stdlib Dir, never the framework), and a no-op elsewhere.
+module SqliteHandles
+  module MktmpdirCloses
+    def mktmpdir(*args, **kwargs, &block)
+      return super unless block
+
+      super do |dir|
+        block.call(dir)
+      ensure
+        SqliteHandles.close_under(dir)
+      end
+    end
+  end
+end
+Dir.singleton_class.prepend(SqliteHandles::MktmpdirCloses) if Gem.win_platform?
