@@ -330,6 +330,14 @@ module Tina4
     def destroy
       safe_destroy(@id) if @id
       forget
+      @destroyed = true
+    end
+
+    # Whether #destroy ran in this request. Only then does the response tell the
+    # browser to drop the cookie; a session #save found ended by another request
+    # is forgotten with no cookie at all (ADR-0087).
+    def destroyed?
+      @destroyed == true
     end
 
     # Get a session value with optional default.

@@ -60,6 +60,12 @@ RSpec.describe "Session handling" do
       request.session.destroy
       response.json({ logged_out: true })
     end
+    Tina4::Router.get("/session-handling/ended-elsewhere") do |request, response|
+      # Another request logs this session out while this one is in flight.
+      Tina4::Session.new({ "HTTP_COOKIE" => "tina4_session=#{request.session.id}" }).destroy
+      request.session.set("late", 1)
+      response.json({ ok: true })
+    end
     Tina4::Router.get("/session-handling/fresh-logout") do |request, response|
       request.session.set("x", 1)
       request.session.destroy
@@ -167,6 +173,13 @@ RSpec.describe "Session handling" do
     expect(cleared).not_to be_nil, logout[:cookies].inspect
     expect(pair(cleared)).to eq("tina4_session=")
     expect(attrs(cleared)).to include("Max-Age=0")
+  end
+
+  it "a session ended by another request is forgotten with no cookie" do
+    line = session_cookie(send_request("/session-handling/touch"))
+    reply = send_request("/session-handling/ended-elsewhere", headers: { "Cookie" => pair(line) })
+    expect(reply[:cookies]).to eq([])
+    expect(Dir.glob(File.join(store, "sess_*"))).to eq([])
   end
 
   it "destroy of a session the browser never held sends no cookie" do
