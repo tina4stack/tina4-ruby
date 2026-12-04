@@ -79,12 +79,14 @@ module Tina4
       require "socket"
 
       # Ensure the main port is available — kill whatever is on it if needed.
-      # A bind-only probe (Tina4::PortProbe): a listen-then-close probe accepted
-      # and dropped any client that connected in between.
-      unless Tina4::PortProbe.free?("0.0.0.0", @port)
+      # A bind-only probe (Tina4::PortProbe) of the server's OWN host, with the
+      # server's own socket options: a listen-then-close probe accepted and
+      # dropped any client that connected in between, and probing a different
+      # address than the one bound missed a stale holder on that address.
+      unless Tina4::PortProbe.free?(@host, @port)
         free_port(@port)
         # Verify the port is now free; raise if still occupied
-        raise "Could not free port #{@port}" unless Tina4::PortProbe.free?("0.0.0.0", @port)
+        raise "Could not free port #{@port}" unless Tina4::PortProbe.free?(@host, @port)
       end
 
       Tina4.print_banner(host: @host, port: @port, server_name: Tina4::HttpServer::SOFTWARE)
