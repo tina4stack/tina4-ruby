@@ -80,8 +80,10 @@ module Tina4
          ready.empty? ? "/__ready" : ready, "/__ready", "/ready"].map { |p| normalise(p) }
       end
 
+      # A loop, not a regex: the path is client input.
       def normalise(path)
-        trimmed = path.split("?").first.to_s.sub(%r{/+\z}, "")
+        trimmed = path.split("?").first.to_s
+        trimmed = trimmed.chomp("/") while trimmed.end_with?("/")
         trimmed.empty? ? "/" : trimmed
       end
 
