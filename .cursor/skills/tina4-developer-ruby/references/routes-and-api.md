@@ -112,8 +112,13 @@ Cross-cutting concerns (auth, logging) come in two Ruby forms.
 # src/middleware/auth_check.rb
 class AuthCheck
   def self.before_auth(request, response)
-    token = request.headers["authorization"]
-    return [request, response.json({ error: "Unauthorized" }, 401)] unless token
+    # authenticate_request verifies the Bearer token and refuses a Frond form
+    # token (signed with the same secret, handed to anonymous visitors by any
+    # page with {{ form_token() }}). Checking only that the header is present,
+    # or gating on valid_token alone, lets either through.
+    auth = Tina4::Auth.authenticate_request(request.headers)
+    return [request, response.json({ error: "Unauthorized" }, 401)] unless auth
+    request.user = auth
     [request, response]
   end
 end
