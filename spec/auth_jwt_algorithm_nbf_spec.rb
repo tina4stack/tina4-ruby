@@ -225,12 +225,10 @@ RSpec.describe "Tina4::Auth JWT algorithm + nbf contract" do
     end
 
     it "NEGATIVE: expiry is still enforced alongside nbf" do
-      # Minted an hour ago with a one-minute lifetime, so it has already expired
-      # (a lifetime of 0 or less now means the configured default).
-      minted_at = Time.now - 3600
-      allow(Time).to receive(:now).and_return(minted_at)
-      expired = Tina4::Auth.get_token({ "user_id" => 1 }, expires_in: 1)
-      allow(Time).to receive(:now).and_call_original
+      # An already-expired token, signed with the real key (get_token always
+      # stamps its own exp, and a lifetime of 0 or less now means the default).
+      now = Time.now.to_i
+      expired = Tina4::Auth.hmac_encode({ "user_id" => 1, "iat" => now - 120, "exp" => now - 60 }, ENV["TINA4_SECRET"])
 
       expect(Tina4::Auth.valid_token(expired)).to be_nil
     end

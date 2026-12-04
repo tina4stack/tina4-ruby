@@ -241,12 +241,10 @@ RSpec.describe Tina4::CsrfMiddleware do
   end
 
   it "rejects an expired token with 403" do
-    # Minted an hour ago with a one-minute lifetime, so it has already expired
-    # (a lifetime of 0 or less now means the configured default).
-    minted_at = Time.now - 3600
-    allow(Time).to receive(:now).and_return(minted_at)
-    token = Tina4::Auth.get_token({ "type" => "form" }, expires_in: 1)
-    allow(Time).to receive(:now).and_call_original
+    # An already-expired token, signed with the real key (get_token always
+    # stamps its own exp, and a lifetime of 0 or less now means the default).
+    now = Time.now.to_i
+    token = Tina4::Auth.hmac_encode({ "type" => "form", "iat" => now - 120, "exp" => now - 60 }, ENV["TINA4_SECRET"])
     request = build_request(method: "POST", body: { "formToken" => token })
     response = new_response
 

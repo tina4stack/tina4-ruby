@@ -88,12 +88,10 @@ RSpec.describe "Token handling" do
 ").first.to_s.split(";").first
   end
 
+  # A form token whose exp passed a minute ago, signed with the real key.
   def expired_form_token
-    minted_at = Time.now - 3600
-    allow(Time).to receive(:now).and_return(minted_at)
-    token = Tina4::Auth.get_token({ "type" => "form", "nonce" => "n" }, expires_in: 1)
-    allow(Time).to receive(:now).and_call_original
-    token
+    now = Time.now.to_i
+    Tina4::Auth.hmac_encode({ "type" => "form", "nonce" => "n", "iat" => now - 120, "exp" => now - 60 }, ENV["TINA4_SECRET"])
   end
 
   def claims(token)
