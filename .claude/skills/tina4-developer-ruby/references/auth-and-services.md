@@ -172,7 +172,8 @@ TINA4_SESSION_BACKEND=file    # file, redis, valkey, mongodb, memcached, databas
 
 ```ruby
 Tina4.post("/login", auth: false) do |request, response|
-  # ...after validating credentials...
+  # ...after validating credentials, a new session id first:
+  request.session.regenerate
   request.session.set("user_id", user.id)      # or request.session["user_id"] = user.id
   response.redirect("/dashboard")
 end.no_auth

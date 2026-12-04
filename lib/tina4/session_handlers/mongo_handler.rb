@@ -56,6 +56,8 @@ module Tina4
         @uri = options[:uri] || ENV["TINA4_SESSION_MONGO_URI"] || ENV["TINA4_SESSION_MONGO_URL"] || "mongodb://localhost:27017"
         @database = options[:database] || ENV["TINA4_SESSION_MONGO_DB"] || "tina4"
         @collection_name = options[:collection] || ENV["TINA4_SESSION_MONGO_COLLECTION"] || "sessions"
+        @username = blank_to_nil(options[:username] || ENV["TINA4_SESSION_MONGO_USERNAME"])
+        @password = blank_to_nil(options[:password] || ENV["TINA4_SESSION_MONGO_PASSWORD"])
         @gem_available = gem_available?
       end
 
@@ -248,13 +250,41 @@ module Tina4
       # request path cannot take one transport while a directly-constructed
       # handler takes the other. A per-operation branch is a branch that can be
       # wrong on one path only - which is exactly how a fallback ships untested.
+      # What the store says when it has credentials but no driver to log in with.
+      NEEDS_DRIVER_MESSAGE = "the MongoDB session store has login credentials (in TINA4_SESSION_MONGO_URI or "                              "TINA4_SESSION_MONGO_USERNAME/TINA4_SESSION_MONGO_PASSWORD) but the mongo gem is not "                              "installed, and the built-in client cannot log in. Install it: gem install mongo"
+
+      def blank_to_nil(value)
+        value.nil? || value.to_s.empty? ? nil : value.to_s
+      end
+
+      # Credentials in the URI (user info before the host) or the USERNAME/PASSWORD pair.
+      def login?
+        return true if @username || @password
+
+        authority = @uri.to_s.sub(%r{\A[a-z+]+://}i, "").split("/", 2).first.to_s
+        authority.include?("@")
+      end
+
+      def client_options
+        options = { database: @database }
+        if @username
+          options[:user] = @username
+          options[:password] = @password.to_s
+        end
+        options
+      end
+
       def collection
         if @gem_available
-          client = self.class.shared_transport(transport_key) { Mongo::Client.new(@uri, database: @database) }
+          client = self.class.shared_transport(transport_key) { Mongo::Client.new(@uri, **client_options) }
           collection = client[@collection_name]
           ensure_ttl_index(collection)
           collection
         else
+          # The built-in client has no login. With credentials configured it
+          # refuses, loudly, instead of talking to the server without them.
+          raise NEEDS_DRIVER_MESSAGE if login?
+
           self.class.shared_transport(transport_key) { build_wire_client }
         end
       end
@@ -264,7 +294,7 @@ module Tina4
       # a MongoWireClient is bound to a single collection.
       def transport_key
         if @gem_available
-          [:gem, @uri, @database]
+          [:gem, @uri, @database, @username]
         else
           [:wire, @uri, @database, @collection_name]
         end
