@@ -32,7 +32,9 @@ RSpec.describe "Tina4::Response#file path confinement" do
     Dir.mktmpdir("tina4-trav") do |dir|
       @root = File.realpath(dir)
       Dir.mkdir(File.join(@root, "downloads"))
-      File.write(File.join(@root, "downloads", "report.txt"), "PUBLIC REPORT\n")
+      # binwrite: Response#file serves bytes, and a text-mode write on Windows
+      # stores "\r\n", so the byte comparison below would fail there.
+      File.binwrite(File.join(@root, "downloads", "report.txt"), "PUBLIC REPORT\n")
       File.write(File.join(@root, "secret.env"), "TINA4_SECRET=super-secret-value\n")
       Dir.chdir(@root) { example.run }
     end
@@ -61,7 +63,18 @@ RSpec.describe "Tina4::Response#file path confinement" do
   end
 
   it "refuses an absolute path outside a DECLARED root (no '..' at all)" do
-    expect(serve("/etc/passwd", root: @root).status_code).to eq(403)
+    # A file that REALLY exists outside the root, on every platform. "/etc/passwd"
+    # only exists on POSIX: on Windows it is drive-relative and missing, so the
+    # answer was a 404 that never reached the containment check.
+    outside = File.join(Dir.tmpdir, "tina4-trav-outside-#{Process.pid}.txt")
+    File.binwrite(outside, "OUTSIDE SECRET\n")
+    begin
+      response = serve(File.expand_path(outside), root: @root)
+      expect(response.status_code).to eq(403)
+      expect(response.body.to_s).not_to include("OUTSIDE SECRET")
+    ensure
+      File.unlink(outside)
+    end
   end
 
   # REGRESSION CONTROL. Confinement once defaulted to Dir.pwd, so every
@@ -71,7 +84,7 @@ RSpec.describe "Tina4::Response#file path confinement" do
   # PhysicalFile all serve one), so this must NOT be 403.
   it "serves an absolute path when NO root is declared" do
     outside = File.join(Dir.tmpdir, "tina4-outside-#{Process.pid}.txt")
-    File.write(outside, "OUTSIDE\n")
+    File.binwrite(outside, "OUTSIDE\n")
     begin
       response = serve(outside)
       expect(response.status_code).to eq(200)
