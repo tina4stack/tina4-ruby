@@ -61,6 +61,14 @@ module Tina4
       self
     end
 
+    # Whether an anonymous caller is refused: the bearer gate (auth_required,
+    # a 401) or a legacy per-route auth_handler (a 403). The dev-admin route
+    # list and the MCP route_list tool report this, so neither can call a
+    # route open that a gate refuses. Swagger applies the same two flags.
+    def requires_auth?
+      auth_required == true || !auth_handler.nil?
+    end
+
     # Opt out of the secure-by-default auth on write routes.
     # Returns self for chaining: Router.post("/login") { ... }.no_auth
     def no_auth
