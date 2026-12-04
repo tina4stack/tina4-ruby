@@ -45,6 +45,9 @@ at_exit { SpecTmpdir.reap }
 # HOME inside that sandbox, so no spec (or child it spawns) can write the
 # developer's real ~/.claude/skills. See spec/support/spec_home.rb.
 require_relative "support/spec_home"
+require_relative "support/process_group"
+require_relative "support/test_services"
+TestServices.derive_runtime_env!
 SpecHome.sandbox!(SpecTmpdir.root)
 
 # ── Canonical repo paths, defined ONCE ────────────────────────────────────────

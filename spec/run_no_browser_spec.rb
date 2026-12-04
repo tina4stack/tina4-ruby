@@ -62,7 +62,7 @@ RSpec.describe "Tina4.run! browser launch", :slow do
       }.merge(ci_variables.to_h { |name| [name, nil] }).merge(env)
     )
     pid = spawn(child_env, RbConfig.ruby, File.join(dir, "app.rb"), *argv,
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     server = ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")
     # open_browser waits 2s before launching; give it room to do so.
     sleep 3

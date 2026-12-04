@@ -282,7 +282,7 @@ module ShutdownProbe
     # Unconditional: never gated on the handle looking alive, so a child that
     # spawned its own children cannot outlive the example.
     def destroy!
-      Process.kill("KILL", -@pid)
+      ProcessGroup.kill(@pid)
     rescue Errno::ESRCH, Errno::EPERM
       # already gone
     ensure

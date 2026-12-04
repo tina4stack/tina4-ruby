@@ -121,7 +121,7 @@ module StreamBinaryReservedArgsProbe
       { "TINA4_OVERRIDE_CLIENT" => "true", "PROBE_PORT" => port.to_s, "TINA4_SUPPRESS" => "true" }
     )
     pid = spawn(child_env, RbConfig.ruby, app_path,
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")
   end
 

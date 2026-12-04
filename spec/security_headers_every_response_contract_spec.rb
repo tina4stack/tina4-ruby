@@ -133,7 +133,7 @@ RSpec.describe "Security headers on every response, from every entry point (ADR-
         @port = contract.free_port
         @log = File.join(@dir, "server.log")
         @pid = Process.spawn(contract.env(@port, @idp), *contract.command(entry, @dir, @port),
-                             chdir: @dir, out: @log, err: @log, pgroup: true)
+                             chdir: @dir, out: @log, err: @log, **ProcessGroup.spawn_options)
         deadline = Time.now + 30
         loop do
           status = begin
@@ -150,12 +150,12 @@ RSpec.describe "Security headers on every response, from every entry point (ADR-
 
       after(:all) do
         begin
-          Process.kill("TERM", -@pid)
+          ProcessGroup.signal(@pid, "TERM")
           Timeout.timeout(10) { Process.wait(@pid) }
         rescue Errno::ESRCH, Errno::ECHILD
           nil
         rescue Timeout::Error
-          Process.kill("KILL", -@pid) rescue nil
+          ProcessGroup.kill(@pid)
           Process.wait(@pid) rescue nil
         end
         FileUtils.remove_entry(@dir) if @dir && Dir.exist?(@dir)

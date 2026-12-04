@@ -184,7 +184,7 @@ RSpec.describe "tina4ruby --help and option checking" do
         env = ShutdownProbe.base_env("TINA4_OVERRIDE_CLIENT" => "true", "TINA4_NO_TAKEOVER" => "true",
                                      "TINA4_DEFAULT_WEBSERVER" => "true")
         pid = Process.spawn(env, RbConfig.ruby, "-I", HELP_LIB, HELP_EXE, "serve", "-p", port.to_s,
-                            "-h", "127.0.0.1", "--no-browser", chdir: dir, out: log, err: log, pgroup: true)
+                            "-h", "127.0.0.1", "--no-browser", chdir: dir, out: log, err: log, **ProcessGroup.spawn_options)
         server = ShutdownProbe::Server.new(pid, port, dir, log)
         begin
           server.wait_until_serving!("/health", timeout: 30, require_log: %r{Server:\s+http://127\.0\.0\.1:#{port}\b})

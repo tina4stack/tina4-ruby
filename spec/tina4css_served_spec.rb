@@ -57,7 +57,7 @@ RSpec.describe "tina4css served", :slow do
       { "TINA4_OVERRIDE_CLIENT" => "true", "TINA4_NO_BROWSER" => "true",
         "TINA4_DEBUG" => "false", "TINA4_PORT" => port.to_s },
       "bundle", "exec", "ruby", "app.rb",
-      chdir: root, out: log, err: log, pgroup: true
+      chdir: root, out: log, err: log, **ProcessGroup.spawn_options
     )
     deadline = Time.now + 90
     while Time.now < deadline

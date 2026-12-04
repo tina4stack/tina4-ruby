@@ -63,7 +63,7 @@ RSpec.describe "tina4ruby serve: auxiliary AI/test port bind degrades (never cra
     port = free_high_port
     log = File.join(dir, "serve.log")
     pid = Process.spawn(env, RbConfig.ruby, "-I", lib, exe, "serve", "-p", port.to_s,
-                        "-h", "127.0.0.1", "--no-browser", chdir: dir, out: log, err: log, pgroup: true)
+                        "-h", "127.0.0.1", "--no-browser", chdir: dir, out: log, err: log, **ProcessGroup.spawn_options)
     server = ShutdownProbe::Server.new(pid, port, dir, log)
     begin
       # The main server must come up despite the aux-port bind failing. If the
