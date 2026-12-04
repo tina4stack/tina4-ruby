@@ -109,9 +109,13 @@ module Tina4
 
     # Callable response — auto-detects content type from data.
     # Matches Python __call__ / PHP __invoke / Node response() pattern.
-    def call(data = nil, status_code = 200, content_type = nil)
+    #
+    # With no status the response keeps the one it already has: 200 on a fresh
+    # response, or whatever #status set before the call. The same rule holds
+    # for #json, #html, #text, #xml and #render (ADR-0019 decision 3).
+    def call(data = nil, status_code = nil, content_type = nil)
       Response.check_header!("Content-Type", content_type) if content_type
-      @status_code = status_code
+      @status_code = status_code unless status_code.nil?
       data = jsonable(data)
       if content_type
         @headers["content-type"] = content_type
@@ -127,7 +131,7 @@ module Tina4
     end
 
     def json(data, status_or_opts = nil, status: nil)
-      @status_code = status || (status_or_opts.is_a?(Integer) ? status_or_opts : 200)
+      @status_code = status || (status_or_opts.is_a?(Integer) ? status_or_opts : @status_code)
       @headers["content-type"] = JSON_CONTENT_TYPE
       data = jsonable(data)
       @body = data.is_a?(String) ? data : JSON.generate(data)
@@ -153,21 +157,21 @@ module Tina4
     private :jsonable
 
     def html(content, status_or_opts = nil, status: nil)
-      @status_code = status || (status_or_opts.is_a?(Integer) ? status_or_opts : 200)
+      @status_code = status || (status_or_opts.is_a?(Integer) ? status_or_opts : @status_code)
       @headers["content-type"] = HTML_CONTENT_TYPE
       @body = content.to_s
       self
     end
 
     def text(content, status_or_opts = nil, status: nil)
-      @status_code = status || (status_or_opts.is_a?(Integer) ? status_or_opts : 200)
+      @status_code = status || (status_or_opts.is_a?(Integer) ? status_or_opts : @status_code)
       @headers["content-type"] = TEXT_CONTENT_TYPE
       @body = content.to_s
       self
     end
 
-    def xml(content, status: 200)
-      @status_code = status
+    def xml(content, status: nil)
+      @status_code = status || @status_code
       @headers["content-type"] = XML_CONTENT_TYPE
       @body = content.to_s
       self
@@ -251,8 +255,8 @@ module Tina4
     # Render a Frond/Twig template file with data and return self. Tries
     # the user template directory first, falling back to the framework's
     # built-in templates. Sets the response body to the rendered HTML.
-    def render(template_path, data = {}, status: 200, template_dir: nil)
-      @status_code = status
+    def render(template_path, data = {}, status: nil, template_dir: nil)
+      @status_code = status || @status_code
       @headers["content-type"] = HTML_CONTENT_TYPE
 
       engine = template_dir ? Tina4::Frond.new(template_dir: template_dir) : Tina4.get_frond
