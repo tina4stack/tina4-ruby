@@ -32,7 +32,8 @@ RSpec.describe "route lists report what the auth gates enforce" do
     ["POST", "/rl/post-noauth"] => false,
     ["PUT", "/rl/put"] => true,
     ["PATCH", "/rl/patch-noauth"] => false,
-    ["DELETE", "/rl/delete"] => true
+    ["DELETE", "/rl/delete"] => true,
+    ["POST", "/rl/post-role-noauth"] => true
   }
 
   around(:each) do |ex|
@@ -60,6 +61,7 @@ RSpec.describe "route lists report what the auth gates enforce" do
     Tina4::Router.put("/rl/put", &ok)
     Tina4::Router.patch("/rl/patch-noauth", &ok).no_auth
     Tina4::Router.delete("/rl/delete", &ok)
+    Tina4::Router.post("/rl/post-role-noauth", &ok).role("admin").no_auth
   end
 
   def refused_anonymously?(method, path)
