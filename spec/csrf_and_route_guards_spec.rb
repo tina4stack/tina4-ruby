@@ -76,6 +76,14 @@ RSpec.describe "CSRF and route guards" do
         _status, _h, body = call("POST", "/transfer", cookie.merge(header))
         expect(body).not_to include("victim")
       end
+
+      it "does not skip the form token check on a public write for #{format.inspect}" do
+        cookie = victim_cookie
+        header = { "HTTP_AUTHORIZATION" => format(format, Tina4::Auth.get_token({ "sub" => "someone-else" })) }
+
+        status, _h, body = call("POST", "/public-write", cookie.merge(header))
+        expect(status).to eq(403), body
+      end
     end
 
     it "still skips the form token check for a well-formed Bearer token" do

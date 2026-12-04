@@ -648,7 +648,8 @@ module Tina4
   #     reproducible -- so no token can be trusted and every write is rejected
   #     (403). This is the SEC-01 no-default-secret guarantee.
   #   - Skips a request whose Authorization: Bearer value is a valid identity
-  #     token (API clients).
+  #     token (API clients), read untrimmed: a value with whitespace
+  #     around it does not skip.
   #   - Reads request.body["formToken"] then the X-Form-Token header.
   #   - Rejects a token sent in the query string (403 + a logged warning) -- a
   #     URL leaks through logs, referers and history.
@@ -708,7 +709,11 @@ module Tina4
         headers = request.respond_to?(:headers) ? request.headers : {}
         auth_header = (headers["authorization"] || headers["Authorization"] || "").to_s
         if auth_header.start_with?("Bearer ")
-          bearer_token = auth_header[7..].to_s.strip
+          # Read the value the way the route gate does, untrimmed: a value with
+          # whitespace around it is one the gate refuses, so it must not excuse
+          # the request from the form-token check either.
+          bearer_token = auth_header[7..].to_s
+          bearer_token = "" unless bearer_token == bearer_token.strip
           # Only an IDENTITY token marks an API client; a form token in the
           # Bearer slot is not one and does not skip the check (ADR-0079 s1).
           return [request, response] if !bearer_token.empty? && Tina4::Auth.identity_payload?(Tina4::Auth.valid_token(bearer_token))
