@@ -159,6 +159,12 @@ RSpec.describe "SSO sign-in checks through the mounted routes" do
     [response, cookie_of(response, cookie)]
   end
 
+  # The sign-out response tells the browser to drop the session cookie.
+  def expired_session_cookie?(response)
+    lines = response.get_all("set-cookie").select { |line| line.start_with?("#{Tina4::Session.cookie_name}=") }
+    !lines.empty? && lines.all? { |line| line.downcase.delete(" ").include?("max-age=0") || line.include?("1970") }
+  end
+
   def stored_records
     Dir.glob(File.join(@dir, "sessions", "*")).count { |file| File.file?(file) && File.read(file).include?("RT-SECRET-1") }
   end
@@ -258,6 +264,7 @@ RSpec.describe "SSO sign-in checks through the mounted routes" do
     response = client.post("/auth/logout", json: {}, headers: cookie)
     expect(response.status).to eq(302), response.body
     expect(stored_records).to eq(0), "the provider's tokens must leave the session store"
+    expect(expired_session_cookie?(response)).to be(true), response.get_all("set-cookie").inspect
   end
 
   it "sign-out without a session still answers" do
