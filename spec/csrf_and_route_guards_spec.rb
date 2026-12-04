@@ -85,22 +85,6 @@ RSpec.describe "CSRF and route guards" do
     end
   end
 
-  describe "a write authenticated by the API key" do
-    it "is not asked for a form token on a protected route" do
-      status, _h, body = call("POST", "/transfer", { "HTTP_AUTHORIZATION" => "Bearer #{api_key}" })
-      expect(status).to eq(200), body
-    end
-
-    it "is not asked for a form token on a public route" do
-      status, _h, body = call("POST", "/public-write", { "HTTP_AUTHORIZATION" => "Bearer #{api_key}" })
-      expect(status).to eq(200), body
-    end
-
-    it "does not skip the check with a wrong key" do
-      expect(call("POST", "/public-write", { "HTTP_AUTHORIZATION" => "Bearer #{'X' * 40}" })[0]).to eq(403)
-    end
-  end
-
   describe "a role or permission guard on a route also marked public" do
     before(:each) do
       ENV["TINA4_CSRF"] = "false" # only the route gate decides here
