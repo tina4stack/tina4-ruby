@@ -7,6 +7,7 @@
 
 
 require "socket"
+require_relative "port_probe"
 require "io/wait"
 require "stringio"
 require "json"
@@ -113,6 +114,9 @@ module Tina4
     # Bind a listener. Raises on a failed bind (the caller decides whether that
     # is fatal - the main port is, a loopback sibling or the AI port is not).
     def listen(host, port, app)
+      # Windows binds 0.0.0.0:P beside another process's 127.0.0.1:P (and the
+      # reverse), so refuse a held port first, as POSIX's bind itself does.
+      Tina4::PortProbe.ensure_free!(host, port) if Tina4::PortProbe.windows?
       socket = TCPServer.new(host, port)
       @listeners << Listener.new(socket, app, port.to_s)
       socket

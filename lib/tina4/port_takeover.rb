@@ -7,6 +7,7 @@
 
 
 require "socket"
+require_relative "port_probe"
 
 module Tina4
   # Identity-checked port takeover, shared by the CLI and the runtime paths.
@@ -165,11 +166,10 @@ module Tina4
       end
     end
 
-    # True when a plain TCP listener on *host*:*port* binds right now. TCPServer
-    # sets SO_REUSEADDR off Windows only, as the server's own bind does.
+    # True when *host*:*port* is free to serve on right now: a bind-only probe
+    # that never listens (Tina4::PortProbe).
     def bindable?(host, port)
-      TCPServer.new(host, port).close
-      true
+      Tina4::PortProbe.free?(host, port)
     rescue StandardError
       false
     end
