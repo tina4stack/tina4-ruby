@@ -80,6 +80,10 @@ module Tina4
     # HMAC made with it.
     MIN_SECRET_BYTES = 32
 
+    # Token lifetime in MINUTES when a caller passes none and no setting is
+    # usable. See token_lifetime_minutes.
+    DEFAULT_TOKEN_LIFETIME_MINUTES = 60
+
     # The HMAC signing key is blank or shorter than MIN_SECRET_BYTES. An
     # ArgumentError, Ruby's equivalent of Python's ValueError.
     class InsecureSecretError < ArgumentError; end
@@ -100,6 +104,60 @@ module Tina4
         @keys_dir = File.join(root_dir, KEYS_DIR)
         @private_key = nil
         @public_key = nil
+      end
+
+      # The default token lifetime in MINUTES: TINA4_TOKEN_EXPIRES_IN, else the
+      # older name TINA4_TOKEN_LIMIT, else 60. One rule for every helper that
+      # mints a token (get_token, refresh_token and Frond's form tokens). A
+      # setting that is not a positive whole number is reported once and the
+      # default is used, so a typo can never make every token dead on arrival.
+      def token_lifetime_minutes
+        %w[TINA4_TOKEN_EXPIRES_IN TINA4_TOKEN_LIMIT].each do |name|
+          raw = ENV[name]
+          next if raw.nil? || raw.strip.empty?
+
+          value = raw.strip
+          return value.to_i if value.match?(/\A\d+\z/) && value.to_i.positive?
+
+          @reported_bad_lifetimes ||= {}
+          unless @reported_bad_lifetimes["#{name}=#{raw}"]
+            @reported_bad_lifetimes["#{name}=#{raw}"] = true
+            log_warning("Auth: #{name}=#{raw.inspect} is not a positive whole number of minutes; " \
+                        "tokens use the default lifetime of #{DEFAULT_TOKEN_LIFETIME_MINUTES} minutes.")
+          end
+          return DEFAULT_TOKEN_LIFETIME_MINUTES
+        end
+        DEFAULT_TOKEN_LIFETIME_MINUTES
+      end
+
+      # A requested lifetime in minutes, or the configured default: nil or 0
+      # means token_lifetime_minutes, and a negative lifetime falls back to it
+      # too (reported once), so a token is never minted already expired by
+      # accident.
+      def effective_lifetime(minutes)
+        return minutes if minutes.is_a?(Numeric) && minutes.positive?
+
+        if minutes.is_a?(Numeric) && minutes.negative?
+          @reported_bad_lifetimes ||= {}
+          unless @reported_bad_lifetimes["expires_in=#{minutes}"]
+            @reported_bad_lifetimes["expires_in=#{minutes}"] = true
+            log_warning("Auth: a token lifetime of #{minutes} minutes is not positive; "                         "the configured default lifetime is used instead.")
+          end
+        end
+        token_lifetime_minutes
+      end
+
+      # The token from an "Authorization: Bearer <token>" value, or nil. The
+      # scheme name is matched without regard to case (RFC 9110 s11.1) and
+      # blanks around the scheme and the token are ignored, so "bearer x",
+      # "BEARER x" and "Bearer  x" all yield "x". Same helper as
+      # bearer_token_from_header (Python), Auth::bearerFromHeader (PHP) and
+      # bearerFromHeader (Node).
+      def bearer_from_header(value)
+        return nil unless value.is_a?(String)
+
+        match = value.match(/\A\s*bearer\s+(\S(?:.*\S)?)\s*\z/im)
+        match && match[1]
       end
 
       # True when a VERIFIED payload may stand for a caller's identity. A payload
@@ -274,6 +332,18 @@ module Tina4
         return nil unless yield("#{parts[0]}.#{parts[1]}", base64url_decode(parts[2]))
 
         payload = Tina4.parse_json(base64url_decode(parts[1]))
+        claims_hold?(payload) ? payload : nil
+      rescue ArgumentError, JSON::ParserError, OpenSSL::OpenSSLError
+        nil
+      end
+
+      # True when a VERIFIED payload is a JSON object whose exp/nbf claims hold.
+      def claims_hold?(payload)
+        # Only a JSON object is a token payload. A list, string or number has no
+        # claims to check (and used to raise NoMethodError here, a 500 at the
+        # route gate).
+        return false unless payload.is_a?(Hash)
+
         now = Time.now.to_i
 
         # RFC 7519 s4.1.4: "The processing of the 'exp' claim requires that the
@@ -286,7 +356,7 @@ module Tina4
         # one that never expires.
         if payload.key?("exp")
           exp = numeric_date(payload["exp"])
-          return nil if exp.nil? || now >= exp
+          return false if exp.nil? || now >= exp
         end
 
         # "nbf" (not-before): a post-dated token is not valid yet. Tolerate
@@ -295,12 +365,10 @@ module Tina4
         # exp; NO nbf key at all stays unconstrained (non-breaking).
         if payload.key?("nbf")
           nbf = numeric_date(payload["nbf"])
-          return nil if nbf.nil? || now + JWT_LEEWAY_SECONDS < nbf
+          return false if nbf.nil? || now + JWT_LEEWAY_SECONDS < nbf
         end
 
-        payload
-      rescue ArgumentError, JSON::ParserError, OpenSSL::OpenSSLError
-        nil
+        true
       end
 
       # Build a JWT with Ruby's OpenSSL::HMAC (no gem needed). The algorithm is the
@@ -371,7 +439,11 @@ module Tina4
       # deliberately post-dated tokens, which stays fully supported when the caller
       # passes its own "nbf" in the payload. Python/PHP/Node never auto-stamped it,
       # so Ruby doing so was the parity break.
-      def get_token(payload, expires_in: 60, secret: nil, algorithm: nil)
+      # `expires_in:` is MINUTES; nil or 0 uses token_lifetime_minutes, and a
+      # negative lifetime falls back to it too (reported once). Every token
+      # carries exp.
+      def get_token(payload, expires_in: nil, secret: nil, algorithm: nil)
+        expires_in = effective_lifetime(expires_in)
         now = Time.now.to_i
         claims = payload.merge(
           "iat" => now,
@@ -421,6 +493,11 @@ module Tina4
       def check_password(password, hash)
         parts = hash.split('$')
         return false unless parts.length == 4 && parts[0] == 'pbkdf2_sha256'
+        # A stored value that is not a well-formed hash is refused: the iteration
+        # count must be a plain positive whole number ("1000x".to_i was 1000).
+        return false unless parts[1].match?(/\A\d+\z/) && parts[1].to_i.positive?
+        return false if parts[2].empty? || parts[3].empty?
+
         iterations = parts[1].to_i
         salt = parts[2]
         expected = parts[3]
@@ -449,7 +526,7 @@ module Tina4
       # is PRESERVED — matching the Python master, and keeping the promise made
       # when auto-nbf was removed: a deliberately post-dated claim is the issuer's,
       # and a refresh must not quietly erase it.
-      def refresh_token(token, expires_in: 60)
+      def refresh_token(token, expires_in: nil)
         return nil unless valid_token(token)
 
         payload = get_payload(token)
@@ -502,7 +579,13 @@ module Tina4
         expected ||= ENV["TINA4_API_KEY"]
         return false if expected.nil? || expected.empty?
         return false if provided.nil? || provided.empty?
-        return false if provided.length != expected.length
+
+        # Compare BYTES. A character-length check let "AAAé" through to
+        # fixed_length_secure_compare against "AAAA" (same length in characters,
+        # not in bytes), which raised - a 500 at the route gate.
+        provided = provided.to_s.b
+        expected = expected.to_s.b
+        return false if provided.bytesize != expected.bytesize
 
         OpenSSL.fixed_length_secure_compare(provided, expected)
       end

@@ -3546,9 +3546,10 @@ module Tina4
 
       # get_token's expires_in is MINUTES, like every framework's. This used to
       # pass minutes * 60, so a form token lived 60 hours, not 60 minutes
-      # (ADR-0079 s5).
-      ttl_minutes = (ENV["TINA4_TOKEN_LIMIT"] || "60").to_i
-      Tina4::Auth.create_token(payload, expires_in: ttl_minutes)
+      # (ADR-0079 s5). The lifetime is the one rule every token uses:
+      # TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60 (a bad value
+      # falls back to 60).
+      Tina4::Auth.create_token(payload, expires_in: Tina4::Auth.token_lifetime_minutes)
     end
 
     def self.generate_form_token(descriptor = "")
