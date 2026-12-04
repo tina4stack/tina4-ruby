@@ -1277,7 +1277,11 @@ module Tina4
 
     def self.enforce_route_auth(env, route)
       # A bare ANY route is public for reads and secured for writes (ADR-0019).
-      return nil unless route.auth_required_for?(env["REQUEST_METHOD"])
+      # A role or permission guard always needs a token, in whichever order
+      # .no_auth and .role/.can were chained.
+      guarded = (route.respond_to?(:roles) && !Array(route.roles).empty?) ||
+                (route.respond_to?(:perms) && !Array(route.perms).empty?)
+      return nil unless guarded || route.auth_required_for?(env["REQUEST_METHOD"])
 
       # ERR-DEC-02 (#342): a browser gets errors/401.twig, an API client the JSON
       # envelope — the same negotiation every other framework error uses. Was an
