@@ -212,8 +212,10 @@ RSpec.describe "RackApp auth check (header / body / session)" do
   end
 
   it "returns 401 for expired session token" do
-    # Create a token that is already expired
-    expired_token = Tina4::Auth.get_token({ "sub" => "expired-user" }, expires_in: -1)
+    # An already-expired token, signed with the real key (get_token always
+    # stamps its own exp, and a lifetime of 0 or less now means the default).
+    now = Time.now.to_i
+    expired_token = Tina4::Auth.hmac_encode({ "sub" => "expired-user", "iat" => now - 120, "exp" => now - 60 }, ENV["TINA4_SECRET"])
 
     session = Tina4::Session.new({})
     session.set("token", expired_token)
