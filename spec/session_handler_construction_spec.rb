@@ -84,9 +84,11 @@ RSpec.describe "Session handler construction performs no network I/O" do
   # which is also why the counting listener is a METHOD that yields a handle
   # rather than a class.
 
-  let(:redis_host) { ENV["TINA4_SESSION_REDIS_HOST"] || "127.0.0.1" }
-  let(:redis_port) { (ENV["TINA4_SESSION_REDIS_PORT"] || "6379").to_i }
-  let(:mongo_uri)  { ENV["TINA4_MONGO_URI"] || "mongodb://127.0.0.1:27017" }
+  # Coordinates from the canonical TINA4_TEST_* names (ADR-0038), CI's default
+  # ports as the fallback only.
+  let(:redis_host) { TestServices.endpoint("REDIS", 6379)[0] }
+  let(:redis_port) { TestServices.endpoint("REDIS", 6379)[1] }
+  let(:mongo_uri)  { ENV["TINA4_TEST_MONGO_URI"] || ENV["TINA4_MONGO_URI"] || "mongodb://127.0.0.1:27017" }
 
   # --- The instrument: a REAL server, not a double --------------------------
 
@@ -308,9 +310,9 @@ RSpec.describe "Session handler construction performs no network I/O" do
     mongo_port = (mongo_uri[%r{//[^:/]+:(\d+)}, 1] || "27017").to_i
 
     unless service_reachable?(redis_host, redis_port)
-      skip "redis is not reachable at #{redis_host}:#{redis_port}"
+      skip "[needs:redis] redis is not reachable at #{redis_host}:#{redis_port}"
     end
-    skip "mongodb is not reachable at #{mongo_host}:#{mongo_port}" unless service_reachable?(mongo_host, mongo_port)
+    skip "[needs:mongo] mongodb is not reachable at #{mongo_host}:#{mongo_port}" unless service_reachable?(mongo_host, mongo_port)
 
     session_id = "lazyok-#{SecureRandom.hex(6)}"
 

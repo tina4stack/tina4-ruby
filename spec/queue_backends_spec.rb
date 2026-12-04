@@ -7,6 +7,7 @@
 
 
 require "spec_helper"
+require_relative "support/real_env"
 
 RSpec.describe "Queue Backends" do
   describe Tina4::QueueBackends::LiteBackend do
@@ -131,15 +132,14 @@ RSpec.describe "Queue Backends" do
 
   # ── RabbitmqBackend live round-trip (real broker, NO mocks) ──────────────
   #
-  # Gated on a reachable RabbitMQ (TCP localhost:5672) AND the bunny gem, the
+  # Gated on a reachable RabbitMQ (TINA4_TEST_RABBITMQ_*, default localhost:5672) AND the bunny gem, the
   # same live-or-skip pattern the MongoBackend block below uses. When either is
   # missing the examples SKIP (never mock) — and the skip message never trips
   # the spec_helper service gate (it keys on "rabbit"/"amqp" + an unreachable
   # hint, not on a missing client gem). Each example uses a unique throwaway
   # topic and drains/closes after itself so it leaves no residue on the broker.
   describe Tina4::QueueBackends::RabbitmqBackend do
-    RMQ_HOST = "localhost"
-    RMQ_PORT = 5672
+    RMQ_HOST, RMQ_PORT = TestServices.endpoint("RABBITMQ", 5672, "localhost")
 
     def self.rabbitmq_available?
       require "bunny"
@@ -225,6 +225,9 @@ RSpec.describe "Queue Backends" do
 
       it "job.complete acks through the full Queue lifecycle (push -> pop -> job.complete -> size 0)" do
         topic = "tina4_test_rmq_lifecycle_#{Process.pid}_#{rand(100_000)}"
+        # Tina4::Queue resolves the broker from its runtime TINA4_RABBITMQ_* names;
+        # hand it the canonical coordinate (restored after the example).
+        set_real_env("TINA4_RABBITMQ_HOST" => RMQ_HOST, "TINA4_RABBITMQ_PORT" => RMQ_PORT.to_s)
         queue = Tina4::Queue.new(topic: topic, backend: :rabbitmq)
         begin
           queue.push({ "task" => "email" })
@@ -243,23 +246,22 @@ RSpec.describe "Queue Backends" do
         end
       end
     else
-      it "is skipped because RabbitMQ is not reachable at localhost:5672" do
-        skip "RabbitMQ not reachable at #{RMQ_HOST}:#{RMQ_PORT} (or bunny gem missing)"
+      it "is skipped because RabbitMQ is not reachable" do
+        skip "[needs:rabbitmq] RabbitMQ not reachable at #{RMQ_HOST}:#{RMQ_PORT} (or bunny gem missing)"
       end
     end
   end
 
   # ── KafkaBackend live round-trip (real broker, NO mocks) ─────────────────
   #
-  # Gated on a reachable Kafka broker (TCP localhost:9092) AND the rdkafka gem.
+  # Gated on a reachable Kafka broker (TINA4_TEST_KAFKA_*, default localhost:9092) AND the rdkafka gem.
   # SKIPPED (never mocked) when either is missing. The first dequeue after a
   # fresh subscribe must drive the consumer-group join + partition assignment,
   # so we widen TINA4_KAFKA_ASSIGN_TIMEOUT for the assign loop. Each example
   # uses a unique throwaway topic + consumer group so it never collides with
   # another run's offsets.
   describe Tina4::QueueBackends::KafkaBackend do
-    KAFKA_HOST = "localhost"
-    KAFKA_PORT = 9092
+    KAFKA_HOST, KAFKA_PORT = TestServices.endpoint("KAFKA", 9092, "localhost")
     KAFKA_BROKERS = "#{KAFKA_HOST}:#{KAFKA_PORT}"
 
     def self.kafka_available?
@@ -323,8 +325,8 @@ RSpec.describe "Queue Backends" do
         end
       end
     else
-      it "is skipped because Kafka is not reachable at localhost:9092" do
-        skip "Kafka not reachable at #{KAFKA_BROKERS} (or rdkafka gem missing)"
+      it "is skipped because Kafka is not reachable" do
+        skip "[needs:kafka] Kafka not reachable at #{KAFKA_BROKERS} (or rdkafka gem missing)"
       end
     end
 
@@ -398,13 +400,12 @@ RSpec.describe "Queue Backends" do
 
   # ── MongoBackend live round-trip (real Mongo, NO mocks) ──────────────────
   #
-  # Gated on a reachable MongoDB (TCP localhost:27017) AND the mongo gem — the
+  # Gated on a reachable MongoDB (TINA4_TEST_MONGO_*, default localhost:27017) AND the mongo gem — the
   # same live-or-skip pattern as the db-selection block below (reusing the same
   # localhost:27017 target). SKIPPED, never mocked, when Mongo is unreachable.
   # Each example writes into a throwaway tina4_test_* db and drops it after.
   describe Tina4::QueueBackends::MongoBackend do
-    MONGO_RT_HOST = "localhost"
-    MONGO_RT_PORT = 27_017
+    MONGO_RT_HOST, MONGO_RT_PORT = TestServices.endpoint("MONGO", 27_017, "localhost")
     MONGO_RT_URI = "mongodb://#{MONGO_RT_HOST}:#{MONGO_RT_PORT}"
 
     def self.mongo_available?
@@ -462,8 +463,8 @@ RSpec.describe "Queue Backends" do
         # best-effort cleanup
       end
     else
-      it "is skipped because MongoDB is not reachable at localhost:27017" do
-        skip "MongoDB not reachable at #{MONGO_RT_URI} (or mongo gem missing)"
+      it "is skipped because MongoDB is not reachable" do
+        skip "[needs:mongo] MongoDB not reachable at #{MONGO_RT_URI} (or mongo gem missing)"
       end
     end
   end
@@ -479,8 +480,7 @@ RSpec.describe "Queue Backends" do
   # mocked, when Mongo is unreachable. Uses only a tina4_test_* db and drops it.
   describe "MongoBackend db selection (live)" do
     # PREFIXED - see the note in session_handlers_spec.rb.
-    QUEUE_MONGO_HOST = "localhost"
-    QUEUE_MONGO_PORT = 27_017
+    QUEUE_MONGO_HOST, QUEUE_MONGO_PORT = TestServices.endpoint("MONGO", 27_017, "localhost")
     MONGO_TEST_URI = "mongodb://#{QUEUE_MONGO_HOST}:#{QUEUE_MONGO_PORT}"
     MONGO_TEST_DB = "tina4_test_queue_db_select"
 
@@ -546,8 +546,8 @@ RSpec.describe "Queue Backends" do
         expect(dead_count).to eq(1)
       end
     else
-      it "is skipped because MongoDB is not reachable at localhost:27017" do
-        skip "MongoDB not reachable at #{MONGO_TEST_URI} (or mongo gem missing)"
+      it "is skipped because MongoDB is not reachable" do
+        skip "[needs:mongo] MongoDB not reachable at #{MONGO_TEST_URI} (or mongo gem missing)"
       end
     end
   end

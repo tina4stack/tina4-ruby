@@ -443,9 +443,10 @@ RSpec.describe Tina4::Messenger do
   # []/nil/0 which is indistinguishable from a genuinely empty mailbox) is
   # exercised with a REAL closed TCP port (a refused connection), not a double.
   describe "IMAP over real GreenMail" do
-    GREENMAIL_HOST      = ENV.fetch("TINA4_MAIL_HOST", "127.0.0.1")
-    GREENMAIL_SMTP_PORT = ENV.fetch("TINA4_MAIL_PORT", "3025").to_i
-    GREENMAIL_IMAP_PORT = ENV.fetch("TINA4_MAIL_IMAP_PORT", "3143").to_i
+    # Coordinates from the canonical TINA4_TEST_SMTP_* / TINA4_TEST_IMAP_* names
+    # (ADR-0038), CI's GreenMail ports as the fallback only.
+    GREENMAIL_HOST, GREENMAIL_SMTP_PORT = TestServices.endpoint("SMTP", 3025)
+    GREENMAIL_IMAP_PORT = TestServices.endpoint("IMAP", 3143)[1]
 
     # Reachability gate (mirrors session_handlers_spec / spec_helper). A skip
     # reason containing a gate keyword + an unavailable hint is turned into a
@@ -487,7 +488,7 @@ RSpec.describe Tina4::Messenger do
     before do
       unless self.class.service_reachable?(GREENMAIL_HOST, GREENMAIL_IMAP_PORT) &&
              self.class.service_reachable?(GREENMAIL_HOST, GREENMAIL_SMTP_PORT)
-        skip "GreenMail mail server not reachable at #{GREENMAIL_HOST} (SMTP " \
+        skip "[needs:smtp] [needs:imap] GreenMail mail server not reachable at #{GREENMAIL_HOST} (SMTP " \
              "#{GREENMAIL_SMTP_PORT} / IMAP #{GREENMAIL_IMAP_PORT})"
       end
     end

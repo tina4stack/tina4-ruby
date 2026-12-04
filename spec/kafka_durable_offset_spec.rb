@@ -8,6 +8,7 @@
 
 require "spec_helper"
 require "socket"
+require_relative "support/kafka_live"
 require "securerandom"
 
 # Live Kafka durable-offset spec (no mocks) — ADR-0022 decisions 2/3/4 and the
@@ -24,34 +25,13 @@ require "securerandom"
 # A fresh KafkaBackend per "restart" stands in for a new process. Gated exactly
 # like kafka_integration_spec; skips carry a provisioned-service keyword so
 # TINA4_REQUIRE_SERVICES turns a missing broker in CI into a hard failure.
-def _rdkafka_available?
-  require "rdkafka"
-  true
-rescue LoadError
-  false
-end
-
-def _kafka_reachable?(host = "localhost", port = 9092)
-  Socket.tcp(host, port, connect_timeout: 1) { true }
-rescue StandardError
-  false
-end
-
 RSpec.describe "Kafka backend durable offsets", :kafka do
-  before(:all) do
-    @skip_reason = if !_rdkafka_available?
-                     "rdkafka gem not installed"
-                   elsif ENV["TINA4_TEST_KAFKA_URL"].to_s.empty?
-                     "TINA4_TEST_KAFKA_URL not set"
-                   elsif !_kafka_reachable?
-                     "Kafka not reachable on localhost:9092"
-                   end
-  end
+  before(:all) { @skip_reason = KafkaLive.skip_reason }
 
   before(:each) { skip(@skip_reason) if @skip_reason }
 
   def backend_in(group)
-    Tina4::QueueBackends::KafkaBackend.new(group_id: group)
+    Tina4::QueueBackends::KafkaBackend.new(brokers: KafkaLive.brokers, group_id: group)
   end
 
   def pop_wait(backend, topic, tries = 40)
