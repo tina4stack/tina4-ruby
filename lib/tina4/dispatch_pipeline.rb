@@ -656,39 +656,68 @@ module Tina4
         end
       end
 
-      # Read the INCOMING session cookie by the SAME configured name the write
-      # side emits - via the one shared resolver (Session.cookie_name), exact
-      # `name=` prefix. A hardcoded "tina4_session=" here never matches a cookie
-      # renamed through TINA4_SESSION_NAME, so the auto-Set-Cookie would be
-      # needlessly re-emitted on every request that already carries the renamed
-      # cookie. Parity with Python's core/server._init_session cookie_prefix.
-      cookie_prefix = "#{Tina4::Session.cookie_name}="
-      cookie_val = (ctx.env["HTTP_COOKIE"] || "").split(";").map(&:strip)
-                                                 .find { |part| part.start_with?(cookie_prefix) }
-                                                 &.slice(cookie_prefix.length..)
-      if session_needs_cookie?(sess, cookie_val)
-        # Route through Session#cookie_header rather than hand-writing the
-        # header, so TINA4_SESSION_SECURE / _SAMESITE / _HTTPONLY / _NAME / _TTL
-        # are all honoured and Secure reflects the request scheme. The old
-        # hand-written literal ignored every attribute except TTL and hardcoded
-        # SameSite=Lax + HttpOnly, making the security env vars silent no-ops
-        # (issue #31).
-        headers["set-cookie"] = sess.cookie_header
-      end
+      # Added to the route's own cookies, never in place of them.
+      line = session_cookie_line(sess, incoming_session_cookie(ctx.env))
+      add_set_cookie(headers, line) if line
       [status, headers, body_parts]
     end
 
-    # Whether the response must carry a session cookie: the session has an id the
-    # request did not already send, and it is not a fresh one. A fresh session
-    # (minted for this request and never written: a route that only read it, or
-    # the replacement for a cookie the store does not know) was not stored, so a
-    # cookie for it would name nothing - the next request could not resume it and
-    # would be handed another one.
-    def session_needs_cookie?(sess, cookie_val)
-      sid = sess.id
-      return false unless sid && sid != cookie_val
+    # The INCOMING session cookie, read by the SAME configured name the write
+    # side emits - via the one shared resolver (Session.cookie_name), exact
+    # `name=` prefix, so a cookie renamed through TINA4_SESSION_NAME is found.
+    # Parity with Python's core/server._init_session cookie_prefix.
+    def incoming_session_cookie(env)
+      cookie_prefix = "#{Tina4::Session.cookie_name}="
+      (env["HTTP_COOKIE"] || "").split(";").map(&:strip)
+                                .find { |part| part.start_with?(cookie_prefix) }
+                                &.slice(cookie_prefix.length..)
+    end
+
+    # The Set-Cookie line this response owes for the session, or nil. Built by
+    # Session#cookie_header rather than by hand, so TINA4_SESSION_SECURE /
+    # _SAMESITE / _HTTPONLY / _NAME / _TTL are all honoured and Secure reflects
+    # the request scheme (issue #31). A request that called #destroy on the
+    # session its cookie named gets an expired cookie, so the browser stops
+    # presenting the dead id.
+    def session_cookie_line(sess, cookie_val)
+      return sess.cookie_header if session_needs_cookie?(sess)
+      # A session kept through a failed store read gets no cookie at all, not
+      # even an expiring one (ADR-0021 s6).
+      return nil if sess.respond_to?(:unconfirmed?) && sess.unconfirmed?
+      # Only after #destroy: a session #save found ended by another request is
+      # forgotten with no cookie (ADR-0087).
+      return nil unless sess.respond_to?(:destroyed?) && sess.destroyed?
+      return nil unless sess.id.nil? && cookie_val && !cookie_val.empty?
+
+      sess.clear_cookie_header
+    end
+
+    # Whether the response must carry the session cookie: every response for a
+    # session the store holds does, the same id included. The save just moved
+    # the stored deadline forward and the cookie's Max-Age has to move with it;
+    # sent only when the id changed, the browser dropped the cookie one
+    # TINA4_SESSION_TTL after the first visit while the server still held the
+    # session. A session the store does not hold (minted for this request and
+    # never written, or one whose write failed during an outage) gets none: a
+    # cookie for it would name nothing and would replace the one the browser
+    # holds.
+    def session_needs_cookie?(sess)
+      return false unless sess.id
+      return sess.stored? if sess.respond_to?(:stored?)
 
       !(sess.respond_to?(:fresh?) && sess.fresh?)
+    end
+
+    # Add one Set-Cookie line to a Rack header hash that may already carry the
+    # route's own cookies (newline-joined, or an Array under Rack 3).
+    def add_set_cookie(headers, line)
+      existing = headers["set-cookie"]
+      headers["set-cookie"] =
+        case existing
+        when nil, "" then line
+        when Array then existing + [line]
+        else "#{existing}\n#{line}"
+        end
     end
 
     # Milliseconds since the request entered the pipeline.
