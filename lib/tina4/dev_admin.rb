@@ -19,6 +19,7 @@ require "open3"    # scaffold_run shells to exe/tina4ruby generate <kind> <name>
 require_relative "metrics"
 require_relative "parse_json"
 require_relative "secret_file"
+require_relative "executable_path" # Tina4::ExecutablePath.find - is bundler on PATH
 
 module Tina4
   # Thread-safe in-memory message log for dev dashboard
@@ -1132,14 +1133,15 @@ module Tina4
       # `bundle exec rspec` when a Gemfile + bundler are present.
       def run_tests_payload
         root = Dir.pwd
-        runner = if File.exist?(File.join(root, "Gemfile")) &&
-                    system("command -v bundle > /dev/null 2>&1")
-                   "bundle exec rspec --no-color"
+        runner = if File.exist?(File.join(root, "Gemfile")) && Tina4::ExecutablePath.find("bundle")
+                   %w[bundle exec rspec --no-color]
                  else
-                   "rspec --no-color"
+                   %w[rspec --no-color]
                  end
-        output = `cd #{Shellwords.escape(root)} && #{runner} 2>&1`
-        code = $?.exitstatus.to_i
+        # An argument vector run through `ruby -S`, never a shell string: see
+        # git_output for why a backtick string fails on Windows.
+        output, status = Open3.capture2e(RbConfig.ruby, "-S", *runner, chdir: root)
+        code = status.exitstatus.to_i
         { ok: code.zero?, code: code, output: output.strip }
       rescue => e
         { ok: false, code: -1, output: e.message }
@@ -1794,17 +1796,15 @@ module Tina4
       # forward-slash); the project root may sit inside a larger repo, so the
       # toplevel is returned too for rebasing. Empty on any error / no git.
       def dev_git_info(root)
-        require "shellwords" unless defined?(Shellwords)
-        esc = Shellwords.escape(root)
-        inside = `cd #{esc} && git rev-parse --is-inside-work-tree 2>/dev/null`.strip
+        inside = git_output(root, "rev-parse", "--is-inside-work-tree").strip
         return { branch: "", git_root: nil, status: {} } unless inside == "true"
 
-        branch = `cd #{esc} && git rev-parse --abbrev-ref HEAD 2>/dev/null`.strip
-        top = `cd #{esc} && git rev-parse --show-toplevel 2>/dev/null`.strip
+        branch = git_output(root, "rev-parse", "--abbrev-ref", "HEAD").strip
+        top = git_output(root, "rev-parse", "--show-toplevel").strip
         git_root = top.empty? ? nil : top.tr("\\", "/").sub(%r{/+\z}, "")
 
         status = {}
-        `cd #{esc} && git status --porcelain -uall 2>/dev/null`.each_line do |line|
+        git_output(root, "status", "--porcelain", "-uall").each_line do |line|
           line = line.chomp
           next if line.length < 4
           code = line[0, 2].strip
@@ -2057,12 +2057,15 @@ module Tina4
         # Prefer `bundle add` — it updates the Gemfile AND installs the gem, so a
         # dev dep is deployed (not just recorded). Fall back to appending to the
         # Gemfile when bundler isn't available.
-        if system("command -v bundle > /dev/null 2>&1")
+        if Tina4::ExecutablePath.find("bundle")
           cmd = ["bundle", "add", name]
           cmd += ["--version", version] unless version.empty?
           cmd += ["--group", "development"] if dev
-          out = `#{cmd.map { |c| Shellwords.escape(c) }.join(' ')} 2>&1`
-          return { ok: true, gem: name, output: out.strip } if $?.success?
+          # Argument vector through `ruby -S bundle` (never bundle.bat, never a
+          # shell string): the name and version reach bundler as data on every
+          # platform, cmd.exe never re-parses them.
+          out, status = Open3.capture2e(RbConfig.ruby, "-S", *cmd, chdir: Dir.pwd)
+          return { ok: true, gem: name, output: out.strip } if status.success?
           return { ok: false, error: out.strip }
         end
 
@@ -2075,13 +2078,26 @@ module Tina4
         { ok: true, gem: name, note: "added to Gemfile; run `bundle install`" }
       end
 
+      # stdout of `git <args>` run IN *dir*; "" when git fails or is absent.
+      # An argument vector with chdir:, never a shell string: a Ruby backtick
+      # runs cmd.exe on Windows, which has no /dev/null (so `2>/dev/null` made
+      # every one of these calls fail there) and does not honour the POSIX
+      # quoting Shellwords produces.
+      def git_output(dir, *args)
+        out, _err, status = Open3.capture3("git", *args, chdir: dir)
+        status.success? ? out : ""
+      rescue SystemCallError
+        ""
+      end
+
       def git_status_payload
         begin
-          inside = `cd #{Shellwords.escape(Dir.pwd)} && git rev-parse --is-inside-work-tree 2>/dev/null`.strip
+          root = Dir.pwd
+          inside = git_output(root, "rev-parse", "--is-inside-work-tree").strip
           return { error: "Not a git repository" } if inside != "true"
-          branch = `cd #{Shellwords.escape(Dir.pwd)} && git branch --show-current 2>/dev/null`.strip
-          status = `cd #{Shellwords.escape(Dir.pwd)} && git status --porcelain 2>/dev/null`.strip.split("\n").reject(&:empty?)
-          recent = `cd #{Shellwords.escape(Dir.pwd)} && git log --oneline -5 2>/dev/null`.strip.split("\n").reject(&:empty?)
+          branch = git_output(root, "branch", "--show-current").strip
+          status = git_output(root, "status", "--porcelain").strip.split("\n").reject(&:empty?)
+          recent = git_output(root, "log", "--oneline", "-5").strip.split("\n").reject(&:empty?)
           { branch: branch, status: status, recent_commits: recent }
         rescue => e
           { error: "git unavailable: #{e.message}" }
