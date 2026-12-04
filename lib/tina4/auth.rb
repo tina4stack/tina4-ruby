@@ -680,8 +680,10 @@ module Tina4
       # _numeric_date; Ruby needs no bool special-case because TrueClass is not
       # an Integer (in Python bool IS an int subclass, so exp: true would compare
       # as 1970).
+      # A Float that is not finite (a JSON 1e400 reads as Infinity) is not a date
+      # either: Infinity.to_i raised FloatDomainError and the gate answered 500.
       def numeric_date(value)
-        return nil unless value.is_a?(Integer) || value.is_a?(Float)
+        return nil unless value.is_a?(Integer) || (value.is_a?(Float) && value.finite?)
 
         value.to_i
       end
