@@ -68,6 +68,12 @@ module Tina4
     # rejected for no real reason; RFC 7519 explicitly allows "a small leeway".
     JWT_LEEWAY_SECONDS = 60
 
+    # The largest PBKDF2 iteration count a stored password hash may carry, and
+    # that hash_password will write. 260000 is the default; the ceiling leaves
+    # room for a stronger setting while keeping one check to a few seconds, so
+    # a stored value can never make a sign-in run for minutes.
+    MAX_PASSWORD_ITERATIONS = 5_000_000
+
     # Token purposes that are never an identity (ADR-0079 s1). Frond's
     # form_token signs a JWT with the same TINA4_SECRET as an auth token, marked
     # "type" => "form". A form token proves where a write came from, never who
@@ -485,6 +491,9 @@ module Tina4
       end
 
       def hash_password(password, salt = nil, iterations = 260000)
+        unless iterations.is_a?(Integer) && iterations.between?(1, MAX_PASSWORD_ITERATIONS)
+          raise ArgumentError, "iterations must be a whole number from 1 to #{MAX_PASSWORD_ITERATIONS}"
+        end
         salt ||= SecureRandom.hex(16)
         dk = OpenSSL::KDF.pbkdf2_hmac(password, salt: salt, iterations: iterations, length: 32, hash: "sha256")
         "pbkdf2_sha256$#{iterations}$#{salt}$#{dk.unpack1('H*')}"
@@ -494,8 +503,10 @@ module Tina4
         parts = hash.split('$')
         return false unless parts.length == 4 && parts[0] == 'pbkdf2_sha256'
         # A stored value that is not a well-formed hash is refused: the iteration
-        # count must be a plain positive whole number ("1000x".to_i was 1000).
-        return false unless parts[1].match?(/\A\d+\z/) && parts[1].to_i.positive?
+        # count must be plain digits and a whole number from 1 to
+        # MAX_PASSWORD_ITERATIONS ("1000x".to_i was 1000, and a stored count had no
+        # upper bound), checked before any hashing work.
+        return false unless parts[1].match?(/\A\d+\z/) && parts[1].to_i.between?(1, MAX_PASSWORD_ITERATIONS)
         return false if parts[2].empty? || parts[3].empty?
 
         iterations = parts[1].to_i
