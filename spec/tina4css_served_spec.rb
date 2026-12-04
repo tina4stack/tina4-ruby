@@ -55,7 +55,10 @@ RSpec.describe "tina4css served", :slow do
     log = File.join(root, "server.log")
     pid = Process.spawn(
       { "TINA4_OVERRIDE_CLIENT" => "true", "TINA4_NO_BROWSER" => "true",
-        "TINA4_DEBUG" => "false", "TINA4_PORT" => port.to_s },
+        "TINA4_DEBUG" => "false", "TINA4_PORT" => port.to_s,
+        # Production refuses to boot without a 32-byte secret (ADR-0079). Give the
+        # child its own, so the spec doesn't depend on what an earlier spec left in ENV.
+        "TINA4_SECRET" => "tina4css-served-spec-secret-0123456789abcdef" },
       "bundle", "exec", "ruby", "app.rb",
       chdir: root, out: log, err: log, pgroup: true
     )
