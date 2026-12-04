@@ -510,6 +510,12 @@ module Tina4
       # Tina4::Auth::InsecureSecretError naming TINA4_SECRET.
       Tina4::Auth.require_boot_secret!
 
+      # Rate limiting: setting TINA4_RATE_LIMIT switches it on (100 requests per
+      # 60 s per client address unless it says otherwise); TINA4_RATE_LIMIT=off
+      # switches it off. Attached first, so it is the first
+      # framework check a request meets - before CSRF and the auth gate.
+      Tina4::DefaultRateLimiter.attach_from_env
+
       # Auto-attach CSRF protection when TINA4_CSRF is enabled (OFF by default).
       # Mirrors the Python master's attach_csrf_from_env -- the env flag is the
       # switch; unset means no CSRF gate. Idempotent, so a re-init is safe.

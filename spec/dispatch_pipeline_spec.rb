@@ -70,6 +70,7 @@ RSpec.describe "Dispatch pipeline contract" do
     expect(Tina4::DispatchPipeline::ROUTE_STAGES).to eq(%i[
       prepare_route_request
       global_middleware_post
+      route_rate_limit
       route_auth_handler
       route_auth_gate
       route_middleware

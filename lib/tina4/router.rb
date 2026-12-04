@@ -208,8 +208,19 @@ module Tina4
           Tina4::Middleware.refuse(request, response)
           return false
         else
-          return false unless Tina4::Middleware.run_before([mw], request, response)
+          # Its before_rate_limit already ran ahead of the gate (#run_rate_limit).
+          return false unless Tina4::Middleware.run_before([mw], request, response, hooks: :after_auth)
         end
+      end
+      true
+    end
+
+    # Run this route's own Middleware::PRE_AUTH_HOOKS (its rate limiter) ahead
+    # of the auth gate, so requests with a wrong token are counted too.
+    def run_rate_limit(request, response)
+      hook_middleware.each do |mw|
+        next if Route.filter_middleware?(mw)
+        return false unless Tina4::Middleware.run_before([mw], request, response, hooks: :pre_auth)
       end
       true
     end
