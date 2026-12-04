@@ -9,83 +9,29 @@
 module Tina4
   # Sliding-window rate limiter, per client address.
   #
-  # Tina4.initialize! attaches Tina4::DefaultRateLimiter globally once
-  # TINA4_RATE_LIMIT is set.
-  #   TINA4_RATE_LIMIT  -- requests per window (default 100). off, false or 0
+  # Tina4.initialize! reads the policy once and attaches Tina4::DefaultRateLimiter
+  # globally (before route matching and the auth gate) when TINA4_RATE_LIMIT is set.
+  #   TINA4_RATE_LIMIT  -- requests per window (default 100). false, 0, no or off
   #                        switches every limiter that reads it off (logged once).
   #   TINA4_RATE_WINDOW -- window in seconds (default 60).
-  # Any other value that is not a positive whole number is logged once and the
-  # default is used: a typing mistake never refuses every request and never
-  # switches limiting off.
+  # Any other value that is not a positive whole number stops the boot with a
+  # RateLimitConfigError naming the setting.
   #
-  # The client address is request.ip, which honours forwarding headers only
-  # from TINA4_TRUSTED_PROXIES - list your proxy there, or every client behind
-  # it shares one limit. Counts are per process: under Puma cluster mode each
-  # worker counts on its own, so the effective limit is the limit times the
-  # number of workers.
-  #
-  # Every table is bounded: at most MAX_TRACKED addresses, addresses whose
-  # window has passed are dropped, and when full the address seen longest ago goes.
+  # Health and readiness probes (TINA4_HEALTH_PATH or /__health, /health,
+  # TINA4_READINESS_PATH or /__ready, /ready) are never counted. The client
+  # address is request.ip, which honours forwarding headers only from
+  # TINA4_TRUSTED_PROXIES. Addresses whose window has passed are swept once a
+  # window. Known limitation until Feature 35 (ADR-0049): counts are per process.
   class RateLimiter
     DEFAULT_LIMIT = 100
     DEFAULT_WINDOW = 60 # seconds
-    MAX_TRACKED = 10_000
-    OFF_VALUES = %w[off false 0].freeze
-    # Whether Tina4.initialize! attaches the global limiter when TINA4_RATE_LIMIT is not set at all.
-    ON_BY_DEFAULT = false
-
-    @warned = {}
 
     class << self
-      # { enabled:, off:, limit:, window: } from TINA4_RATE_LIMIT / TINA4_RATE_WINDOW.
-      # enabled: Tina4.initialize! attaches the global limiter. off: the
-      # operator switched limiting off, so a registered limiter stands down too.
-      def settings
-        raw_limit = ENV["TINA4_RATE_LIMIT"].to_s
-        raw_window = ENV["TINA4_RATE_WINDOW"].to_s
-        value = raw_limit.strip.downcase
-        off = OFF_VALUES.include?(value)
-        limit = if off
-                  log_once("off", "TINA4_RATE_LIMIT=#{raw_limit}: rate limiting disabled.")
-                  DEFAULT_LIMIT
-                else
-                  positive_int("TINA4_RATE_LIMIT", raw_limit, DEFAULT_LIMIT)
-                end
-        {
-          enabled: !off && (!value.empty? || ON_BY_DEFAULT),
-          off: off,
-          limit: limit,
-          window: positive_int("TINA4_RATE_WINDOW", raw_window, DEFAULT_WINDOW)
-        }
-      end
-
-      # A positive whole number, or the default (logged once). Empty means the default.
-      def positive_int(name, raw, default)
-        value = raw.to_s.strip
-        return default if value.empty?
-        return value.to_i if value.match?(/\A\d+\z/) && value.to_i.positive?
-
-        log_once("#{name}=#{raw}", "#{name}=#{raw.inspect} is not a positive whole number; using the default of #{default}.")
-        default
-      end
-
-      def reset_warnings!
-        @warned = {}
-      end
-
-      # One sliding-window step on a bounded table (caller holds the lock).
+      # One sliding-window step (caller holds the lock).
       # Returns { allowed:, count:, oldest: }; count includes this request when allowed.
       def hit(store, ip, limit, window, now)
-        cutoff = now - window
-        # Taken out and put back on every request, so the Hash stays in
-        # last-seen order and the address seen longest ago is first.
-        entries = (store.delete(ip) || []).select { |t| t > cutoff }
-        if store.length >= MAX_TRACKED
-          sweep(store, cutoff)
-          store.shift while store.length >= MAX_TRACKED
-        end
+        entries = (store[ip] || []).select { |t| t > now - window }
         store[ip] = entries
-
         if entries.length >= limit
           { allowed: false, count: entries.length, oldest: entries.first }
         else
@@ -97,26 +43,16 @@ module Tina4
       def sweep(store, cutoff)
         store.delete_if { |_ip, entries| entries.empty? || entries.last <= cutoff }
       end
-
-      private
-
-      # A rare duplicate line under a race is harmless; no lock needed.
-      def log_once(key, message)
-        return if @warned[key]
-
-        @warned[key] = true
-        Tina4::Log.warning(message)
-      rescue StandardError
-        nil # logging must never break a request
-      end
     end
 
     attr_reader :limit, :window
 
+    # Numbers given here are used as they are; the rest are read from the
+    # environment now. Raises RateLimitConfigError.
     def initialize(limit: nil, window: nil)
-      settings = self.class.settings
-      @limit = limit ? limit.to_i : settings[:limit]
-      @window = window ? window.to_i : settings[:window]
+      policy = limit && window ? nil : RateLimitPolicy.parse
+      @limit = limit ? limit.to_i : policy[:limit]
+      @window = window ? window.to_i : policy[:window]
       @store = {}    # ip => [timestamps]
       @mutex = Mutex.new
       @last_cleanup = Time.now
@@ -182,7 +118,10 @@ module Tina4
     end
 
     # Standardized middleware hook — enforces rate limiting before the route handler.
+    # Health and readiness probes pass untouched.
     def before_rate_limit(request, response)
+      return [request, response] if RateLimitPolicy.probe?(request)
+
       ip = request.respond_to?(:ip) ? request.ip : "unknown"
       apply(ip, response)
       [request, response]
@@ -206,14 +145,12 @@ module Tina4
 
     private
 
-    # Sweep addresses whose window has passed - at least once a window, and
-    # never less often than once a minute.
+    # Sweep addresses whose window has passed, once a window.
     def cleanup_if_needed(now)
-      interval = [@window, 60].min
-      return if now - @last_cleanup < interval
+      return if now - @last_cleanup < @window
 
       @mutex.synchronize do
-        return if now - @last_cleanup < interval
+        return if now - @last_cleanup < @window
 
         self.class.sweep(@store, now - @window)
         @last_cleanup = now

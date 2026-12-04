@@ -40,6 +40,7 @@ require_relative "tina4/session"
 require_relative "tina4/sso"
 require_relative "tina4/middleware"
 require_relative "tina4/cors"
+require_relative "tina4/rate_limit_policy"
 require_relative "tina4/rate_limiter"
 require_relative "tina4/health"
 require_relative "tina4/shutdown"
@@ -511,9 +512,11 @@ module Tina4
       Tina4::Auth.require_boot_secret!
 
       # Rate limiting: setting TINA4_RATE_LIMIT switches it on (100 requests per
-      # 60 s per client address unless it says otherwise); TINA4_RATE_LIMIT=off
-      # switches it off. Attached first, so it is the first
-      # framework check a request meets - before CSRF and the auth gate.
+      # 60 s per client address unless it says otherwise); false, 0, no or off
+      # switches it off. The policy is read once, here: a value that cannot work
+      # raises RateLimitConfigError and stops the boot. It runs before route
+      # matching, so it is the first framework check a request meets - before
+      # CSRF and the auth gate.
       Tina4::DefaultRateLimiter.attach_from_env
 
       # Auto-attach CSRF protection when TINA4_CSRF is enabled (OFF by default).

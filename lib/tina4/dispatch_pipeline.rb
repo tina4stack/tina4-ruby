@@ -124,7 +124,6 @@ module Tina4
     ROUTE_STAGES = %i[
       prepare_route_request
       global_middleware_post
-      route_rate_limit
       route_auth_handler
       route_auth_gate
       route_middleware
@@ -729,15 +728,6 @@ module Tina4
       return nil if Tina4::Middleware.run_before(middleware, ctx.request, ctx.response)
 
       Tina4::Middleware.run_after(middleware, ctx.request, ctx.response)
-      ctx.response.to_rack
-    end
-
-    # The route's own rate limiter (Middleware::PRE_AUTH_HOOKS), ahead of the
-    # auth gate, so a wrong token is counted too.
-    def route_rate_limit(ctx)
-      return nil unless ctx.route.respond_to?(:run_rate_limit)
-      return nil if ctx.route.run_rate_limit(ctx.request, ctx.response)
-
       ctx.response.to_rack
     end
 

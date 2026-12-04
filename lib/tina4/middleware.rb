@@ -10,11 +10,6 @@ require "cgi/escape"
 
 module Tina4
   class Middleware
-    # Per-route hooks that run AHEAD of the auth gate, so a limiter attached to
-    # one route also counts the requests the gate refuses. Without this a
-    # per-route limiter on a protected route never saw a wrong token.
-    PRE_AUTH_HOOKS = %w[before_rate_limit].freeze
-
     class << self
       def before_handlers
         @before_handlers ||= []
@@ -98,13 +93,8 @@ module Tina4
       # never an unhandled exception. after_* still run on either halt path
       # (see the dispatcher / #run_after docstring).
       #
-      # `hooks:` narrows the pass for per-route middleware: :pre_auth runs only
-      # PRE_AUTH_HOOKS (the rate limiter, run ahead of the auth gate so it
-      # counts refused credentials too), :after_auth runs every hook but those.
-      # Block handlers run in the default and :after_auth passes only.
-      #
       # Returns true on success, or false to halt the request (handler skipped).
-      def run_before(middleware_classes, request, response, hooks: nil)
+      def run_before(middleware_classes, request, response)
         # The response object the CALLER holds. A hook may hand back a
         # different Response; on a halt that object IS the answer, so its state
         # is adopted onto this one before returning — otherwise the dispatcher
@@ -119,7 +109,6 @@ module Tina4
         #    short-circuit would fire on any block ending in a chainable
         #    response call.
         before_handlers.each do |entry|
-          break if hooks == :pre_auth
           next unless matches_pattern?(request.path, entry[:pattern])
 
           begin
@@ -134,8 +123,6 @@ module Tina4
         # 2. Class-based middleware: call every before_* method (definition order)
         middleware_classes.each do |klass|
           before_methods_for(klass).each do |method_name|
-            next if hooks && (PRE_AUTH_HOOKS.include?(method_name.to_s) != (hooks == :pre_auth))
-
             begin
               result = klass.send(method_name, request, response)
             rescue StandardError, ScriptError => error
@@ -512,14 +499,15 @@ module Tina4
   end
 
   # RateLimiterMiddleware -- tracks requests per IP, returns 429 when exceeded.
-  # Config via env: TINA4_RATE_LIMIT (default 100; off, false or 0 switches it
-  # off), TINA4_RATE_WINDOW (default 60s). Invalid values are logged once and
-  # the default is used (see Tina4::RateLimiter).
+  # Config via env, read once at boot: TINA4_RATE_LIMIT (default 100; false, 0,
+  # no or off switches it off), TINA4_RATE_WINDOW (default 60s). A value that
+  # cannot work stops the boot (see Tina4::RateLimiter). Health and readiness
+  # probes are never counted.
   #
   # The framework attaches Tina4::DefaultRateLimiter globally at boot once
-  # TINA4_RATE_LIMIT is set. Attach this one to chosen routes for a separate count; on a route its
-  # before_rate_limit hook runs ahead of the auth gate, so requests with a
-  # wrong token are counted too. Its table is bounded (RateLimiter::MAX_TRACKED).
+  # TINA4_RATE_LIMIT is set; registered globally it runs before route matching
+  # and the auth gate, so a 404 and a failed sign-in count. Attached to one
+  # route it gives that route its own count, after the auth gate.
   class RateLimiterMiddleware
     def self.inherited(subclass)
       super
@@ -527,9 +515,14 @@ module Tina4
     end
 
     class << self
+      # Registered globally, run before route matching (Middleware.pre_match_middleware).
+      def pre_match?
+        true
+      end
+
       def before_rate_limit(request, response)
-        settings = Tina4::RateLimiter.settings
-        return [request, response] if settings[:off]
+        settings = Tina4::RateLimitPolicy.current
+        return [request, response] if settings[:off] || Tina4::RateLimitPolicy.probe?(request)
 
         limit = settings[:limit]
         window = settings[:window]
@@ -556,7 +549,7 @@ module Tina4
       end
 
       def check(ip)
-        settings = Tina4::RateLimiter.settings
+        settings = Tina4::RateLimitPolicy.current
         limit = settings[:limit]
         window = settings[:window]
         now = Time.now
@@ -588,14 +581,12 @@ module Tina4
         @last_cleanup = Time.now
       end
 
-      # Sweep addresses whose window has passed - at least once a window, and
-      # never less often than once a minute.
+      # Sweep addresses whose window has passed, once a window.
       def cleanup_if_needed(now, window)
-        interval = [window, 60].min
-        return if now - @last_cleanup < interval
+        return if now - @last_cleanup < window
 
         @mutex.synchronize do
-          return if now - @last_cleanup < interval
+          return if now - @last_cleanup < window
 
           Tina4::RateLimiter.sweep(@store, now - window)
           @last_cleanup = now
@@ -611,10 +602,11 @@ module Tina4
   # RateLimiterMiddleware attached to a route.
   class DefaultRateLimiter < RateLimiterMiddleware
     class << self
-      # Attach globally when TINA4_RATE_LIMIT is set (and not off), unless the
-      # app already registered RateLimiterMiddleware globally itself.
+      # Read the policy once (raises RateLimitConfigError for a value that cannot
+      # work) and attach globally when TINA4_RATE_LIMIT is set and not off,
+      # unless the app already registered RateLimiterMiddleware globally itself.
       def attach_from_env
-        return false unless Tina4::RateLimiter.settings[:enabled]
+        return false unless Tina4::RateLimitPolicy.load![:enabled]
         return true if Tina4::Middleware.global_middleware.include?(RateLimiterMiddleware)
 
         Tina4::Middleware.use(self)
