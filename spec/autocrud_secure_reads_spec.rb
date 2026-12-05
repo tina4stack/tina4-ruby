@@ -100,7 +100,7 @@ RSpec.describe "AutoCrud secure_reads" do
     expect(JSON.parse(one.body)["data"]["name"]).to eq("first row")
   end
 
-  it "autocrud_secure_reads_is_reported_in_route_lists_and_swagger" do
+  it "autocrud_secure_reads_shows_in_route_lists_and_swagger" do
     registered(true)
     %w[/api/secure_read_item /api/secure_read_item/{id}].each do |path|
       expect(route("GET", path).requires_auth?).to be(true), path
