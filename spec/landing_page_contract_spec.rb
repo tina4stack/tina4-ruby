@@ -18,7 +18,7 @@
 #   1. dev_mode_serves_the_branded_landing_page - TINA4_DEBUG on, no user /
 #      route -> 200 + the branded banner.
 #   2. production_returns_404_and_leaks_nothing - TINA4_DEBUG off -> 404, and
-#      the body carries NO framework version, NO /__dev link, NO gallery (the
+#      the body carries NO framework version, NO /__dev link, NO demos section (the
 #      SECURITY case - LAND-PROD-DECIDED).
 #   3. a_user_root_route_always_wins - a registered GET / handler wins in BOTH
 #      dev and prod.
@@ -85,7 +85,7 @@ RSpec.describe "Feature 46 - default landing page" do
     expect(full_body).not_to include("Tina4Ruby")
     expect(full_body).not_to include(Tina4::VERSION)
     expect(full_body).not_to include("/__dev")
-    expect(full_body).not_to include('id="gallery"')
+    expect(full_body).not_to include('id="demos"')
   end
 
   it "a_user_root_route_always_wins" do

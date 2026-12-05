@@ -145,7 +145,7 @@ This checklist tracks feature parity against the Python reference implementation
 | DevAdmin dashboard | [x] | [x] | `dev_admin.rb` — 1362 lines |
 | DevMailbox | [x] | [x] | `dev_mailbox.rb` |
 | DevReload | [x] | [ ] | `dev_reload.rb` — 68 lines, basic |
-| Gallery (interactive examples) | [x] | [x] | |
+| Demos (moved to tina4stack/tina4-demos in 3.13.171) | n/a | n/a | the framework ships no demo code |
 | Metrics (code analysis) | [ ] | [ ] | Not yet ported from Python |
 | Version check | [x] | [ ] | Needs proxy endpoint like Python |
 

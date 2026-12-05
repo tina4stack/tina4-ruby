@@ -13,9 +13,9 @@ per-response nonce, and de-inline every `style="..."`/`on*=` the framework emits
 - [x] Frond global `csp_nonce()` registered in `register_builtin_globals` (+ Template.render_error context)
 - [x] CSP header: inject `'nonce-X'` into style-src AND script-src (default + user TINA4_CSP) in SecurityHeadersMiddleware.canonical_headers
 - [x] Update TINA4_CSP one-time warning text (inline now works via nonce)
-- [x] Nonce every framework inline `<style>`/`<script>`: welcome page, swagger, error_overlay, error twigs, crud, gallery, template fallback
+- [x] Nonce every framework inline `<style>`/`<script>`: welcome page, swagger, error_overlay, error twigs, crud, gallery (removed in 3.13.171), template fallback
 - [x] De-inline every framework `style="..."` into classes + `onclick=` → addEventListener
-- [x] Scaffold auth forms (login/register) + gallery routes de-inlined + nonce'd
+- [x] Scaffold auth forms (login/register) + gallery routes (removed in 3.13.171) de-inlined + nonce'd
 - [x] Document csp_nonce() for app developers (CLAUDE.md)
 - [x] crud.rb FULLY de-inlined (resolves Python's row-level onclick follow-up for Ruby):
       every onclick/onsubmit → data-* + delegated addEventListener; `<style>`/`<script>` nonce'd;
