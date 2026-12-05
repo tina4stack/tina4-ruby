@@ -20,7 +20,7 @@ require "stringio"
 # These build the GENUINE framework objects. A Rack env is a plain Hash of
 # strings — exactly what a real server hands the app — and `rack.input` is a
 # rewindable IO as the Rack SPEC defines it, so neither is a stand-in. The same
-# shape is already used by crud_spec.rb:35-43, auth_check_spec.rb:46-59 and
+# shape is already used by crud_spec.rb:35-43 and
 # middleware_pipeline_characterisation_spec.rb:287.
 module RealHttp
   # A real Tina4::Request built from a real Rack env.

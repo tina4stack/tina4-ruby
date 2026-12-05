@@ -145,18 +145,65 @@ RSpec.describe "File upload contract" do
       end
     end
 
+    # A REAL race: a second process keeps swapping the name between a plain
+    # file and a symlink to a file outside the target (atomic renames, so the
+    # name always exists), while uploads are saved under it. Each time the swap
+    # lands between save_upload's link check and its open, only the open's
+    # O_NOFOLLOW stands between the upload and the outside file: that open
+    # fails with ELOOP. The control demands that this happened, so the run
+    # proves the window was hit rather than passing because it never was.
     it "safe save never follows a link swapped in after its check" do
+      skip "[needs:os=posix] O_NOFOLLOW and symlinks" unless defined?(File::NOFOLLOW)
+
       target = File.join(@root, "uploads")
       outside = File.join(@root, "outside")
       FileUtils.mkdir_p([target, outside])
-      File.binwrite(File.join(outside, "loot"), "ORIGINAL")
-      File.symlink(File.join(outside, "loot"), File.join(target, "pic.txt"))
-      allow(File).to receive(:symlink?).and_return(false)
+      loot = File.join(outside, "loot")
+      File.binwrite(loot, "ORIGINAL")
+      File.binwrite(File.join(target, "pic.txt"), "PLAIN")
 
-      expect do
-        Tina4::Request.save_upload({ "filename" => "pic.txt", "content" => "UPLOADED" }, target)
-      end.to raise_error(SystemCallError)
-      expect(File.binread(File.join(outside, "loot"))).to eq("ORIGINAL")
+      swapper = <<~'RUBY'
+        target, loot = ARGV
+        dest = File.join(target, "pic.txt")
+        link = File.join(target, ".swap-link")
+        plain = File.join(target, ".swap-plain")
+        $stdout.sync = true
+        puts "ready"
+        loop do
+          begin
+            File.symlink(loot, link)
+            File.rename(link, dest)
+            File.binwrite(plain, "PLAIN")
+            File.rename(plain, dest)
+          rescue SystemCallError
+            nil
+          end
+        end
+      RUBY
+      reader, writer = IO.pipe
+      pid = Process.spawn(RUBY_BIN, "-e", swapper, target, loot, out: writer)
+      writer.close
+      begin
+        expect(reader.wait_readable(30) && reader.gets.to_s.strip).to eq("ready")
+        refused = 0
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
+        while refused < 25 && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          begin
+            Tina4::Request.save_upload({ "filename" => "pic.txt", "content" => "UPLOADED" }, target)
+          rescue Errno::ELOOP
+            refused += 1
+          rescue SystemCallError
+            nil # the swapper renamed the name away mid-save: not the case under test
+          end
+          expect(File.binread(loot)).to eq("ORIGINAL"), "an upload was written through a swapped-in link"
+        end
+        expect(refused).to be > 0, "CONTROL: the swap never landed inside the check-to-open window"
+      ensure
+        Process.kill("KILL", pid)
+        Process.wait(pid)
+        reader.close
+      end
+      expect(File.binread(loot)).to eq("ORIGINAL")
     end
 
     it "safe save rewrites a plain file in place, keeping its mode" do

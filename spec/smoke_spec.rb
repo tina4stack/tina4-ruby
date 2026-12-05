@@ -8,6 +8,9 @@
 
 require "spec_helper"
 require_relative "support/real_http"
+require_relative "support/real_env"
+require_relative "support/spec_browser"
+require_relative "support/real_socket_pair"
 require "tmpdir"
 require "fileutils"
 require "json"
@@ -211,25 +214,43 @@ RSpec.describe "Tina4 Smoke Test" do
   # ────────────────────────────────────────────────────────────────────────
   describe "Sessions" do
     let(:tmpdir) { Dir.mktmpdir("tina4_sessions") }
-    after { FileUtils.rm_rf(tmpdir) }
+    let(:client) { Tina4::TestClient.new(Tina4::RackApp.new(root_dir: tmpdir)) }
+
+    before do
+      Tina4::Router.clear!
+      # The file handler, in a throwaway directory.
+      set_real_env("TINA4_SESSION_BACKEND" => nil, "TINA4_SESSION_PATH" => File.join(tmpdir, "sessions"))
+      Tina4::Router.post("/smoke/session") do |req, res|
+        req.session["user"] = "alice"
+        res.json({ ok: true })
+      end.no_auth
+      Tina4::Router.get("/smoke/session") { |req, res| res.json({ user: req.session["user"] }) }
+      Tina4::Router.post("/smoke/session/end") do |req, res|
+        req.session.destroy
+        res.json({ ok: true })
+      end.no_auth
+    end
+
+    after do
+      Tina4::Router.clear!
+      FileUtils.rm_rf(tmpdir)
+    end
 
     it "creates, reads, and destroys a session" do
-      env = { "HTTP_COOKIE" => "" }
-      session = Tina4::Session.new(env, handler: :file, handler_options: { dir: tmpdir })
+      browser = SpecBrowser.new(client)
+      expect(browser.post("/smoke/session").status).to eq(200)
+      session_id = browser.session_id
+      expect(session_id).not_to be_nil
 
-      session["user"] = "alice"
-      session.save
+      # Read back on the next request, through the cookie
+      expect(browser.get("/smoke/session").json["user"]).to eq("alice")
+      # ...and not by a browser without it
+      expect(SpecBrowser.new(client).get("/smoke/session").json["user"]).to be_nil
 
-      # Re-read with same ID
-      env2 = { "HTTP_COOKIE" => "tina4_session=#{session.id}" }
-      session2 = Tina4::Session.new(env2, handler: :file, handler_options: { dir: tmpdir })
-      expect(session2["user"]).to eq("alice")
-
-      # Destroy
-      session2.destroy
-      env3 = { "HTTP_COOKIE" => "tina4_session=#{session.id}" }
-      session3 = Tina4::Session.new(env3, handler: :file, handler_options: { dir: tmpdir })
-      expect(session3["user"]).to be_nil
+      # Destroy, then present the old id again: the data is gone
+      expect(browser.post("/smoke/session/end").status).to eq(200)
+      replay = client.get("/smoke/session", headers: { "Cookie" => "#{Tina4::Session.cookie_name}=#{session_id}" })
+      expect(replay.json["user"]).to be_nil
     end
   end
 
@@ -273,28 +294,38 @@ RSpec.describe "Tina4 Smoke Test" do
   # 8. Middleware
   # ────────────────────────────────────────────────────────────────────────
   describe "Middleware" do
-    before { Tina4::Middleware.clear! }
+    let(:tmpdir) { Dir.mktmpdir("tina4_mw") }
+    let(:client) { Tina4::TestClient.new(Tina4::RackApp.new(root_dir: tmpdir)) }
+    let(:log) { [] }
+
+    before do
+      Tina4::Middleware.clear!
+      Tina4::Router.clear!
+      calls = log
+      Tina4::Router.get("/smoke/mw") { |_req, res| calls << :handler; res.json({ ok: true }) }
+    end
+
+    after do
+      Tina4::Middleware.clear!
+      Tina4::Router.clear!
+      FileUtils.rm_rf(tmpdir)
+    end
 
     it "runs before and after hooks" do
-      log = []
-      Tina4::Middleware.before { |_req, _res| log << :before; true }
-      Tina4::Middleware.after  { |_req, _res| log << :after }
+      calls = log
+      Tina4::Middleware.before { |_req, _res| calls << :before; true }
+      Tina4::Middleware.after  { |_req, _res| calls << :after }
 
-      req = build_request(path: "/test")
-      res = build_response
-
-      result = Tina4::Middleware.run_before([], req, res)
-      expect(result).to be true
-
-      Tina4::Middleware.run_after([], req, res)
-      expect(log).to eq([:before, :after])
+      response = client.get("/smoke/mw")
+      expect(response.status).to eq(200)
+      expect(log).to eq([:before, :handler, :after])
     end
 
     it "halts on before returning false" do
       Tina4::Middleware.before { |_req, _res| false }
-      req = build_request(path: "/blocked")
-      res = build_response
-      expect(Tina4::Middleware.run_before([], req, res)).to be false
+
+      client.get("/smoke/mw")
+      expect(log).not_to include(:handler)
     end
   end
 
@@ -398,18 +429,20 @@ RSpec.describe "Tina4 Smoke Test" do
   # ────────────────────────────────────────────────────────────────────────
   describe "i18n" do
     before do
-      Tina4::Localization.instance_variable_set(:@translations, {})
-      Tina4::Localization.instance_variable_set(:@current_locale, "en")
+      @previous_locale = Tina4::Localization.current_locale
+      Tina4::Localization.current_locale = "en"
     end
 
-    it "translates a key and switches locale" do
-      Tina4::Localization.add("en", "greeting", "Hello")
-      Tina4::Localization.add("fr", "greeting", "Bonjour")
+    after { Tina4::Localization.current_locale = @previous_locale }
 
-      expect(Tina4::Localization.t("greeting")).to eq("Hello")
+    it "translates a key and switches locale" do
+      Tina4::Localization.add("en", "smoke_greeting", "Hello")
+      Tina4::Localization.add("fr", "smoke_greeting", "Bonjour")
+
+      expect(Tina4::Localization.t("smoke_greeting")).to eq("Hello")
 
       Tina4::Localization.current_locale = "fr"
-      expect(Tina4::Localization.t("greeting")).to eq("Bonjour")
+      expect(Tina4::Localization.t("smoke_greeting")).to eq("Bonjour")
     end
   end
 
@@ -458,7 +491,7 @@ RSpec.describe "Tina4 Smoke Test" do
   describe "AutoCRUD" do
     before do
       Tina4::Router.clear!
-      Tina4::AutoCrud.instance_variable_set(:@models, [])
+      Tina4::AutoCrud.clear!
     end
 
     it "registers a model and creates REST routes" do
@@ -594,14 +627,11 @@ RSpec.describe "Tina4 Smoke Test" do
   # ────────────────────────────────────────────────────────────────────────
   describe "DotEnv" do
     let(:tmpdir) { Dir.mktmpdir("tina4_env") }
-    after do
-      ENV.delete("SMOKE_TEST_VAR")
-      FileUtils.rm_rf(tmpdir)
-    end
+    after { FileUtils.rm_rf(tmpdir) }
 
     it "loads env vars from a .env file" do
       File.write(File.join(tmpdir, ".env"), "SMOKE_TEST_VAR=\"smoke_value\"\n")
-      ENV.delete("SMOKE_TEST_VAR")
+      set_real_env("SMOKE_TEST_VAR" => nil) # unset now, restored after the example
       Tina4::Env.load_env(tmpdir)
       expect(ENV["SMOKE_TEST_VAR"]).to eq("smoke_value")
     end
@@ -645,14 +675,19 @@ RSpec.describe "Tina4 Smoke Test" do
     end
 
     it "builds a valid WebSocket frame" do
-      conn = Tina4::WebSocketConnection.new("test-id", StringIO.new)
-      # Use send to access private build_frame
-      frame = conn.__send__(:build_frame, 0x1, "hi")
-      expect(frame.bytesize).to be >= 4
+      framework, peer = RealSocketPair.open
+      conn = Tina4::WebSocketConnection.new("test-id", framework)
+      conn.send_text("hi")
+      # What crossed the real socket
+      frame = RealSocketPair.read_frame(peer)
+      expect(frame.bytesize).to eq(4)
       # First byte: FIN + opcode 1 (text)
       expect(frame.bytes[0]).to eq(0x81)
       # Second byte: length 2 (no mask)
       expect(frame.bytes[1]).to eq(2)
+      expect(frame.byteslice(2, 2)).to eq("hi")
+    ensure
+      RealSocketPair.close_all(framework, peer)
     end
   end
 
