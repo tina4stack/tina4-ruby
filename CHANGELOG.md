@@ -8,7 +8,7 @@ https://tina4.com/ruby/36-releases
 
 ## 3.13.170 - 2026-12-05
 
-### Security-related behaviour changes
+### Hardening and behaviour changes
 
 - **The API key attaches no user.** `Authorization: Bearer <TINA4_API_KEY>` still opens a secured route, but `request.user` is now nil (it was `{"_auth" => "api_key"}`), and the key is accepted from the Bearer header only (it was also accepted as the body `formToken`). `.role()`/`.can()` routes still answer 403. The gate records the key in `env["tina4.auth_api_key"]` (#219).
 - **`FreshToken` keeps the expiry it arrived with.** For a body `formToken` the gate returns the same token instead of re-signing it with a new full lifetime (#219).
