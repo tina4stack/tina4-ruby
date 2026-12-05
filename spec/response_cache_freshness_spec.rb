@@ -18,7 +18,8 @@ require "stringio"
 # and an entry never outlives the lifetime the response states. ADR-0020's
 # opt-in for a response to an authorised request (public / s-maxage /
 # must-revalidate) is unchanged for a response that is still fresh - the
-# positive control below pins it.
+# positive control below pins it - and since the 2026-12-05 amendment such an
+# entry is served to the same credential only.
 #
 # Real RackApp#call dispatch, real tokens, the real cache. Case names match
 # tina4-python, tina4-php and tina4-nodejs.
@@ -51,7 +52,10 @@ RSpec.describe "Response cache freshness" do
   end
 
   def get_as(path, user)
-    token = Tina4::Auth.get_token({ "sub" => user }, expires_in: 600)
+    # One token per user per example: a cached entry is served to the same
+    # credential only (ADR-0020 rule 1 as amended 2026-12-05).
+    @tokens ||= {}
+    token = (@tokens[user] ||= Tina4::Auth.get_token({ "sub" => user }, expires_in: 600))
     status, headers, body = app.call(
       "REQUEST_METHOD" => "GET", "PATH_INFO" => path, "QUERY_STRING" => "",
       "HTTP_HOST" => "localhost", "SERVER_NAME" => "localhost", "SERVER_PORT" => "7147",
@@ -80,19 +84,24 @@ RSpec.describe "Response cache freshness" do
 
   it "response cache keeps an entry no longer than its own lifetime" do
     path = route("s-maxage-one", { "Cache-Control" => "public, s-maxage=1" })
-    expect(get_as(path, "alice")[2]).to eq({ "page_for" => "alice" })
-    # Still fresh: the opt-in stands, the stored page is served.
-    expect(get_as(path, "bob")[2]).to eq({ "page_for" => "alice" })
+    expect(x_cache(get_as(path, "alice"))).to eq("MISS")
+    # Still fresh: the opt-in stands, the stored page is served (to the same
+    # credential only).
+    expect(x_cache(get_as(path, "alice"))).to eq("HIT")
     sleep 1.3
     # Past its own lifetime (the configured TTL is 60): never served stale.
-    expect(get_as(path, "bob")[2]).to eq({ "page_for" => "bob" })
+    expect(x_cache(get_as(path, "alice"))).to eq("MISS")
   end
 
   it "response cache still serves a fresh public response" do
     path = route("public-fresh", { "Cache-Control" => "public, max-age=60" })
     expect(get_as(path, "alice")[2]).to eq({ "page_for" => "alice" })
-    _status, headers, body = get_as(path, "bob")
-    expect(body).to eq({ "page_for" => "alice" })
-    expect(headers.find { |k, _| k.to_s.downcase == "x-cache" }&.last).to eq("HIT")
+    result = get_as(path, "alice")
+    expect(result[2]).to eq({ "page_for" => "alice" })
+    expect(x_cache(result)).to eq("HIT")
+  end
+
+  def x_cache(result)
+    result[1].find { |k, _| k.to_s.downcase == "x-cache" }&.last
   end
 end
