@@ -109,7 +109,7 @@ module Tina4
         # Explicit arg wins; otherwise fall back to the flag recorded by
         # register(), otherwise secure-by-default.
         is_public = public.nil? ? (public_flags[model_class] || false) : public
-        reads_secure = secure_reads.nil? ? (secure_read_flags[model_class] || false) : secure_reads
+        reads_secure = secure_reads.nil? ? secure_read_flags[model_class] == true : secure_reads
 
         # GET /api/{table} -- list all with pagination, filtering, sorting
         list_route = Tina4::Router.add("GET", "#{prefix}/#{table}", proc { |req, res|
@@ -209,8 +209,6 @@ module Tina4
           end
         }, swagger_meta: { summary: "List all #{pretty_name}", tags: [table.to_s],
                            model: model_class, model_list: true })
-        # Opt-in: reads need a token too.
-        list_route.secure if reads_secure
 
         # GET /api/{table}/{id} -- get single record
         get_route = Tina4::Router.add("GET", "#{prefix}/#{table}/{id}", proc { |req, res|
@@ -226,7 +224,8 @@ module Tina4
           end
         }, swagger_meta: { summary: "Get #{pretty_name} by ID", tags: [table.to_s],
                            model: model_class })
-        get_route.secure if reads_secure
+        # Opt-in: reads need a token too.
+        [list_route, get_route].each(&:secure) if reads_secure
 
         # POST /api/{table} -- create record
         post_route = Tina4::Router.add("POST", "#{prefix}/#{table}", proc { |req, res|
