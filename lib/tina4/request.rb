@@ -11,6 +11,7 @@ require "ipaddr"
 require "stringio"
 require_relative "parse_json"
 require_relative "form_parser"
+require_relative "route_path"
 
 module Tina4
   # A Hash subclass that supports indifferent access (both string and symbol keys).
@@ -123,7 +124,11 @@ module Tina4
   end
 
   class Request
-    attr_reader :env, :method, :path, :query_string, :content_type,
+    # +path+ is the path as the router matches it: every percent-escape decoded
+    # once except %2F and %25 (Tina4::RoutePath.matchable), so a middleware
+    # that decides by path reads the same path the router matches. +raw_path+
+    # is the path exactly as sent, still percent-encoded.
+    attr_reader :env, :method, :path, :raw_path, :query_string, :content_type,
                 :ip, :remote_ip
     # :route is the matched Route, attached by the dispatcher before post-match
     # middleware runs (DispatchPipeline#prepare_route_request). CsrfMiddleware
@@ -245,7 +250,10 @@ module Tina4
     def initialize(env, path_params = {})
       @env = env
       @method = env["REQUEST_METHOD"]
-      @path = env["PATH_INFO"] || "/"
+      @raw_path = env["PATH_INFO"] || "/"
+      # Decoded once, from the path as sent, by the same function the router
+      # matches with - never decoded a second time.
+      @path = Tina4::RoutePath.matchable(@raw_path)
       @query_string = env["QUERY_STRING"] || ""
       @content_type = env["CONTENT_TYPE"] || ""
       @path_params = path_params
@@ -329,7 +337,8 @@ module Tina4
       # Only append :port when the host doesn't already include one
       # (HTTP_HOST often does) and it's not the default for the scheme.
       url_str += ":#{port}" if port && !host.include?(":") && port.to_s != "80" && port.to_s != "443"
-      url_str += @path
+      # Built from the path as sent: a URL keeps its percent-encoding.
+      url_str += @raw_path
       url_str += "?#{@query_string}" unless @query_string.empty?
       url_str
     end

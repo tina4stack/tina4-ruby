@@ -199,4 +199,34 @@ RSpec.describe "API cross-origin token leak (F5)" do
       other.stop
     end
   end
+
+  # A client built without a base URL has no origin to bind its Authorization
+  # header to, so it goes to the URL each call names - the same rule as its
+  # configured headers. A redirect to another origin still drops it.
+  it "a client without a base url sends its authorization header" do
+    target = TokenRecordingServer.new
+    begin
+      api = Tina4::API.new("", bearer_token: "SECRET-TOKEN")
+      expect(api.get("#{target.base_url}/me").status).to eq(200)
+      expect(target.last_headers["authorization"]).to eq("Bearer SECRET-TOKEN")
+    ensure
+      target.stop
+    end
+  end
+
+  it "a client without a base url drops it on a cross origin redirect" do
+    first = TokenRecordingServer.new
+    second = TokenRecordingServer.new
+    begin
+      api = Tina4::API.new("", bearer_token: "SECRET-TOKEN")
+      hop = "#{first.base_url}/redirect?to=#{URI.encode_www_form_component("#{second.base_url}/landing")}"
+      expect(api.get(hop).status).to eq(200)
+      expect(first.last_headers["authorization"]).to eq("Bearer SECRET-TOKEN")
+      expect(second.last_path).to eq("/landing")
+      expect(second.last_headers).not_to have_key("authorization")
+    ensure
+      first.stop
+      second.stop
+    end
+  end
 end

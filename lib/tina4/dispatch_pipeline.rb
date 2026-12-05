@@ -777,6 +777,12 @@ module Tina4
       unauthorized = self.class.enforce_route_auth(ctx.env, ctx.route)
 
       if unauthorized
+        # The global before-hooks ran, so their after-hooks run too, on the
+        # refused status; the route's own middleware was never entered, so none
+        # of its after-hooks run.
+        ctx.response.status(unauthorized[0]) if ctx.response.respond_to?(:status)
+        Tina4::Middleware.run_after(Tina4::Middleware.global_middleware, ctx.request, ctx.response)
+
         # Carry the middleware headers onto the 401. This is the case the
         # pre/post split exists for: a browser shown a 401 with no CORS headers
         # reports a CORS error, so the real status never reaches the developer.

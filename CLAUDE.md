@@ -520,6 +520,8 @@ db.get_error -> String | nil  # cause of the last execute/fetch error (set befor
 
 ```ruby
 request.body          -> Hash | Object  # PARSED body (JSON->Hash, form->Hash, multipart fields->Hash)
+request.path          -> String         # The path the router matches: every %XX decoded once except %2F and %25 ("/%61dmin" -> "/admin")
+request.raw_path      -> String         # The path exactly as sent (PATH_INFO), still percent-encoded
 request.body_parsed   -> Hash | Object  # Alias of #body (backwards-compatible)
 request.body_raw      -> String         # Raw body bytes exactly as sent (for SOAP/GraphQL/etc.)
 request.json_body     -> Hash           # Parse the raw body as JSON ({} on failure)
@@ -1001,6 +1003,12 @@ Tina4::AI.show_menu(".")
 Supported tools: claude-code, cursor, copilot, windsurf, aider, cline, codex.
 
 ### ResponseCache — GET response cache middleware
+
+The cache never keeps an entry longer than the response's own freshness lifetime (RFC 9111 s4.2.1:
+`s-maxage`, then `max-age`, then `Expires`), and does not store a response that is stale on arrival
+(`max-age=0`, `s-maxage=0`, `Expires: 0` or any invalid `Expires`), whatever `public` or `must-revalidate` says.
+A response to a request carrying `Authorization` is still stored only with `public`, `s-maxage` or
+`must-revalidate` (ADR-0020).
 
 Public surface mirrors Python's `tina4_python.cache`: middleware-only, plus
 module-level `Tina4.cache_stats` / `Tina4.clear_cache`. Internal lookup/store
