@@ -56,8 +56,7 @@ module Tina4
         @uri = options[:uri] || ENV["TINA4_SESSION_MONGO_URI"] || ENV["TINA4_SESSION_MONGO_URL"] || "mongodb://localhost:27017"
         @database = options[:database] || ENV["TINA4_SESSION_MONGO_DB"] || "tina4"
         @collection_name = options[:collection] || ENV["TINA4_SESSION_MONGO_COLLECTION"] || "sessions"
-        @username = blank_to_nil(options[:username] || ENV["TINA4_SESSION_MONGO_USERNAME"])
-        @password = blank_to_nil(options[:password] || ENV["TINA4_SESSION_MONGO_PASSWORD"])
+        resolve_login(options)
         @gem_available = gem_available?
       end
 
@@ -253,8 +252,13 @@ module Tina4
       # What the store says when it has credentials but no driver to log in with.
       NEEDS_DRIVER_MESSAGE = "the MongoDB session store has login credentials (in TINA4_SESSION_MONGO_URI or "                              "TINA4_SESSION_MONGO_USERNAME/TINA4_SESSION_MONGO_PASSWORD) but the mongo gem is not "                              "installed, and the built-in client cannot log in. Install it: gem install mongo"
 
-      def blank_to_nil(value)
-        value.nil? || value.to_s.empty? ? nil : value.to_s
+      # Credentials: the USERNAME/PASSWORD pair (options first, then the
+      # environment); blank means unset.
+      def resolve_login(options)
+        @username, @password = %i[username password].map do |key|
+          value = (options[key] || ENV["TINA4_SESSION_MONGO_#{key.upcase}"]).to_s
+          value.empty? ? nil : value
+        end
       end
 
       # Credentials in the URI (user info before the host) or the USERNAME/PASSWORD pair.
