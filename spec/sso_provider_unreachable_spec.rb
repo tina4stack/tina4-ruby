@@ -14,7 +14,8 @@
 #   * Ordinary routes never contact the provider.
 #   * The SSO routes fetch discovery when first used; when that fails they
 #     answer 503 SSO_PROVIDER_UNAVAILABLE, and the fetch is retried at most
-#     once per 60 seconds.
+#     once per 60 seconds. Signing out still ends the local session and
+#     returns to the application.
 #
 # Before, Tina4.initialize! raised while the provider was down, so the
 # application could not start at all. NO DOUBLES: a real discovery endpoint on a
@@ -166,6 +167,8 @@ RSpec.describe "SSO while the identity provider is unreachable" do
     login = get(port, "/auth/login")
     expect(login.code.to_i).to eq(503), login.body
     expect(JSON.parse(login.body)["code"]).to eq("SSO_PROVIDER_UNAVAILABLE")
+    logout = Net::HTTP.start("127.0.0.1", port, open_timeout: 5, read_timeout: 20) { |http| http.post("/auth/logout", "") }
+    expect([logout.code.to_i, logout["location"]]).to eq([302, "/"]), "signing out still returns to the application"
     @provider.start
     expect(get(port, "/auth/login").code.to_i).to eq(503)
     expect(@provider.hits).to eq(0)
