@@ -339,6 +339,10 @@ module Tina4
 
         # Find all ORM subclasses that have a table_name
         ObjectSpace.each_object(Class).select { |c| c < Tina4::ORM rescue false }.each do |klass|
+          # An anonymous subclass (Class.new(Tina4::ORM)) has no name, so it was
+          # not loaded from a model file, and asking it for its default table
+          # name raises. Skip it rather than fail the whole discovery.
+          next if klass.name.nil?
           next unless klass.respond_to?(:table_name) && klass.table_name
           register(klass, public: public, secure_reads: secure_reads)
           discovered << klass.name
