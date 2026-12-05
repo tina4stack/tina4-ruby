@@ -265,7 +265,7 @@ module Tina4
       uri = build_uri(path, params)
       headers = configured_headers(uri).dup
       cookie = cookie_header
-      headers["Cookie"] = cookie if @cookies_enabled && cookie
+      headers["Cookie"] = cookie if jar_cookie_allowed? && cookie
       headers = origin_headers(uri, headers)
 
       begin
@@ -514,8 +514,8 @@ module Tina4
       request = request_class.new(uri)
       apply_headers(request, headers || {})
       cookie = cookie_header
-      request["Cookie"] = cookie if @cookies_enabled && cookie
-      unless same_origin?(uri, URI.parse(@base_url))
+      request["Cookie"] = cookie if jar_cookie_allowed? && cookie
+      if off_base_origin?(uri)
         request.delete("Authorization")
         request.delete("Cookie")
       end
@@ -543,7 +543,21 @@ module Tina4
     end
 
     def origin_headers(uri, headers)
-      same_origin?(uri, URI.parse(@base_url)) ? headers : strip_cross_origin(headers)
+      off_base_origin?(uri) ? strip_cross_origin(headers) : headers
+    end
+
+    # Only a client WITH a base URL has an origin to hold its credentials to.
+    # Without one, the URL each call names is the origin: the Authorization
+    # header goes to it, like every other configured header. A redirect to
+    # another origin still drops it.
+    def off_base_origin?(uri)
+      !@base_url.empty? && !same_origin?(uri, URI.parse(@base_url))
+    end
+
+    # The cookie jar belongs to the base origin, so a client without one never
+    # sends jar cookies.
+    def jar_cookie_allowed?
+      @cookies_enabled && !@base_url.empty?
     end
 
     def apply_headers(request, extra_headers)
@@ -636,7 +650,7 @@ module Tina4
       headers = {}
       request.each_header { |key, value| headers[key] = value }
       cookie = cookie_header
-      headers["cookie"] = cookie if @cookies_enabled && cookie
+      headers["cookie"] = cookie if jar_cookie_allowed? && cookie
       headers = origin_headers(uri, headers)
       body = request.body
 

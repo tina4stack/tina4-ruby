@@ -5,6 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+require "time"
 
 module Tina4
   # Multi-backend response cache for GET requests.
@@ -396,6 +397,12 @@ module Tina4
       return unless may_store?(request, response)
 
       effective_ttl = ttl || @ttl
+      lifetime = freshness_lifetime(response)
+      unless lifetime.nil?
+        return if lifetime <= 0
+
+        effective_ttl = [effective_ttl, lifetime].min
+      end
       key = cache_key(method, url)
       expires_at = Time.now.to_f + effective_ttl
       vary = vary_fields(response)
@@ -429,6 +436,43 @@ module Tina4
     # Response directives that let a SHARED cache store a response to a request
     # carrying Authorization (RFC 9111 s3.5).
     SHARED_CACHE_DIRECTIVES = %w[public s-maxage must-revalidate].freeze
+
+    # The response's own freshness lifetime in seconds, for a SHARED cache.
+    #
+    # RFC 9111 s4.2.1: s-maxage first, then max-age, then Expires. nil when the
+    # response states none, which leaves the configured TTL to decide. A value
+    # that cannot be read counts as already stale (0): s4.2.1 asks a cache to
+    # treat invalid freshness information as stale, and s5.3 says an Expires
+    # that is not a valid date ("0" above all) is in the past.
+    #
+    # This cache can neither revalidate nor serve a stale response (s4.2.4), so
+    # an entry never outlives this lifetime, and a response that is stale on
+    # arrival (max-age=0, s-maxage=0, Expires: 0) is not stored at all,
+    # whatever public or must-revalidate says.
+    #
+    # @param response [Object, nil]
+    # @return [Integer, nil]
+    def freshness_lifetime(response)
+      directives = {}
+      header_value(response, "Cache-Control").to_s.split(",").each do |token|
+        name, value = token.split("=", 2)
+        name = name.to_s.strip.downcase
+        directives[name] = value.to_s.strip.delete('"') unless name.empty? || directives.key?(name)
+      end
+      %w[s-maxage max-age].each do |name|
+        next unless directives.key?(name)
+
+        return directives[name].match?(/\A[0-9]+\z/) ? directives[name].to_i : 0
+      end
+      expires = header_value(response, "Expires")
+      return nil if expires.nil?
+
+      begin
+        [(Time.httpdate(expires.strip) - Time.now).to_i, 0].max
+      rescue ArgumentError
+        0
+      end
+    end
 
     # Case-insensitive header lookup on a request or response.
     #
