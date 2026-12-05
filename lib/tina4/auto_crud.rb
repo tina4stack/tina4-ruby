@@ -31,6 +31,13 @@ module Tina4
         @public_flags ||= {}
       end
 
+      # Per-model secure-reads flag (model_class => Boolean). Default false:
+      # the read routes stay public (ADR-0094). Mirrors tina4-php's
+      # `$this->secureReads` map.
+      def secure_read_flags
+        @secure_read_flags ||= {}
+      end
+
       # Register a model for auto-CRUD.
       #
       # @param model_class [Class] the ORM subclass to expose
@@ -40,15 +47,21 @@ module Tina4
       #   (a valid bearer token is required), matching the router's rule that
       #   POST/PUT/PATCH/DELETE require auth unless explicitly opened. Parity
       #   with tina4-python / tina4-php.
-      def register(model_class, public: false)
+      # @param secure_reads [Boolean] when true, the read routes (GET list and
+      #   GET by id) require a valid token as well, as a `.secure` route does,
+      #   and route lists and Swagger show them secured. Default false keeps
+      #   reads public (ADR-0094).
+      def register(model_class, public: false, secure_reads: false)
         models << model_class unless models.include?(model_class)
         public_flags[model_class] = public
+        secure_read_flags[model_class] = secure_reads
       end
 
       # Generate REST endpoints for all registered models
       def generate_routes(prefix: "/api")
         models.each do |model_class|
-          generate_routes_for(model_class, prefix: prefix, public: public_flags[model_class])
+          generate_routes_for(model_class, prefix: prefix, public: public_flags[model_class],
+                                           secure_reads: secure_read_flags[model_class])
         end
       end
 
@@ -83,9 +96,11 @@ module Tina4
       # @param public [Boolean, nil] when true, the write routes
       #   (POST/PUT/DELETE) opt out of the secure-by-default gate via
       #   `.no_auth`. When nil (the default), the flag stored at register()
-      #   time is used, falling back to false (secure). The read routes (GET)
-      #   are never gated regardless.
-      def generate_routes_for(model_class, prefix: "/api", public: nil)
+      #   time is used, falling back to false (secure).
+      # @param secure_reads [Boolean, nil] when true, the read routes (GET list
+      #   and GET by id) are marked `.secure`. When nil (the default), the flag
+      #   stored at register() time is used, falling back to false (public reads).
+      def generate_routes_for(model_class, prefix: "/api", public: nil, secure_reads: nil)
         table = model_class.table_name
         pk = model_class.primary_key_field || :id
         pretty_name = table.to_s.split("_").map(&:capitalize).join(" ")
@@ -94,9 +109,10 @@ module Tina4
         # Explicit arg wins; otherwise fall back to the flag recorded by
         # register(), otherwise secure-by-default.
         is_public = public.nil? ? (public_flags[model_class] || false) : public
+        reads_secure = secure_reads.nil? ? secure_read_flags[model_class] == true : secure_reads
 
         # GET /api/{table} -- list all with pagination, filtering, sorting
-        Tina4::Router.add("GET", "#{prefix}/#{table}", proc { |req, res|
+        list_route = Tina4::Router.add("GET", "#{prefix}/#{table}", proc { |req, res|
           begin
             per_page = (req.query["per_page"] || req.query["limit"] || 10).to_i
             # PAGE-DEC-01: cap an oversized ?per_page=/?limit= BEFORE it is used to
@@ -195,7 +211,7 @@ module Tina4
                            model: model_class, model_list: true })
 
         # GET /api/{table}/{id} -- get single record
-        Tina4::Router.add("GET", "#{prefix}/#{table}/{id}", proc { |req, res|
+        get_route = Tina4::Router.add("GET", "#{prefix}/#{table}/{id}", proc { |req, res|
           begin
             record = find_addressed_record(model_class, req.params["id"])
             if record
@@ -208,6 +224,8 @@ module Tina4
           end
         }, swagger_meta: { summary: "Get #{pretty_name} by ID", tags: [table.to_s],
                            model: model_class })
+        # Opt-in: reads need a token too.
+        [list_route, get_route].each(&:secure) if reads_secure
 
         # POST /api/{table} -- create record
         post_route = Tina4::Router.add("POST", "#{prefix}/#{table}", proc { |req, res|
@@ -307,8 +325,10 @@ module Tina4
       # @param public [Boolean] when true, opt discovered models' write routes
       #   out of the secure-by-default gate (see .register). Default false keeps
       #   writes gated. Parity with tina4-python / tina4-php.
+      # @param secure_reads [Boolean] when true, discovered models' read routes
+      #   require a token (see .register). Default false keeps reads public.
       # @return [Array<String>] list of discovered model class names
-      def discover(models_dir = "src/orm", prefix: "/api", public: false)
+      def discover(models_dir = "src/orm", prefix: "/api", public: false, secure_reads: false)
         discovered = []
         return discovered unless Dir.exist?(models_dir)
 
@@ -318,8 +338,12 @@ module Tina4
 
         # Find all ORM subclasses that have a table_name
         ObjectSpace.each_object(Class).select { |c| c < Tina4::ORM rescue false }.each do |klass|
+          # An anonymous subclass (Class.new(Tina4::ORM)) has no name, so it was
+          # not loaded from a model file, and asking it for its default table
+          # name raises. Skip it rather than fail the whole discovery.
+          next if klass.name.nil?
           next unless klass.respond_to?(:table_name) && klass.table_name
-          register(klass, public: public)
+          register(klass, public: public, secure_reads: secure_reads)
           discovered << klass.name
         end
 
@@ -330,6 +354,7 @@ module Tina4
       def clear!
         @models = []
         @public_flags = {}
+        @secure_read_flags = {}
       end
 
       # Alias for parity with other frameworks
