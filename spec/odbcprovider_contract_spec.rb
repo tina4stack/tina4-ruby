@@ -33,13 +33,16 @@
 # TINA4_TEST_ODBC_USERNAME/_PASSWORD drive the credentials case.
 
 require "spec_helper"
+require_relative "support/odbc_live"
 
 RSpec.describe "ODBC provider contract" do
   before(:all) { @dsn = ENV["TINA4_TEST_ODBC_DSN"] }
 
   around(:each) do |example|
-    if @dsn.nil? || @dsn.empty?
-      skip "TINA4_TEST_ODBC_DSN not set (needs a live ODBC source)"
+    if OdbcLive.platform_skip_reason
+      skip OdbcLive.platform_skip_reason
+    elsif @dsn.nil? || @dsn.empty?
+      skip "[needs:postgres] TINA4_TEST_ODBC_DSN not set (needs a live ODBC source)"
     else
       example.run
     end

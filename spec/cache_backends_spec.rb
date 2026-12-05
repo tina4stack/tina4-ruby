@@ -63,6 +63,25 @@ RSpec.describe Tina4::CacheBackends do
     false
   end
 
+  # Live coordinates from the canonical TINA4_TEST_* names (ADR-0038), CI's
+  # default ports as the fallback only.
+  def redis_ep = TestServices.endpoint("REDIS", 6379, "localhost")
+  def valkey_ep = TestServices.endpoint("VALKEY", 6380, "localhost")
+  def memcached_ep = TestServices.endpoint("MEMCACHED", 11_211, "localhost")
+  def mongo_ep = TestServices.endpoint("MONGO", 27_017, "localhost")
+
+  # The password Redis: TINA4_TEST_REDIS_AUTH_URL carries host, port, password
+  # and db index. The fallback is CI's coordinate.
+  def redis_auth_url
+    url = ENV["TINA4_TEST_REDIS_AUTH_URL"].to_s.strip
+    url.empty? ? "redis://:s3cret@localhost:6381/2" : url
+  end
+
+  def redis_auth_ep
+    uri = TestServices.parse(redis_auth_url)
+    [uri.host, uri.port || 6379]
+  end
+
   # Round-trip contract shared by every backend (mirrors Python _roundtrip).
   def roundtrip(backend, expect_name)
     backend.clear
@@ -94,6 +113,9 @@ RSpec.describe Tina4::CacheBackends do
       Dir.mktmpdir do |dir|
         b = described_class.create_backend(backend: "database", url: "sqlite:///#{dir}/cache.db")
         roundtrip(b, "database")
+      ensure
+        # Windows cannot remove the temp dir while cache.db is still open.
+        b&.instance_variable_get(:@db)&.close
       end
     end
 
@@ -185,24 +207,27 @@ RSpec.describe Tina4::CacheBackends do
 
   describe "redis backend" do
     it "round-trips against redis on 6379 (db index 2)" do
-      skip "redis not running" unless reachable?("localhost", 6379)
-      b = described_class.create_backend(backend: "redis", url: "redis://localhost:6379/2")
+      host, port = redis_ep
+      skip "[needs:redis] redis not running at #{host}:#{port}" unless reachable?(host, port)
+      b = described_class.create_backend(backend: "redis", url: "redis://#{host}:#{port}/#{TestServices.db_index("REDIS", 2)}")
       roundtrip(b, "redis")
     end
   end
 
   describe "valkey backend" do
     it "round-trips against valkey on 6380 (db index 2)" do
-      skip "valkey not running" unless reachable?("localhost", 6380)
-      b = described_class.create_backend(backend: "valkey", url: "valkey://localhost:6380/2")
+      host, port = valkey_ep
+      skip "[needs:valkey] valkey not running at #{host}:#{port}" unless reachable?(host, port)
+      b = described_class.create_backend(backend: "valkey", url: "valkey://#{host}:#{port}/#{TestServices.db_index("VALKEY", 2)}")
       roundtrip(b, "valkey")
     end
   end
 
   describe "memcached backend" do
     it "round-trips against memcached on 11211 (prefixed, targeted delete)" do
-      skip "memcached not running" unless reachable?("localhost", 11211)
-      b = described_class.create_backend(backend: "memcached", url: "memcached://localhost:11211")
+      host, port = memcached_ep
+      skip "[needs:memcached] memcached not running at #{host}:#{port}" unless reachable?(host, port)
+      b = described_class.create_backend(backend: "memcached", url: "memcached://#{host}:#{port}")
       # roundtrip's clear() flush_all is harmless, but we also exercise a
       # uniquely-prefixed targeted key so we never depend on flush behaviour.
       b.set("isolated-#{Process.pid}", { "x" => 1 }, 60)
@@ -214,13 +239,14 @@ RSpec.describe Tina4::CacheBackends do
 
   describe "mongodb backend" do
     it "round-trips against mongo on 27017 (db/collection tina4_cache_rb)" do
-      skip "mongodb not running" unless reachable?("localhost", 27017)
+      host, port = mongo_ep
+      skip "[needs:mongo] mongodb not running at #{host}:#{port}" unless reachable?(host, port)
       begin
         require "mongo"
       rescue LoadError
         skip "mongo gem not installed"
       end
-      b = described_class.create_backend(backend: "mongodb", url: "mongodb://localhost:27017/tina4_cache_rb")
+      b = described_class.create_backend(backend: "mongodb", url: "mongodb://#{host}:#{port}/tina4_cache_rb")
       skip "mongo backend unavailable" unless b.available?
       roundtrip(b, "mongodb")
     end
@@ -230,17 +256,19 @@ RSpec.describe Tina4::CacheBackends do
 
   describe "authenticated redis (6381)" do
     it "connects with the right password and round-trips (db index 2)" do
-      skip "auth redis not running" unless reachable?("localhost", 6381)
-      b = described_class.create_backend(backend: "redis", url: "redis://:s3cret@localhost:6381/2")
+      skip "[needs:redis] auth redis not running" unless reachable?(*redis_auth_ep)
+      b = described_class.create_backend(backend: "redis", url: redis_auth_url)
       expect(b.name).to eq("redis") # must connect, NOT fall back to file
       roundtrip(b, "redis")
     end
 
     it "falls back to file on a wrong password (graceful, not a no-op)" do
-      skip "auth redis not running" unless reachable?("localhost", 6381)
+      skip "[needs:redis] auth redis not running" unless reachable?(*redis_auth_ep)
+      wrong = TestServices.parse(redis_auth_url)
+      wrong.password = "wrongpass"
       Dir.mktmpdir do |dir|
         ENV["TINA4_CACHE_DIR"] = dir
-        b = described_class.create_backend(backend: "redis", url: "redis://:wrongpass@localhost:6381/2")
+        b = described_class.create_backend(backend: "redis", url: wrong.to_s)
         expect(b.name).to eq("file")
         b.set("k", { "v" => 1 }, 60)
         expect(b.get("k")).to eq({ "v" => 1 })
@@ -287,6 +315,8 @@ RSpec.describe "Persistent DB query cache backend" do
       expect(db.cache_stats[:mode]).to eq("persistent")
       expect(db.cache_stats[:hits]).to be >= 1
       expect(db.cache_stats[:backend]).to eq("memory")
+    ensure
+      db&.close # Windows cannot remove the temp dir while qc.db is open
     end
   end
 
@@ -300,14 +330,17 @@ RSpec.describe "Persistent DB query cache backend" do
       expect(db.cache_stats[:size]).to eq(1)
       Tina4::Database.reset_request_caches # no-op in persistent mode
       expect(db.cache_stats[:size]).to eq(1)
+    ensure
+      db&.close # Windows cannot remove the temp dir while qc.db is open
     end
   end
 
   it "shares a redis backend across separate Database instances" do
-    skip "redis not running" unless reachable?("localhost", 6379)
+    host, port = TestServices.endpoint("REDIS", 6379, "localhost")
+    skip "[needs:redis] redis not running at #{host}:#{port}" unless reachable?(host, port)
     ENV["TINA4_DB_CACHE"] = "true"
     ENV["TINA4_DB_CACHE_BACKEND"] = "redis"
-    ENV["TINA4_DB_CACHE_URL"] = "redis://localhost:6379/2" # isolation: db index 2
+    ENV["TINA4_DB_CACHE_URL"] = "redis://#{host}:#{port}/#{TestServices.db_index("REDIS", 2)}" # isolation: own db index
     ENV.delete("TINA4_AUTO_CACHING")
     Dir.mktmpdir do |dir|
       path = "sqlite:///#{dir}/shared.db"
@@ -324,21 +357,27 @@ RSpec.describe "Persistent DB query cache backend" do
       expect(r.map { |row| row[:n] }).to eq(%w[x y])
       expect(stats[:backend]).to eq("redis")
       db2.cache_clear
+    ensure
+      [db1, db2].each { |db| db&.close } # Windows cannot remove the dir while shared.db is open
     end
   end
 
   describe "memcached scoping (regression)" do
+    mc_host, mc_port = TestServices.endpoint("MEMCACHED", 11_211)
     mc_up = begin
-      Socket.tcp("127.0.0.1", 11_211, connect_timeout: 2, &:close)
+      Socket.tcp(mc_host, mc_port, connect_timeout: 2, &:close)
       true
     rescue StandardError
       false
     end
 
-    before { skip("memcached not running on 11211") unless mc_up }
+    before { skip("[needs:memcached] memcached not running on #{mc_host}:#{mc_port}") unless mc_up }
+
+    define_method(:mc_ep) { [mc_host, mc_port] }
+    define_method(:mc_url) { "memcached://#{mc_host}:#{mc_port}" }
 
     def raw_memcached
-      sock = Socket.tcp("127.0.0.1", 11_211, connect_timeout: 3)
+      sock = Socket.tcp(*mc_ep, connect_timeout: 3)
       yield sock
     ensure
       begin
@@ -353,7 +392,7 @@ RSpec.describe "Persistent DB query cache backend" do
     # size counted every key written by every other application sharing that
     # server. NO MOCK: a second REAL client writes to the same REAL server.
     it "counts OUR entries, not another tenant's" do
-      b = Tina4::CacheBackends::MemcachedBackend.new(url: "memcached://127.0.0.1:11211")
+      b = Tina4::CacheBackends::MemcachedBackend.new(url: mc_url)
       b.clear
       expect(b.stats[:size]).to eq(0)
 
@@ -374,7 +413,7 @@ RSpec.describe "Persistent DB query cache backend" do
     # Regression: clear sent flush_all and wiped the WHOLE server, destroying
     # every other application's keys. cache_clear is public API.
     it "does not wipe another tenant's keys on clear" do
-      b = Tina4::CacheBackends::MemcachedBackend.new(url: "memcached://127.0.0.1:11211")
+      b = Tina4::CacheBackends::MemcachedBackend.new(url: mc_url)
       b.clear
       b.set("ours", { "a" => 1 }, 60)
 

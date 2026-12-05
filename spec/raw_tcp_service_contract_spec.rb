@@ -402,7 +402,7 @@ RSpec.describe "Raw TCP service contract (feature 142)" do
       "PROBE_PORT" => http_port.to_s, "TINA4_NO_AI_PORT" => "true"
     ).merge(extra_env)
     log_path = File.join(dir, "server.log")
-    pid = spawn(env, RbConfig.ruby, app_path, chdir: dir, out: log_path, err: log_path, pgroup: true)
+    pid = spawn(env, RbConfig.ruby, app_path, chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     server = ShutdownProbe::Server.new(pid, http_port, dir, log_path)
     server.wait_until_serving!("/ping", timeout: 40)
     @child = server
@@ -430,7 +430,7 @@ RSpec.describe "Raw TCP service contract (feature 142)" do
   end
 
   it "SIGTERM drains the live TCP connection and exits 0" do
-    skip "[needs:runtime=posix-signals] SIGTERM unavailable" unless Signal.list.key?("TERM")
+    skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable?
     server, _http_port, tcp_port = boot_child("TINA4_SHUTDOWN_TIMEOUT" => "10")
 
     expect(wait_until(timeout: 10) do

@@ -235,7 +235,7 @@ RSpec.describe "Batch insert — MySQL (live)" do
 
   before(:all) do
     @skip_reason = if !batch_mysql2_gem?
-                     "mysql2 gem not installed (MySQL driver unavailable) — install the :databases bundle group"
+                     "mysql2 gem not installed (MySQL driver unavailable) — install the :mysql bundle group"
                    elsif !batch_mysql_reachable?
                      "MySQL not reachable at #{MYSQL_BI_HOST}:#{MYSQL_BI_PORT} (skip)"
                    end

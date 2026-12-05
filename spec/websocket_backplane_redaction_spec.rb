@@ -40,7 +40,12 @@ require "rbconfig"
 
 RSpec.describe "WebSocket backplane log redaction (real password Redis)" do
   let(:repository_root) { File.expand_path("..", __dir__) }
-  let(:auth_url) { "redis://:s3cret@127.0.0.1:6381/3" }
+  # The password Redis from the canonical TINA4_TEST_REDIS_AUTH_URL (ADR-0038),
+  # which carries host, port, password and db; CI's coordinate is the fallback.
+  let(:auth_url) do
+    url = ENV["TINA4_TEST_REDIS_AUTH_URL"].to_s.strip
+    url.empty? ? "redis://:s3cret@127.0.0.1:6381/3" : url
+  end
   let(:password) { URI.parse(auth_url).password.to_s }
 
   before do

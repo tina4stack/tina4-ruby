@@ -37,9 +37,16 @@ RSpec.describe "Tina4.run! browser launch", :slow do
   def boot(env: {}, argv: [])
     dir = SpecTmpdir.create("tina4-run-browser")
     marker = File.join(dir, "browser_opened")
-    launcher = File.join(dir, "launcher.sh")
-    File.write(launcher, "#!/bin/sh\necho \"$@\" >> #{marker}\n")
-    File.chmod(0o755, launcher)
+    # A recording launcher the platform can execute: a batch file on Windows
+    # (system() runs it through cmd.exe), a shell script elsewhere.
+    if Gem.win_platform?
+      launcher = File.join(dir, "launcher.cmd")
+      File.write(launcher, "@echo %* >> \"#{marker.tr('/', File::ALT_SEPARATOR)}\"\r\n")
+    else
+      launcher = File.join(dir, "launcher.sh")
+      File.write(launcher, "#!/bin/sh\necho \"$@\" >> #{marker}\n")
+      File.chmod(0o755, launcher)
+    end
     # Belt and braces: the OS launchers are shadowed on PATH by the same
     # recording script, so even a launch that ignored the hook is observed -
     # and never reaches a real browser.
@@ -62,7 +69,7 @@ RSpec.describe "Tina4.run! browser launch", :slow do
       }.merge(ci_variables.to_h { |name| [name, nil] }).merge(env)
     )
     pid = spawn(child_env, RbConfig.ruby, File.join(dir, "app.rb"), *argv,
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     server = ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")
     # open_browser waits 2s before launching; give it room to do so.
     sleep 3

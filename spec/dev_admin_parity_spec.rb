@@ -52,7 +52,7 @@ RSpec.describe "Tina4::DevAdmin parity routes" do
   end
 
   it "reads a file via /__dev/api/file" do
-    File.write("a.md", "# test\n")
+    File.binwrite("a.md", "# test\n") # binwrite: a text-mode write stores CRLF on Windows
     status, _, body = Tina4::DevAdmin.handle_request(make_env("GET", "/__dev/api/file", query: "path=a.md"))
     expect(status).to eq(200)
     data = JSON.parse(body.first)

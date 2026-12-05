@@ -40,6 +40,17 @@ module ShutdownProbe
     port
   end
 
+  # A free port whose dev AI port (port + 1000) is still a legal port. Windows
+  # hands out ephemeral ports up to 65535, so a plain free_port there often
+  # puts port + 1000 past the top of the range.
+  def free_port_with_ai_port
+    200.times do
+      candidate = free_port
+      return candidate if candidate + 1000 <= 65_535
+    end
+    raise "no free port with a legal port + 1000 after 200 tries"
+  end
+
   # Base child environment. The throwaway project has no Gemfile, so a child
   # still honouring the parent's Bundler env fails to boot; nil deletes a key.
   def base_env(overrides = {})
@@ -282,7 +293,7 @@ module ShutdownProbe
     # Unconditional: never gated on the handle looking alive, so a child that
     # spawned its own children cannot outlive the example.
     def destroy!
-      Process.kill("KILL", -@pid)
+      ProcessGroup.kill(@pid)
     rescue Errno::ESRCH, Errno::EPERM
       # already gone
     ensure

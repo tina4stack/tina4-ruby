@@ -84,9 +84,11 @@ RSpec.describe "Session handler construction performs no network I/O" do
   # which is also why the counting listener is a METHOD that yields a handle
   # rather than a class.
 
-  let(:redis_host) { ENV["TINA4_SESSION_REDIS_HOST"] || "127.0.0.1" }
-  let(:redis_port) { (ENV["TINA4_SESSION_REDIS_PORT"] || "6379").to_i }
-  let(:mongo_uri)  { ENV["TINA4_MONGO_URI"] || "mongodb://127.0.0.1:27017" }
+  # Coordinates from the canonical TINA4_TEST_* names (ADR-0038), CI's default
+  # ports as the fallback only.
+  let(:redis_host) { TestServices.endpoint("REDIS", 6379)[0] }
+  let(:redis_port) { TestServices.endpoint("REDIS", 6379)[1] }
+  let(:mongo_uri)  { ENV["TINA4_TEST_MONGO_URI"] || ENV["TINA4_MONGO_URI"] || "mongodb://127.0.0.1:27017" }
 
   # --- The instrument: a REAL server, not a double --------------------------
 
@@ -229,7 +231,8 @@ RSpec.describe "Session handler construction performs no network I/O" do
       # DRIVER SANITY for the side-effect probe: a fresh connection must be able
       # to SEE a table in this file, or "the table is absent" proves nothing.
       database.execute("CREATE TABLE tina4_session_probe (id INTEGER)")
-      expect(Tina4::Database.new("sqlite:///#{database_path}").table_exists?("tina4_session_probe")).to be(true),
+      sanity = Tina4::Database.new("sqlite:///#{database_path}")
+      expect(sanity.table_exists?("tina4_session_probe")).to be(true),
                                                                                                        "an independent connection cannot see a table that definitely exists - the " \
                                                                                                        "probe below could not detect the DDL it is looking for"
 
@@ -241,6 +244,8 @@ RSpec.describe "Session handler construction performs no network I/O" do
                                                       "connection, outside the failure policy. Because Request#session builds a " \
                                                       "Session per request, that ran on EVERY request."
     ensure
+      # Close every connection first: Windows cannot remove an open SQLite file.
+      [database, sanity, probe].each { |db| db&.close }
       FileUtils.remove_entry(directory) if Dir.exist?(directory)
     end
   end
@@ -308,9 +313,9 @@ RSpec.describe "Session handler construction performs no network I/O" do
     mongo_port = (mongo_uri[%r{//[^:/]+:(\d+)}, 1] || "27017").to_i
 
     unless service_reachable?(redis_host, redis_port)
-      skip "redis is not reachable at #{redis_host}:#{redis_port}"
+      skip "[needs:redis] redis is not reachable at #{redis_host}:#{redis_port}"
     end
-    skip "mongodb is not reachable at #{mongo_host}:#{mongo_port}" unless service_reachable?(mongo_host, mongo_port)
+    skip "[needs:mongo] mongodb is not reachable at #{mongo_host}:#{mongo_port}" unless service_reachable?(mongo_host, mongo_port)
 
     session_id = "lazyok-#{SecureRandom.hex(6)}"
 
@@ -352,6 +357,7 @@ RSpec.describe "Session handler construction performs no network I/O" do
                                                    "the database round-trip broke - the table is created on first use, so a " \
                                                    "deferred ensure_table that never runs shows up exactly here"
     ensure
+      database&.close # Windows cannot remove an open SQLite file
       FileUtils.remove_entry(directory) if Dir.exist?(directory)
     end
   end

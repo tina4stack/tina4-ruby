@@ -198,9 +198,11 @@ end
 # GreenMail coordinates are `let`s; the reachability / build / deliver helpers
 # are instance methods.
 RSpec.describe "Messenger contract invariants" do
-  let(:greenmail_host) { ENV.fetch("TINA4_MAIL_HOST", "127.0.0.1") }
-  let(:greenmail_smtp_port) { ENV.fetch("TINA4_MAIL_PORT", "3025").to_i }
-  let(:greenmail_imap_port) { ENV.fetch("TINA4_MAIL_IMAP_PORT", "3143").to_i }
+  # Coordinates from the canonical TINA4_TEST_SMTP_* / TINA4_TEST_IMAP_* names
+  # (ADR-0038), CI's GreenMail ports as the fallback only.
+  let(:greenmail_host) { TestServices.endpoint("SMTP", 3025)[0] }
+  let(:greenmail_smtp_port) { TestServices.endpoint("SMTP", 3025)[1] }
+  let(:greenmail_imap_port) { TestServices.endpoint("IMAP", 3143)[1] }
 
   # Unique recipient per example -> a fresh, isolated mailbox (GreenMail creates
   # it on first access, auth is disabled), so examples never contaminate each other.
@@ -245,7 +247,7 @@ RSpec.describe "Messenger contract invariants" do
     return if service_reachable?(greenmail_host, greenmail_imap_port) &&
               service_reachable?(greenmail_host, greenmail_smtp_port)
 
-    skip "GreenMail mail server not reachable at #{greenmail_host} " \
+    skip "[needs:smtp] [needs:imap] GreenMail mail server not reachable at #{greenmail_host} " \
          "(SMTP #{greenmail_smtp_port} / IMAP #{greenmail_imap_port})"
   end
 

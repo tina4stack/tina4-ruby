@@ -102,7 +102,9 @@ RSpec.describe "tina4ruby build" do
       expect(out).to include("Run: docker run -p 7147:7147 #{tag}")
 
       # Read the image back from the REAL daemon — it genuinely exists now.
-      listed = `docker images #{tag} --format '{{.Repository}}:{{.Tag}}'`.strip
+      # An argument vector: a backtick runs cmd.exe on Windows, which keeps
+      # single quotes literally.
+      listed = IO.popen(["docker", "images", tag, "--format", "{{.Repository}}:{{.Tag}}"], &:read).strip
       expect(listed).to eq(tag)
     ensure
       system("docker", "rmi", "-f", tag, out: File::NULL, err: File::NULL)

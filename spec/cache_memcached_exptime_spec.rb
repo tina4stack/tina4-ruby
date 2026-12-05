@@ -7,6 +7,7 @@
 
 
 require "spec_helper"
+require_relative "support/memcached_clock"
 require "securerandom"
 
 # CACHE CONTRACT - memcached's 30-day exptime cliff.
@@ -96,6 +97,10 @@ RSpec.describe "cache memcached exptime" do
   end
 
   it "a ttl beyond the cliff keeps its full lifetime" do
+    # An absolute exptime is judged against memcached's own "now".
+    host, port = TestServices.endpoint("MEMCACHED", 11_211)
+    skew_reason = MemcachedClock.skip_reason(host, port)
+    skip(skew_reason) if skew_reason
     backend = CacheMemcachedExptimeContract.backend
     key = CacheMemcachedExptimeContract.unique_key("fulllife")
     asked = CacheMemcachedExptimeContract::SIXTY_DAYS

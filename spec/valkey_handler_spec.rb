@@ -39,8 +39,10 @@ REDIS_GEM_AVAILABLE =
   end
 
 RSpec.describe Tina4::SessionHandlers::ValkeyHandler do
-  # localhost:6380 is the provisioned Valkey (RESP) service in the dev/CI stack.
-  VALKEY_TEST_PORT = 6380
+  # The provisioned Valkey (RESP) service, from the canonical TINA4_TEST_VALKEY_*
+  # names (ADR-0038); CI's localhost:6380 is the fallback only. The examples that
+  # pin the handler's own DEFAULT host ("localhost") still leave the host unset.
+  VALKEY_TEST_HOST, VALKEY_TEST_PORT = TestServices.endpoint("VALKEY", 6380, "localhost")
 
   before(:each) do
     skip "redis gem not installed (required for the Valkey RESP client)" unless REDIS_GEM_AVAILABLE
@@ -48,11 +50,11 @@ RSpec.describe Tina4::SessionHandlers::ValkeyHandler do
     # Skip (hard-fail under TINA4_REQUIRE_SERVICES) if Valkey is unreachable so a
     # behavioural assertion never silently passes against a dead backend.
     begin
-      probe = Redis.new(host: "localhost", port: VALKEY_TEST_PORT, timeout: 2)
+      probe = Redis.new(host: VALKEY_TEST_HOST, port: VALKEY_TEST_PORT, timeout: 2)
       probe.ping
       probe.close
     rescue StandardError => e
-      skip "Valkey not reachable on localhost:#{VALKEY_TEST_PORT}: #{e.class}: #{e.message}"
+      skip "[needs:valkey] Valkey not reachable on #{VALKEY_TEST_HOST}:#{VALKEY_TEST_PORT}: #{e.class}: #{e.message}"
     end
 
     # Unique per-example prefix so concurrent/parallel runs never collide and
@@ -74,7 +76,7 @@ RSpec.describe Tina4::SessionHandlers::ValkeyHandler do
   after(:each) do
     # Best-effort cleanup of any keys this example wrote to the real Valkey.
     begin
-      r = Redis.new(host: "localhost", port: VALKEY_TEST_PORT, timeout: 2)
+      r = Redis.new(host: VALKEY_TEST_HOST, port: VALKEY_TEST_PORT, timeout: 2)
       keys = r.keys("#{@prefix}*")
       r.del(*keys) unless keys.empty?
       r.close
@@ -103,7 +105,7 @@ RSpec.describe Tina4::SessionHandlers::ValkeyHandler do
     it "applies custom config so writes land under the custom prefix in Valkey" do
       custom_prefix = "tina4:rbspec:valkey:custom:#{Process.pid}:#{object_id}:"
       handler = Tina4::SessionHandlers::ValkeyHandler.new(
-        host: "localhost",
+        host: VALKEY_TEST_HOST,
         port: VALKEY_TEST_PORT,
         db: 0,
         prefix: custom_prefix,
@@ -115,7 +117,7 @@ RSpec.describe Tina4::SessionHandlers::ValkeyHandler do
         # a write lands under the custom prefix (not the default "tina4:session:")
         # and is readable back through the same handler.
         handler.write("c1", { "user_id" => 7 })
-        raw = Redis.new(host: "localhost", port: VALKEY_TEST_PORT, timeout: 2)
+        raw = Redis.new(host: VALKEY_TEST_HOST, port: VALKEY_TEST_PORT, timeout: 2)
         stored = raw.get("#{custom_prefix}c1")
         ttl_remaining = raw.ttl("#{custom_prefix}c1")
         raw.close
@@ -194,7 +196,7 @@ RSpec.describe Tina4::SessionHandlers::ValkeyHandler do
 
     it "writes JSON into Valkey under the prefixed key" do
       handler.write("s", { "u" => 5 })
-      raw = Redis.new(host: "localhost", port: VALKEY_TEST_PORT, timeout: 2)
+      raw = Redis.new(host: VALKEY_TEST_HOST, port: VALKEY_TEST_PORT, timeout: 2)
       stored = raw.get("#{@prefix}s")
       raw.close
       # Real write: the value is stored as JSON at "<prefix>s" in Valkey.

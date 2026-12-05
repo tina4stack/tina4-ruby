@@ -42,6 +42,7 @@
 # queue_priority_invariant_spec.rb). Everything is a let/method/local.
 
 require "spec_helper"
+require_relative "support/kafka_live"
 require "socket"
 require "securerandom"
 require "tmpdir"
@@ -73,9 +74,10 @@ RSpec.describe "Queue clear/purge refusal on broker backends" do
 
   describe "kafka (constructs offline - runs locally)" do
     before do
+      skip(KafkaLive.skip_reason) if Gem.win_platform? && !KafkaLive.client_loadable?
       require "rdkafka"
     rescue LoadError
-      skip "the kafka refusal needs the rdkafka gem, which is not installed here"
+      skip "[needs:kafka] the kafka refusal needs the rdkafka gem, which is not installed here"
     end
 
     def kafka_queue

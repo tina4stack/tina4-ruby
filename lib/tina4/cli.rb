@@ -17,6 +17,7 @@ require "open3"     # Open3.capture2e — captures `ruby -c` output+status for `
 require_relative "port_takeover"
 require_relative "batch_spawn" # Tina4::BatchSpawn - runs a tina4.cmd client with its arguments intact
 require_relative "env"       # Tina4::Env.is_truthy -- resolve_config runs before lib/tina4 loads
+require_relative "executable_path" # Tina4::ExecutablePath.find - PATH lookup, PATHEXT-aware
 
 module Tina4
   class CLI
@@ -1562,15 +1563,7 @@ module Tina4
     # Locate an executable on PATH — the stdlib-only equivalent of Python's
     # shutil.which (no new gem). Honours PATHEXT on Windows.
     def which_executable(cmd)
-      exts = ENV["PATHEXT"] ? ENV["PATHEXT"].split(File::PATH_SEPARATOR) : [""]
-      ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).each do |dir|
-        next if dir.empty?
-        exts.each do |ext|
-          candidate = File.join(dir, "#{cmd}#{ext}")
-          return candidate if File.executable?(candidate) && !File.directory?(candidate)
-        end
-      end
-      nil
+      Tina4::ExecutablePath.find(cmd)
     end
 
     # ── version ───────────────────────────────────────────────────────────

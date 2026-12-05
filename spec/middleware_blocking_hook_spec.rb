@@ -52,7 +52,7 @@ RSpec.describe "A blocking middleware hook stalls only its own request (ADR-0111
     RUBY
     log_path = File.join(dir, "server.log")
     env = ShutdownProbe.base_env("TINA4_OVERRIDE_CLIENT" => "true", "TINA4_SUPPRESS" => "true")
-    group = Gem.win_platform? ? { new_pgroup: true } : { pgroup: true }
+    group = ProcessGroup.spawn_options
     pid = spawn(env, RbConfig.ruby, "app.rb", chdir: dir, out: log_path, err: log_path, **group)
     @server = ShutdownProbe::Server.new(pid, port, dir, log_path)
     @server.wait_until_serving!("/fast")

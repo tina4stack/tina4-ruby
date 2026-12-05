@@ -242,7 +242,8 @@ RSpec.describe "Security hardening" do
   #   * unreachable backend  -> the REAL RedisHandler / ValkeyHandler /
   #     MemcachedHandler pointed at 127.0.0.1:6399, a genuinely CLOSED port.
   #     The error is therefore whatever the real client actually raises.
-  #   * healthy backend      -> the REAL servers on 6379 / 6380 / 11211, read
+  #   * healthy backend      -> the REAL servers (TINA4_TEST_REDIS_* / _VALKEY_* /
+  #     _MEMCACHED_*, CI default 6379 / 6380 / 11211), read
   #     with a freshly generated session id so the empty read is genuinely
   #     empty rather than simulated.
   #   * "was it logged"      -> the REAL Tina4::Log writing a REAL file, then
@@ -276,17 +277,17 @@ RSpec.describe "Security hardening" do
     # host and port, with wording spec_helper.rb's TINA4_REQUIRE_SERVICES gate
     # recognises ("redis ... not reachable"), so a skip fails CI rather than
     # passing green.
-    def self.port_open?(port)
+    def self.port_open?(port, host = "127.0.0.1")
       require "socket"
-      Socket.tcp("127.0.0.1", port, connect_timeout: 1) { |s| s.close }
+      Socket.tcp(host, port, connect_timeout: 1) { |s| s.close }
       true
     rescue StandardError
       false
     end
 
-    def skip_unless_reachable(service, port)
-      unless self.class.port_open?(port)
-        skip "#{service} not reachable at 127.0.0.1:#{port} — start it or unset TINA4_REQUIRE_SERVICES"
+    def skip_unless_reachable(service, host, port)
+      unless self.class.port_open?(port, host)
+        skip "[needs:#{service}] #{service} not reachable at #{host}:#{port} — start it or unset TINA4_REQUIRE_SERVICES"
       end
     end
 
@@ -297,7 +298,13 @@ RSpec.describe "Security hardening" do
       memcached: Tina4::SessionHandlers::MemcachedHandler
     }.freeze
 
-    HEALTHY_PORTS = { redis: 6379, valkey: 6380, memcached: 11211 }.freeze
+    # [host, port] from the canonical TINA4_TEST_* names (ADR-0038), CI's
+    # default ports as the fallback only.
+    HEALTHY_ENDPOINTS = {
+      redis: TestServices.endpoint("REDIS", 6379),
+      valkey: TestServices.endpoint("VALKEY", 6380),
+      memcached: TestServices.endpoint("MEMCACHED", 11_211)
+    }.freeze
 
     # A real handler whose backend genuinely cannot be reached.
     def unreachable_handler(kind)
@@ -310,9 +317,9 @@ RSpec.describe "Security hardening" do
 
     # A real handler talking to the real running server.
     def healthy_handler(kind)
-      port = HEALTHY_PORTS.fetch(kind)
-      skip_unless_reachable(kind.to_s, port)
-      HANDLER_CLASSES.fetch(kind).new(host: "127.0.0.1", port: port)
+      host, port = HEALTHY_ENDPOINTS.fetch(kind)
+      skip_unless_reachable(kind.to_s, host, port)
+      HANDLER_CLASSES.fetch(kind).new(host: host, port: port)
     end
 
     let(:env) { { "HTTP_COOKIE" => "" } }
@@ -368,8 +375,15 @@ RSpec.describe "Security hardening" do
         err = err.cause
       end
 
-      expect(raised.message).to match(/Connection refused/i)
-      expect(chain.map(&:class)).to include(Errno::ECONNREFUSED),
+      # Windows (measured 2026-12-05, Windows 11): a connect to a closed loopback
+      # port is never refused - the SYN goes unanswered and the connect times
+      # out (Errno::ETIMEDOUT, "did not properly respond", even with a 5s
+      # timeout). That is still the REAL socket error off a real socket, so it
+      # is the platform's closed-port root cause there.
+      root_causes = [Errno::ECONNREFUSED]
+      root_causes << Errno::ETIMEDOUT if Gem.win_platform?
+      expect(raised.message).to match(Gem.win_platform? ? /Connection refused|did not properly respond|timed? ?out/i : /Connection refused/i)
+      expect(chain.map(&:class) & root_causes).not_to be_empty,
                                    "strict mode must re-raise the REAL socket error; " \
                                    "cause chain was #{chain.map { |e| "#{e.class}: #{e.message}" }.inspect}"
     end
@@ -550,7 +564,8 @@ RSpec.describe "Security hardening" do
         writer.write(sid, { "user" => "Alice" })
 
         # A SEPARATE real client — proves the bytes crossed the socket.
-        reader = HANDLER_CLASSES.fetch(kind).new(host: "127.0.0.1", port: HEALTHY_PORTS.fetch(kind))
+        host, port = HEALTHY_ENDPOINTS.fetch(kind)
+        reader = HANDLER_CLASSES.fetch(kind).new(host: host, port: port)
         expect(reader.read(sid)).to eq({ "user" => "Alice" })
         reader.destroy(sid)
       end

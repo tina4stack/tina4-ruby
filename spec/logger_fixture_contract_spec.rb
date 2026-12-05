@@ -467,7 +467,14 @@ RSpec.describe "the structured logger shared-fixture contract" do
   end
 
   it "ansi exists only on interactive text stdout" do
-    require "pty"
+    # Ruby's PTY (the real interactive tty below) does not exist on Windows; the
+    # non-interactive half still runs there, then the example is tagged.
+    has_pty = begin
+      require "pty"
+      true
+    rescue LoadError
+      false
+    end
 
     run_in_real_pty = lambda do |fmt|
       script = <<~RUBY
@@ -491,10 +498,12 @@ RSpec.describe "the structured logger shared-fixture contract" do
       output
     end
 
-    tty_text = run_in_real_pty.call("text")
-    expect(tty_text).to include("\e["), "an interactive tty running text format must carry ANSI colour"
-    tty_json = run_in_real_pty.call("json")
-    expect(tty_json).not_to include("\e["), "JSON must never carry ANSI, even on a tty"
+    if has_pty
+      tty_text = run_in_real_pty.call("text")
+      expect(tty_text).to include("\e["), "an interactive tty running text format must carry ANSI colour"
+      tty_json = run_in_real_pty.call("json")
+      expect(tty_json).not_to include("\e["), "JSON must never carry ANSI, even on a tty"
+    end
 
     # Non-interactive text stdout (a captured StringIO -- what a redirected
     # pipe looks like) must never carry ANSI.
@@ -509,6 +518,8 @@ RSpec.describe "the structured logger shared-fixture contract" do
     Tina4::Log.configure(format: "text", output: "file", log_dir: File.join(tmpdir, "filecheck"))
     Tina4::Log.warning("probe")
     expect(File.read(File.join(tmpdir, "filecheck", "tina4.log"))).not_to include("\e[")
+
+    skip "[needs:posix-pty] Ruby has no PTY on Windows; the interactive-tty half runs on Linux CI" unless has_pty
   end
 
   it "circular context is marked without raising" do

@@ -50,12 +50,12 @@ RSpec.describe "Session TTL contract" do
   # Locals, never constants: a constant assigned inside RSpec.describe is
   # defined on Object and is therefore GLOBAL, which has twice clobbered other
   # spec files in this repo (see spec_helper.rb:17-35).
-  redis_host = ENV["TINA4_SESSION_REDIS_HOST"] || "127.0.0.1"
-  redis_port = (ENV["TINA4_SESSION_REDIS_PORT"] || 6379).to_i
-  valkey_host = ENV["TINA4_SESSION_VALKEY_HOST"] || "127.0.0.1"
-  valkey_port = (ENV["TINA4_SESSION_VALKEY_PORT"] || 6380).to_i
-  memcached_host = ENV["TINA4_TEST_MEMCACHED_HOST"] || "127.0.0.1"
-  memcached_port = (ENV["TINA4_TEST_MEMCACHED_PORT"] || 11_211).to_i
+  # Coordinates from the canonical TINA4_TEST_* names (ADR-0038), CI's default
+  # ports as the fallback only; the handlers get them through their runtime
+  # TINA4_SESSION_* names in before(:each).
+  redis_host, redis_port = TestServices.endpoint("REDIS", 6379)
+  valkey_host, valkey_port = TestServices.endpoint("VALKEY", 6380)
+  memcached_host, memcached_port = TestServices.endpoint("MEMCACHED", 11_211)
   mongo_uri = ENV["TINA4_SESSION_MONGO_URI"] || ENV["TINA4_MONGO_URI"] || "mongodb://127.0.0.1:27017"
   mongo_host = mongo_uri[%r{//([^:/]+)}, 1] || "127.0.0.1"
   mongo_port = (mongo_uri[%r{//[^:/]+:(\d+)}, 1] || "27017").to_i
@@ -83,6 +83,16 @@ RSpec.describe "Session TTL contract" do
 
   define_method(:valkey_host_value) { valkey_host }
   define_method(:valkey_port_value) { valkey_port }
+  define_method(:service_env) do
+    {
+      "TINA4_SESSION_REDIS_HOST" => redis_host, "TINA4_SESSION_REDIS_PORT" => redis_port.to_s,
+      "TINA4_SESSION_REDIS_DB" => TestServices.db_index("REDIS", 0).to_s,
+      "TINA4_SESSION_VALKEY_HOST" => valkey_host, "TINA4_SESSION_VALKEY_PORT" => valkey_port.to_s,
+      "TINA4_SESSION_VALKEY_DB" => TestServices.db_index("VALKEY", 0).to_s,
+      "TINA4_SESSION_MEMCACHED_HOST" => memcached_host, "TINA4_SESSION_MEMCACHED_PORT" => memcached_port.to_s,
+      "TINA4_SESSION_MONGO_URI" => mongo_uri
+    }
+  end
 
   let(:tmp_dir) { Dir.mktmpdir("tina4-ttl-contract") }
   let(:db_file) { File.join(tmp_dir, "ttl_contract.db") }
@@ -114,10 +124,7 @@ RSpec.describe "Session TTL contract" do
   # Redis and the two backends are indistinguishable. Point it at the real
   # Valkey so this file genuinely covers six distinct backends.
   before(:each) do
-    set_real_env(
-      "TINA4_SESSION_VALKEY_HOST" => valkey_host_value,
-      "TINA4_SESSION_VALKEY_PORT" => valkey_port_value.to_s
-    )
+    set_real_env(service_env)
   end
 
   # A stored session is ABSENT when the handler returns nil OR an empty hash.

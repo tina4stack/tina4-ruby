@@ -132,7 +132,7 @@ module PumaShutdownProbe
 
     pid = spawn(child_env, RbConfig.ruby, exe_path, "serve", "--production",
                 "--host", "127.0.0.1", "--port", port.to_s, "--no-browser",
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!
   end
 end
@@ -149,6 +149,7 @@ RSpec.describe "Graceful shutdown (production / opt-in Puma)", :slow do
 
   describe "SIGTERM" do
     before(:all) do
+      skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable?
       @server = PumaShutdownProbe.boot(slow_seconds: 2.0)
       @dbcheck_status, @dbcheck_body = @server.get("/dbcheck")
       @request = @server.start_request("/slow")
@@ -196,6 +197,7 @@ RSpec.describe "Graceful shutdown (production / opt-in Puma)", :slow do
   end
 
   it "TINA4_SHUTDOWN_TIMEOUT bounds the production drain" do
+    skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable?
     server = PumaShutdownProbe.boot(slow_seconds: 6.0, shutdown_timeout: 1)
     begin
       request = server.start_request("/slow", read_timeout: 20)
@@ -220,6 +222,7 @@ RSpec.describe "Graceful shutdown (production / opt-in Puma)", :slow do
   end
 
   it "sends RFC 6455 close code 1001 to live WebSocket connections" do
+    skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable?
     server = PumaShutdownProbe.boot(slow_seconds: 0.2)
     socket = nil
     begin
@@ -271,6 +274,8 @@ RSpec.describe "Graceful shutdown (production / opt-in Puma)", :slow do
       expect(server.log).to include("(tina4-server)")
       expect(server.log).not_to include("Production server: puma")
 
+      # The selection above is proven everywhere; the graceful exit needs a real TERM.
+      skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable?
       server.signal("TERM")
       expect(server.wait_for_exit(25)&.exitstatus).to eq(0)
     ensure

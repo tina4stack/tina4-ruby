@@ -137,7 +137,12 @@ RSpec.describe "TINA4_DATABASE_CONNECT_TIMEOUT bounds every network connect" do
   # forked child and ask whether the child is still blocked afterwards. The
   # child is SIGKILLed and reaped either way - when this was measured, a wedged
   # C call could not be stopped any other way (SIGTERM was never delivered).
-  def still_blocked_after?(seconds)
+  def still_blocked_after?(seconds, &block)
+    # Windows has no fork. The connect runs on a thread there instead: pg's
+    # connect waits on its socket through Ruby's IO, so the thread is blocked in
+    # the REAL connect and can still be killed afterwards.
+    return still_blocked_on_thread_after?(seconds, &block) if Gem.win_platform?
+
     child = fork do
       begin
         yield
@@ -161,6 +166,18 @@ RSpec.describe "TINA4_DATABASE_CONNECT_TIMEOUT bounds every network connect" do
       Process.waitpid(child) rescue nil
       true
     end
+  end
+
+  def still_blocked_on_thread_after?(seconds)
+    worker = Thread.new do
+      yield
+    rescue Exception # rubocop:disable Lint/RescueException
+      nil
+    end
+    finished = worker.join(seconds)
+    worker.kill unless finished
+    worker.join(2)
+    finished.nil?
   end
 
   def expect_contract_error(host, port)
@@ -514,6 +531,13 @@ RSpec.describe "TINA4_DATABASE_CONNECT_TIMEOUT bounds every network connect" do
     end
 
     it "does NOT report a refused connection as a timeout" do
+      # Windows (measured 2026-12-05, Windows 11): a connect to a closed
+      # loopback port is never refused, it times out (ETIMEDOUT even with a 5s
+      # bound), so there is no instant refusal to tell apart from a timeout.
+      if Gem.win_platform?
+        skip "[needs:posix-fast-refusal] a closed loopback port times out instead of refusing on Windows; " \
+             "the Linux CI job runs this"
+      end
       # A closed port refuses instantly. Reporting that as a timeout would be a
       # lie, and it would hide the real cause from libfbclient's own message.
       closed = TCPServer.new("127.0.0.1", 0)

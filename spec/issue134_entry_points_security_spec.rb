@@ -144,7 +144,7 @@ RSpec.describe "Issue #134: every server entry point sends security headers and 
         port = issue134_free_port
         log = File.join(dir, "server.log")
         pid = Process.spawn(issue134_env(port), *issue134_command(entry, dir, port),
-                            chdir: dir, out: log, err: log, pgroup: true)
+                            chdir: dir, out: log, err: log, **ProcessGroup.spawn_options)
         begin
           issue134_wait(port, pid, log)
 
@@ -180,14 +180,14 @@ RSpec.describe "Issue #134: every server entry point sends security headers and 
           expect(body).to include("SSO_CALLBACK_FAILED")
         ensure
           begin
-            Process.kill("TERM", -pid)
+            ProcessGroup.signal(pid, "TERM")
           rescue Errno::ESRCH
             nil
           end
           begin
             Timeout.timeout(10) { Process.wait(pid) }
           rescue Timeout::Error
-            Process.kill("KILL", -pid) rescue nil
+            ProcessGroup.kill(pid)
             Process.wait(pid) rescue nil
           rescue Errno::ECHILD
             nil

@@ -70,7 +70,7 @@ RSpec.describe "HEAD Content-Length on the wire (RFC 9110 s9.3.2)" do
       "TINA4_DEFAULT_WEBSERVER" => "true", "TINA4_NO_AI_PORT" => "true"
     )
     pid = Process.spawn(env, RbConfig.ruby, "-I", lib, exe, "serve", "-p", port.to_s, "-h", "127.0.0.1",
-                        "--no-browser", chdir: dir, out: log, err: log, pgroup: true, unsetenv_others: true)
+                        "--no-browser", chdir: dir, out: log, err: log, **ProcessGroup.spawn_options, unsetenv_others: true)
     begin
       ready = false
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
@@ -97,7 +97,7 @@ RSpec.describe "HEAD Content-Length on the wire (RFC 9110 s9.3.2)" do
       expect(head_body).to eq(0)
     ensure
       begin
-        Process.kill("TERM", -Process.getpgid(pid))
+        ProcessGroup.signal(pid, "TERM")
       rescue StandardError
         nil
       end
@@ -105,7 +105,7 @@ RSpec.describe "HEAD Content-Length on the wire (RFC 9110 s9.3.2)" do
         Timeout.timeout(5) { Process.wait(pid) }
       rescue StandardError
         begin
-          Process.kill("KILL", -Process.getpgid(pid))
+          ProcessGroup.kill(pid)
         rescue StandardError
           nil
         end

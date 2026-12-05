@@ -51,7 +51,7 @@ RSpec.describe "Boot discovery fails closed in production (ADR-0112)" do
         "TINA4_DEFAULT_WEBSERVER" => "true",
         "REQUIRED_SECRET" => nil, "TINA4_STRICT_DISCOVER" => nil }.merge(env)
     )
-    group = Gem.win_platform? ? { new_pgroup: true } : { pgroup: true }
+    group = ProcessGroup.spawn_options
     pid = spawn(child_env, RbConfig.ruby, *argv, chdir: dir, out: log_path, err: log_path, **group)
     @servers << ShutdownProbe::Server.new(pid, port, dir, log_path)
     @servers.last

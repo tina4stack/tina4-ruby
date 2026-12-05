@@ -50,6 +50,8 @@ RSpec.describe Tina4::SqlitePathResolver do
         parent = File.join(Dir.pwd, "sub", "dir")
         expect(resolved).to eq(File.join(parent, "app.db"))
         expect(File.directory?(parent)).to be(true), "parent dir auto-created under cwd"
+        # Windows has no POSIX mode bits (stat reports 0755 for every directory).
+        skip "[needs:os=posix] POSIX permission bits" if Gem.win_platform?
         expect(File.stat(parent).mode & 0o777).to eq(0o775)
       end
     end

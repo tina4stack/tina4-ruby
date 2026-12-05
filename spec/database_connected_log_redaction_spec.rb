@@ -22,6 +22,7 @@
 # stderr) is searched for the password.
 
 require_relative "spec_helper"
+require_relative "support/odbc_live"
 require "open3"
 require "json"
 require "uri"
@@ -127,6 +128,7 @@ RSpec.describe "Database connected log line redaction (real PostgreSQL + ODBC)" 
 
   describe "ODBC PWD=" do
     before do
+      skip OdbcLive.platform_skip_reason if OdbcLive.platform_skip_reason
       skip "[needs:postgres] TINA4_TEST_ODBC_DSN not set (needs a live ODBC source)" if odbc_dsn.empty?
       skip "[needs:postgres] TINA4_TEST_ODBC_DSN carries no Pwd= - not set for this check" unless odbc_dsn.match?(/pwd=([^;]+)/i)
     end

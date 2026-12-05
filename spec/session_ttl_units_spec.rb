@@ -9,6 +9,7 @@
 require "securerandom"
 require "socket"
 require "tina4"
+require_relative "support/memcached_clock"
 
 # SESSION CONTRACT: a TTL is expressed in ONE unit by the caller, whatever the
 # provider.
@@ -157,6 +158,11 @@ RSpec.describe "session ttl units" do
           start_with("VALUE"),
           "the handler claimed the session was stored but the server does not have it"
         )
+
+        # The read-back above is clock-independent; the remaining lifetime of an
+        # absolute exptime is judged against memcached's own "now".
+        skew_reason = MemcachedClock.skip_reason(host, port)
+        skip(skew_reason) if skew_reason
 
         remaining = raw_remaining_ttl.call(key)
         expect((remaining - over_the_boundary).abs).to(

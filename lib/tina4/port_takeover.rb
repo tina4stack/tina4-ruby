@@ -7,6 +7,7 @@
 
 
 require "socket"
+require_relative "port_probe"
 
 module Tina4
   # Identity-checked port takeover, shared by the CLI and the runtime paths.
@@ -139,15 +140,7 @@ module Tina4
     # Raw lsof/netstat PID tokens for whatever holds *port*.
     def port_holders(port)
       if RUBY_PLATFORM =~ /mswin|mingw|cygwin/
-        tokens = []
-        `netstat -ano 2>&1`.each_line do |line|
-          next unless line.include?(":#{port}") &&
-                      (line.include?("LISTENING") || line.include?("ESTABLISHED"))
-
-          candidate = line.strip.split(/\s+/).last
-          tokens << candidate if candidate&.match?(/\A\d+\z/)
-        end
-        tokens
+        netstat_holders(`netstat -ano 2>&1`, port)
       else
         `lsof -ti :#{port} 2>/dev/null`.split
       end
@@ -155,11 +148,28 @@ module Tina4
       []
     end
 
-    # True when a plain TCP listener on *host*:*port* binds right now. TCPServer
-    # sets SO_REUSEADDR off Windows only, as the server's own bind does.
+    # PID tokens of the TCP sockets whose LOCAL port is exactly *port*, from
+    # `netstat -ano` output (Windows). A row is
+    #   TCP  <local addr>:<port>  <foreign addr>:<port>  <STATE>  <PID>
+    # and only the local column's last ":" field is compared, as a whole number:
+    # a substring match on ":5123" also hit listeners on 51230-51239 and
+    # connections whose FOREIGN end was 5123, so a free port was reported as
+    # held by a non-Tina4 process. Only LISTENING / ESTABLISHED rows count.
+    def netstat_holders(output, port)
+      wanted = port.to_s
+      output.each_line.filter_map do |line|
+        proto, local, _foreign, state, pid = line.split
+        next unless proto == "TCP" && %w[LISTENING ESTABLISHED].include?(state)
+        next unless local.to_s.rpartition(":").last == wanted
+
+        pid if pid&.match?(/\A\d+\z/)
+      end
+    end
+
+    # True when *host*:*port* is free to serve on right now: a bind-only probe
+    # that never listens (Tina4::PortProbe).
     def bindable?(host, port)
-      TCPServer.new(host, port).close
-      true
+      Tina4::PortProbe.free?(host, port)
     rescue StandardError
       false
     end
@@ -183,6 +193,13 @@ module Tina4
                  "-- free it or choose another port.")
     end
 
+    # TERM asks a POSIX dev server to shut down cleanly. Windows has no TERM
+    # for another process (Process.kill raises EINVAL), so there the only stop
+    # is KILL (TerminateProcess).
+    def stop_signal
+      RUBY_PLATFORM =~ /mswin|mingw|cygwin/ ? "KILL" : "TERM"
+    end
+
     # Reclaim *port* ONLY from an identity-confirmed Tina4 dev server. The single
     # guarded path for both the CLI (`tina4 serve`) and the runtime bind-failure
     # fallback. `dev`/`no_takeover` are passed in so this stays pure and directly
@@ -200,7 +217,9 @@ module Tina4
       me = Process.pid
       my_group = begin
         Process.getpgrp
-      rescue StandardError
+      rescue StandardError, NotImplementedError
+        # Windows has no process groups: getpgrp raises NotImplementedError,
+        # which is a ScriptError, not a StandardError.
         nil
       end
       holders = selectable_pids(tokens.join(" "), me, my_group)
@@ -216,7 +235,7 @@ module Tina4
 
       killed = []
       tina4_holders.each do |pid|
-        Process.kill("TERM", pid)
+        Process.kill(stop_signal, pid)
         killed << pid
       rescue Errno::ESRCH, Errno::EPERM
         # already gone or no permission

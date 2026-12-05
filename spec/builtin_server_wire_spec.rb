@@ -82,7 +82,7 @@ module BuiltinWireProbe
 
   def boot(env = {})
     dir = SpecTmpdir.create("tina4-builtin-wire")
-    port = ShutdownProbe.free_port
+    port = ShutdownProbe.free_port_with_ai_port
     app_path = write_app(dir)
     log_path = File.join(dir, "server.log")
     child_env = ShutdownProbe.base_env(
@@ -90,7 +90,7 @@ module BuiltinWireProbe
         "TINA4_SUPPRESS" => "true" }.merge(env)
     )
     pid = spawn(child_env, RbConfig.ruby, app_path,
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")
   end
 

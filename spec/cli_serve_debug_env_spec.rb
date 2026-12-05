@@ -71,7 +71,7 @@ RSpec.describe "tina4ruby serve debug is explicit (ADR-0079)" do
       # environment it needs, plus the six intended TINA4_ keys) and nothing
       # inherited, so TINA4_DEBUG is genuinely unset and the .env value applies.
       pid = Process.spawn(env, RbConfig.ruby, "-I", lib, exe, "serve", "-p", port.to_s, "-h", "127.0.0.1",
-                          "--no-browser", *flags, chdir: dir, out: log, err: log, pgroup: true,
+                          "--no-browser", *flags, chdir: dir, out: log, err: log, **ProcessGroup.spawn_options,
                           unsetenv_others: true)
       # ROOT CAUSE of the recurring flake (confirmed from a CI failure's child
       # serve.log): NOT a /__dev readiness race. /__dev is gated on
