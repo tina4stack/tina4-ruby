@@ -449,12 +449,12 @@ RSpec.describe Tina4::WebSocketConnection do
     end
 
     it "handles unicode messages" do
-      # The source encodes to UTF-8 then builds frame; build_frame uses binary concat
-      # Just verify send_text does not raise for ASCII-safe messages
-      conn.send_text("Hello World")
+      # Non-ASCII text goes out as its UTF-8 bytes (more cases in
+      # "WebSocket frames carrying non-ASCII text" below).
+      conn.send_text("H\u00e9llo W\u00f6rld")
       frame = RealSocketPair.read_frame(peer)
       expect(frame.getbyte(0)).to eq(0x81)
-      expect(frame.byteslice(2..)).to eq("Hello World")
+      expect(frame.byteslice(2..).force_encoding(Encoding::UTF_8)).to eq("H\u00e9llo W\u00f6rld")
     end
 
     it "silently handles IOError on closed socket" do
@@ -922,5 +922,119 @@ RSpec.describe "Tina4::WebSocketConnection#send_json" do
     decoded = JSON.parse(payload)
     expect(decoded["items"].length).to eq(2)
     expect(decoded["items"][0]["id"]).to eq(1)
+  end
+end
+
+# Text that is not ASCII ("café", an emoji) goes out as one valid UTF-8 text
+# frame on every send path. The frame header is binary; joining it to a UTF-8
+# payload with a non-ASCII character used to raise
+# Encoding::CompatibilityError, so nothing was sent.
+RSpec.describe "WebSocket frames carrying non-ASCII text" do
+  include RealSocketPair::Tracked
+
+  let(:cafe) { "caf\u00e9" }
+  let(:party) { "\u{1F389}" }
+
+  let(:ws_server) { Tina4::WebSocket.new }
+
+  def connection(id = "utf8", path: "/")
+    framework, peer = open_socket_pair
+    conn = Tina4::WebSocketConnection.new(id, framework, ws_server: ws_server, path: path)
+    ws_server.connections[id] = conn
+    [conn, peer]
+  end
+
+  # [first byte, declared payload length, payload as UTF-8] of the next frame.
+  def received(peer)
+    frame = RealSocketPair.read_frame(peer)
+    length = frame.getbyte(1) & 0x7F
+    offset = 2
+    if length == 126
+      length = frame.byteslice(2, 2).unpack1("n")
+      offset = 4
+    end
+    payload = frame.byteslice(offset, frame.bytesize - offset)
+    expect(payload.bytesize).to eq(length)
+    [frame.getbyte(0), length, payload.force_encoding(Encoding::UTF_8)]
+  end
+
+  it "sends an accented word as its exact UTF-8 bytes in a text frame" do
+    conn, peer = connection
+    conn.send_text(cafe)
+    first, length, payload = received(peer)
+    expect(first).to eq(0x81)
+    expect(length).to eq(5)
+    expect(payload.bytes).to eq([0x63, 0x61, 0x66, 0xC3, 0xA9])
+    expect(payload).to eq(cafe)
+  end
+
+  it "sends an emoji as its four UTF-8 bytes" do
+    conn, peer = connection
+    conn.send_text(party)
+    first, length, payload = received(peer)
+    expect(first).to eq(0x81)
+    expect(length).to eq(4)
+    expect(payload.bytes).to eq([0xF0, 0x9F, 0x8E, 0x89])
+    expect(payload).to be_valid_encoding
+  end
+
+  it "counts bytes, not characters, for the 16-bit extended length" do
+    message = (cafe + party) * 20 # 100 characters, 180 bytes
+    conn, peer = connection
+    conn.send_text(message)
+    first, length, payload = received(peer)
+    expect(first).to eq(0x81)
+    expect(length).to eq(180)
+    expect(payload).to eq(message)
+  end
+
+  it "sends text in another encoding as UTF-8" do
+    conn, peer = connection
+    conn.send_text(cafe.encode(Encoding::ISO_8859_1))
+    _first, length, payload = received(peer)
+    expect(length).to eq(5)
+    expect(payload).to eq(cafe)
+  end
+
+  it "send_json carries non-ASCII values" do
+    conn, peer = connection
+    conn.send_json({ "msg" => "#{cafe} #{party}" })
+    _first, _length, payload = received(peer)
+    expect(JSON.parse(payload)).to eq({ "msg" => "#{cafe} #{party}" })
+  end
+
+  it "a server broadcast reaches every client with the text intact" do
+    _a, peer_a = connection("a")
+    _b, peer_b = connection("b")
+    ws_server.broadcast("#{cafe} #{party}")
+    expect(received(peer_a)[2]).to eq("#{cafe} #{party}")
+    expect(received(peer_b)[2]).to eq("#{cafe} #{party}")
+  end
+
+  it "a connection broadcast and a room broadcast carry the text intact" do
+    sender, _peer_sender = connection("sender")
+    _other, peer_other = connection("other")
+    sender.broadcast(cafe)
+    expect(received(peer_other)[2]).to eq(cafe)
+
+    ws_server.connections["other"].join_room("lobby")
+    ws_server.broadcast_to_room("lobby", party)
+    expect(received(peer_other)[2]).to eq(party)
+  end
+
+  it "a close reason that is not ASCII goes out as UTF-8 after the code" do
+    conn, peer = connection
+    conn.close(code: 1000, reason: cafe)
+    first, length, payload = received(peer)
+    expect(first).to eq(0x88)
+    expect(length).to eq(7)
+    expect(payload.b.byteslice(0, 2).unpack1("n")).to eq(1000)
+    expect(payload.byteslice(2..)).to eq(cafe)
+  end
+
+  it "Tina4.build_frame accepts a UTF-8 payload and returns binary bytes" do
+    frame = Tina4.build_frame(0x1, cafe)
+    expect(frame.encoding).to eq(Encoding::ASCII_8BIT)
+    expect(frame.bytes).to eq([0x81, 5, 0x63, 0x61, 0x66, 0xC3, 0xA9])
   end
 end
