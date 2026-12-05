@@ -536,7 +536,7 @@ module Tina4
     # to the base URL with one "/" (the same join as the other three frameworks).
     def build_uri(path, params = {})
       path = path.to_s
-      url = if path.match?(%r{\Ahttps?://}i)
+      url = if path.start_with?("http://", "https://")
               path
             elsif path.empty?
               @base_url

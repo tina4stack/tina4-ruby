@@ -112,4 +112,15 @@ RSpec.describe "Request path routing form" do
     end
     expect(served).to be_empty
   end
+  it "a dot segment is not resolved before matching" do
+    expect(call("/rpf-x/../rpf-open/y").first).to eq(404)
+    expect(served).to be_empty
+  end
+
+  it "a parameter never carries a parent segment" do
+    %w[/rpf-open/.. /rpf-open/%2e%2e /rpf-open/%2E%2E /rpf-open/a%2F..].each do |path|
+      expect(call(path).first).to eq(404), path
+    end
+    expect(served).to be_empty
+  end
 end

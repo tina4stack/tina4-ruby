@@ -10,6 +10,10 @@ https://tina4.com/ruby/36-releases
 
 ### Changed
 
+- A route parameter never carries a `..` segment: `/files/..`, `/files/%2e%2e` and `/files/a%2F..` now get 404 instead of reaching a `/files/{name}` route with `..` in the parameter (same in all four frameworks).
+- New `Tina4::Auth.needs_rehash(hash)`: after the password check passes, it says whether the stored hash should be replaced with a fresh `Tina4::Auth.hash_password(password)` (it is not in the `pbkdf2_sha256$iterations$salt$hash` form, or uses fewer iterations than new hashes). The generated `/api/auth/login` route now does this.
+- The built-in server no longer resolves `.` and `..` segments before routing: `/x/../users` gets 404 (it reached `/users`), and `/../x` gets 404 instead of 400, as in the other three frameworks.
+- `Tina4::API` treats only `http://` and `https://` (as written) as an absolute URL, the same check as the other three frameworks.
 - **The gallery has moved to [tina4stack/tina4-demos](https://github.com/tina4stack/tina4-demos)** (ADR-0120) (the `ruby/` folder). If you deployed a gallery demo into `src/`, delete it; [`demos/README.md`](demos/README.md) lists the files. The gem no longer ships `lib/tina4/gallery/`, the dev admin no longer serves `/__dev/api/gallery` or `/__dev/api/gallery/deploy`, and the welcome page shows a short Demos section with links to the demos repository instead of the gallery cards, **Deploy & Try** and **View** buttons. The welcome page makes no request of its own.
 
 ## 3.13.170 - 2026-12-05

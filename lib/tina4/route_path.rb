@@ -46,6 +46,14 @@ module Tina4
     # kept as "+", returned as UTF-8 text. Rack delivers PATH_INFO as
     # ASCII-8BIT, and an ASCII-8BIT `{id}` binds to SQL as a BLOB, which
     # SQLite gives no numeric affinity.
+    # Whether any capture of +match+, once decoded, has a ".." segment. Such a
+    # match is refused (404), as in Python, PHP and Node: a parameter never
+    # carries a step up the directory tree ("/files/..", "/files/%2e%2e",
+    # "/files/a%2F..").
+    def captures_parent_segment?(match)
+      match.captures.any? { |group| group && decode_param(group).split("/").include?("..") }
+    end
+
     def decode_param(value)
       return value unless value.is_a?(::String)
 
