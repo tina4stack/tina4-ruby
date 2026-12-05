@@ -532,8 +532,17 @@ module Tina4
       seconds&.positive? ? seconds : fallback
     end
 
+    # An absolute http(s) URL is used as it is; anything else is a path joined
+    # to the base URL with one "/" (the same join as the other three frameworks).
     def build_uri(path, params = {})
-      url = "#{@base_url}#{path}"
+      path = path.to_s
+      url = if path.match?(%r{\Ahttps?://}i)
+              path
+            elsif path.empty?
+              @base_url
+            else
+              "#{@base_url}/#{path.sub(%r{\A/+}, '')}"
+            end
       uri = URI.parse(url)
       unless params.empty?
         query = URI.encode_www_form(params)

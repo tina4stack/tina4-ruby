@@ -132,6 +132,18 @@ RSpec.describe "Request v3 features" do
       req = Tina4::Request.new(env)
       expect(req.url).to eq("https://example.com/api/users")
     end
+
+    it "uses the Host header as sent, never adding the listening port to it" do
+      env = make_env("rack.url_scheme" => "http", "HTTP_HOST" => "example.test",
+                     "SERVER_NAME" => "0.0.0.0", "SERVER_PORT" => "7145", "PATH_INFO" => "/report")
+      expect(Tina4::Request.new(env).url).to eq("http://example.test/report")
+    end
+
+    it "falls back to SERVER_NAME and SERVER_PORT when no Host header was sent" do
+      env = make_env("rack.url_scheme" => "http", "HTTP_HOST" => nil,
+                     "SERVER_NAME" => "app.internal", "SERVER_PORT" => "7145", "PATH_INFO" => "/report")
+      expect(Tina4::Request.new(env).url).to eq("http://app.internal:7145/report")
+    end
   end
 
   describe "#body, #body_raw and #body_parsed" do

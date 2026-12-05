@@ -69,7 +69,8 @@ module Tina4
     # keys are trusted. Text must be plain ASCII digits.
     def self.parse_seconds(options, key, name, default, ceiling)
       raw = options.key?(key) ? options[key] : (ENV[name] || default)
-      raw = raw.strip.match?(/\A[0-9]+\z/) ? raw.strip.to_i : nil if raw.is_a?(String)
+      # ASCII digits only, nothing around them: " 60" fails (ADR-0114 addendum).
+      raw = raw.match?(/\A[0-9]+\z/) ? raw.to_i : nil if raw.is_a?(String)
       unless raw.is_a?(Integer) && raw.between?(0, ceiling)
         raise SsoError, "#{name} must be a whole number of seconds from 0 to #{ceiling}"
       end

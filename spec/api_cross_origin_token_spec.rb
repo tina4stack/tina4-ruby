@@ -85,8 +85,8 @@ RSpec.describe "API cross-origin token leak (F5)" do
     begin
       api = Tina4::API.new(base.base_url)
       api.set_bearer_token("SECRET-TOKEN")
-      # Userinfo trick: base_url + this path resolves to host 127.0.0.1:evil_port.
-      api.get("@127.0.0.1:#{evil.port}/steal")
+      api.get("#{evil.base_url}/steal")
+      expect(evil.last_path).to eq("/steal")
       expect(evil.last_headers).not_to have_key("authorization")
     ensure
       base.stop
@@ -105,6 +105,41 @@ RSpec.describe "API cross-origin token leak (F5)" do
       base.stop
     end
   end
+  # An absolute URL is used as it is, never joined to the base URL (the same as
+  # tina4-python, tina4-php and tina4-nodejs); any other path joins the base
+  # with one "/", so a path can never name another host.
+  it "an absolute URL is used as it is, not joined to the base URL" do
+    base = TokenRecordingServer.new
+    other = TokenRecordingServer.new
+    begin
+      api = Tina4::API.new(base.base_url)
+      expect(api.get("#{other.base_url}/absolute").status).to eq(200)
+      expect(other.last_path).to eq("/absolute")
+      expect(base.last_path).to be_nil
+    ensure
+      base.stop
+      other.stop
+    end
+  end
+
+  it "a relative path joins the base URL with exactly one slash" do
+    base = TokenRecordingServer.new
+    other = TokenRecordingServer.new
+    begin
+      api = Tina4::API.new("#{base.base_url}/")
+      expect(api.get("users").status).to eq(200)
+      expect(base.last_path).to eq("/users")
+      expect(api.get("//users").status).to eq(200)
+      expect(base.last_path).to eq("/users")
+      expect(api.get("@127.0.0.1:#{other.port}/probe").status).to eq(200)
+      expect(base.last_path).to eq("/@127.0.0.1:#{other.port}/probe")
+      expect(other.last_path).to be_nil
+    ensure
+      base.stop
+      other.stop
+    end
+  end
+
   [:get, :post, :upload, :download, :stream].each do |mode|
     [false, true].each do |off_origin|
       it "final target credentials on every http path (#{mode}, off_origin=#{off_origin})" do
@@ -114,7 +149,7 @@ RSpec.describe "API cross-origin token leak (F5)" do
           api = Tina4::API.new(base.base_url, headers: {"aUtHoRiZaTiOn" => "Bearer configured", "cOoKiE" => "manual=value"}, cookies: true)
           expect(api.get("/seed").status).to eq(200)
           target = off_origin ? other : base
-          path = off_origin ? "@127.0.0.1:#{other.port}/probe" : "/probe"
+          path = off_origin ? "#{other.base_url}/probe" : "/probe"
           Dir.mktmpdir do |dir|
             result = case mode
                      when :get then api.get(path)
@@ -151,7 +186,8 @@ RSpec.describe "API cross-origin token leak (F5)" do
       begin
         api = how == :ctor ? Tina4::API.new(base.base_url, headers: { "X-Api-Key" => "synthetic-key" }) : Tina4::API.new(base.base_url)
         api.add_headers("X-Api-Key" => "synthetic-key") if how == :add_headers
-        expect(api.get("@127.0.0.1:#{other.port}/probe").status).to eq(200)
+        expect(api.get("#{other.base_url}/probe").status).to eq(200)
+        expect(other.last_path).to eq("/probe")
         expect(other.last_headers).not_to have_key("x-api-key")
         api.get("/probe")
         expect(base.last_headers["x-api-key"]).to eq("synthetic-key")

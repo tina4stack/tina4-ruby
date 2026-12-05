@@ -101,4 +101,15 @@ RSpec.describe "Request path routing form" do
     expect(status).to eq(200)
     expect(JSON.parse(text)).to eq({ "name" => "café", "path" => "/rpf-open/café", "raw" => "/rpf-open/caf%C3%A9" })
   end
+
+  it "one trailing slash reaches the route" do
+    expect(call("/rpf-open/x/").first).to eq(200)
+  end
+
+  it "more than one trailing slash reaches no route" do
+    %w[/rpf-open/x// /rpf-open/x///].each do |path|
+      expect(call(path).first).to eq(404), path
+    end
+    expect(served).to be_empty
+  end
 end

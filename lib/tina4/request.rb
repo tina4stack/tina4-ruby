@@ -331,16 +331,26 @@ module Tina4
       # control the absolute request.url (password-reset links, cache keys,
       # open-redirect base). Parity with Python/PHP/Node.
       forwarded_host = Tina4.trusted_proxy?(@remote_ip) ? env["HTTP_X_FORWARDED_HOST"] : nil
-      host = forwarded_host || env["HTTP_HOST"] || env["SERVER_NAME"] || "localhost"
-      port = env["SERVER_PORT"]
-      url_str = "#{scheme}://#{host}"
-      # Only append :port when the host doesn't already include one
-      # (HTTP_HOST often does) and it's not the default for the scheme.
-      url_str += ":#{port}" if port && !host.include?(":") && port.to_s != "80" && port.to_s != "443"
+      # A Host header is used as sent: "Host: example.test" means the default
+      # port for the scheme, so the port this process listens on (often behind
+      # a proxy) is never added to it - the same as Python, PHP and Node. Only
+      # a request with no Host header falls back to SERVER_NAME:SERVER_PORT.
+      header_host = forwarded_host || env["HTTP_HOST"]
+      url_str = "#{scheme}://#{header_host || server_authority}"
       # Built from the path as sent: a URL keeps its percent-encoding.
       url_str += @raw_path
       url_str += "?#{@query_string}" unless @query_string.empty?
       url_str
+    end
+
+    # SERVER_NAME, with SERVER_PORT unless it is the scheme's default: the
+    # authority Request#url uses when the request sent no Host header.
+    def server_authority
+      host = env["SERVER_NAME"] || "localhost"
+      port = env["SERVER_PORT"].to_s
+      return host if port.empty? || host.include?(":") || %w[80 443].include?(port)
+
+      "#{host}:#{port}"
     end
 
     # Lazy accessors

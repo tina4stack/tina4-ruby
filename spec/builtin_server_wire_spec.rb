@@ -239,6 +239,17 @@ RSpec.describe "Built-in server on the wire", :slow do
       expect(JSON.parse(response[:body])["name"]).to eq("a b")
     end
 
+    it "does not collapse a doubled leading slash, so //ping reaches no route" do
+      response = roundtrip("GET //ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+      expect(response[:status]).to eq(404)
+    end
+
+    it "reaches a route through one trailing slash, never two" do
+      expect(roundtrip("GET /ping/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(200)
+      expect(roundtrip("GET /ping// HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(404)
+      expect(roundtrip("GET /ping/// HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(404)
+    end
+
     it "passes the raw socket peer as REMOTE_ADDR, never empty" do
       response = roundtrip("GET /peer HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 6.6.6.6\r\nConnection: close\r\n\r\n")
       payload = JSON.parse(response[:body])

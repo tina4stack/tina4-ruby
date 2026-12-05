@@ -252,7 +252,9 @@ module Tina4
       # even when swagger is disabled -- silently bypassing
       # TINA4_SWAGGER_ENABLED / TINA4_DEBUG. (A bare '/swagger' and '/swagger/'
       # are already intercepted by the gated handler, which is why this leak hid.)
-      normalised_path = path.start_with?("/") ? path : "/#{path}"
+      # Every run of slashes counts as one here, as the file lookup below reads
+      # it: "//swagger/index.html" must meet the same gate as "/swagger/...".
+      normalised_path = "/#{path}".squeeze("/")
       if (normalised_path == "/swagger" || normalised_path.start_with?("/swagger/")) &&
          !Tina4::Swagger.enabled?
         return nil
