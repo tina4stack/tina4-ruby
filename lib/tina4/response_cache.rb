@@ -6,6 +6,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 require "time"
+require "digest"
 
 module Tina4
   # Multi-backend response cache for GET requests.
@@ -327,6 +328,59 @@ module Tina4
       "#{method}:#{url}"
     end
 
+    # The key a response to this request is stored under: the URL key for an
+    # anonymous request; for one with credentials, the URL key plus a hash of
+    # those credentials (see #credential_hash), so the entry can only be found
+    # again by a request carrying the same ones.
+    def stored_key(method, url, request)
+      credential = credential_hash(request)
+      return cache_key(method, url) if credential.nil?
+
+      "#{cache_key(method, url)}#credential=#{credential}"
+    end
+
+    # A hash of the credentials a request carries, or nil for an anonymous one.
+    #
+    # ADR-0020 rule 1 (amended 2026-12-05): a stored response to a request that
+    # carried credentials is only ever served to that same credential. The
+    # credentials are the Authorization header (a Bearer token or the API key)
+    # and a session that holds an authenticated identity: a live SSO identity
+    # or a login token, the same two session slots the auth gate reads. Only
+    # this SHA-256 digest enters the cache key, never the raw value. A cookie
+    # whose session holds neither is anonymous, and its responses keep the old
+    # rules.
+    def credential_hash(request)
+      return nil if request.nil?
+
+      parts = []
+      authorization = header_value(request, "Authorization")
+      parts << "authorization\0#{authorization}" unless authorization.nil?
+      session = signed_in_session(request)
+      parts << "session\0#{session.id}" unless session.nil?
+      return nil if parts.empty?
+
+      Digest::SHA256.hexdigest("tina4-response-cache\0" + parts.join("\0"))
+    end
+
+    # The request's session when it holds a signed-in identity, else nil. The
+    # session is read only when the request already opened it or sent a
+    # cookie, so an anonymous request without one never opens a session here.
+    def signed_in_session(request)
+      session = request.instance_variable_get(:@session) if request.instance_variable_defined?(:@session)
+      if session.nil? && !header_value(request, "Cookie").nil? && request.respond_to?(:session)
+        session = request.session
+      end
+      return nil unless session.respond_to?(:get) && session.respond_to?(:id)
+      return nil unless present?(session.get("_tina4_sso")) || present?(session.get("token"))
+      return nil if session.id.to_s.empty?
+
+      session
+    end
+
+    def present?(value)
+      !(value.nil? || value == false || value == "")
+    end
+
     # Stamp X-Cache / X-Cache-TTL on a response. `state` is "HIT" or "MISS";
     # `ttl` is the remaining (HIT) or configured (MISS) TTL in seconds.
     # Parity with Python/PHP/Node ResponseCache, which set the same two
@@ -352,22 +406,35 @@ module Tina4
       return nil unless enabled?
       return nil unless method == "GET"
 
-      key = cache_key(method, url)
-      entry = backend_get(key)
-
-      if entry.nil?
-        @mutex.synchronize { @misses += 1 }
-        return nil
+      # A caller with credentials reads its own entry first. An entry stored
+      # for an anonymous request is public by construction and is still served
+      # to it (ADR-0020 rule 1); an entry stored for one credential is never
+      # served to anyone else, because no other caller can build its key.
+      keys = [cache_key(method, url)]
+      keys.unshift(stored_key(method, url, request)) unless credential_hash(request).nil?
+      keys.each do |key|
+        found = usable_entry(key, request)
+        if found
+          @mutex.synchronize { @hits += 1 }
+          return found
+        end
       end
+      @mutex.synchronize { @misses += 1 }
+      nil
+    end
+
+    # The entry under `key` when it is fresh and its Vary matches, else nil.
+    # An expired entry is deleted on the way.
+    def usable_entry(key, request)
+      entry = backend_get(key)
+      return nil if entry.nil?
 
       # For memory backend, entry is a CacheEntry; for others, reconstruct
       if entry.is_a?(CacheEntry)
         if Time.now.to_f > entry.expires_at || !vary_matches?(entry, request)
           backend_delete(key) if Time.now.to_f > entry.expires_at
-          @mutex.synchronize { @misses += 1 }
           return nil
         end
-        @mutex.synchronize { @hits += 1 }
         entry
       elsif entry.is_a?(Hash)
         expires_at = entry["expires_at"] || entry[:expires_at] || 0
@@ -381,10 +448,8 @@ module Tina4
         )
         if Time.now.to_f > expires_at || !vary_matches?(rebuilt, request)
           backend_delete(key) if Time.now.to_f > expires_at
-          @mutex.synchronize { @misses += 1 }
           return nil
         end
-        @mutex.synchronize { @hits += 1 }
         rebuilt
       end
     end
@@ -403,7 +468,7 @@ module Tina4
 
         effective_ttl = [effective_ttl, lifetime].min
       end
-      key = cache_key(method, url)
+      key = stored_key(method, url, request)
       expires_at = Time.now.to_f + effective_ttl
       vary = vary_fields(response)
       vary_values = vary.each_with_object({}) { |f, h| h[f] = header_value(request, f) }

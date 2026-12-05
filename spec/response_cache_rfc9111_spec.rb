@@ -68,7 +68,9 @@ RSpec.describe "ResponseCache RFC 9111 conformance" do
     round_trip(first, body: { "usd" => "shared-rates" },
                       response_headers: { "Cache-Control" => "public, max-age=60" })
 
-    second, state = round_trip(get_request("/api/rates", "Authorization" => "Bearer other"),
+    # Since the ADR-0020 rule 1 amendment (2026-12-05) the entry is served to the
+    # same credential only.
+    second, state = round_trip(get_request("/api/rates", "Authorization" => "Bearer any"),
                                body: { "usd" => "recomputed" })
     expect(state).to eq(:hit)
     expect(second.body.to_s).to include("shared-rates")
