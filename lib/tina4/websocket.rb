@@ -6,6 +6,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 require "socket"
+require "io/wait"
 require_relative "port_probe"
 require "digest"
 require_relative "base64"
@@ -934,7 +935,21 @@ module Tina4
       @socket.close rescue nil
     end
 
+    # How long the reader waits for a frame before re-checking @closed (Windows).
+    WINDOWS_READ_SLICE = 1
+
     def read_frame
+      # Windows: once the server has used read_nonblock on the socket it is in
+      # non-blocking mode, and a thread waiting in getbyte on such a socket is
+      # NOT woken by another thread's IO#close (Ruby 3.3, measured; shutdown
+      # does not wake it either) - close then waits forever, which hung the
+      # dev-admin disconnect. So the idle wait for the next frame is done in
+      # bounded slices that notice #close within WINDOWS_READ_SLICE seconds.
+      if Gem.win_platform? && @socket.is_a?(BasicSocket)
+        until @socket.wait_readable(WINDOWS_READ_SLICE)
+          return nil if @closed
+        end
+      end
       first_byte = @socket.getbyte
       return nil unless first_byte
 
