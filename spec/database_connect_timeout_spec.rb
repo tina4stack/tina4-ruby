@@ -345,6 +345,21 @@ RSpec.describe "TINA4_DATABASE_CONNECT_TIMEOUT bounds every network connect" do
       expect(failure(0.01, 2.0)).to be_nil
     end
 
+    it "is a timeout when the driver itself says so inside the bound" do
+      # libpq gave up 1.56s into a 2s bound (it times itself on the wall clock).
+      said = RuntimeError.new("connection to server failed: timeout expired")
+      error = Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 1.56, 2.0, said)
+      expect(error).to be_a(Tina4::DatabaseConnectionError)
+      expect(error.message).to include("db.example:5432 timed out after 1.6s")
+      expect(error.message).to include("TINA4_DATABASE_CONNECT_TIMEOUT")
+      expect(Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 0.4, 2.0,
+                                                           RuntimeError.new("server closed: timed out"))).not_to be_nil
+      expect(Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 0.4, 2.0,
+                                                           RuntimeError.new("Connection refused"))).to be_nil
+      expect(Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 0.4, nil,
+                                                           RuntimeError.new("timeout expired"))).to be_nil
+    end
+
     it "is no timeout when the bound is disabled" do
       expect(failure(9999.0, nil)).to be_nil
     end

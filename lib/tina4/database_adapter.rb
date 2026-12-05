@@ -314,13 +314,22 @@ module Tina4
       )
     end
 
+    # A driver's own words for an expiry ("timeout expired", "timed out"). The
+    # same pattern in all four frameworks (PHP ConnectTimeoutTrait).
+    DRIVER_TIMEOUT_TEXT = /\b(?:timed\s+out|timeout(?:\s+expired)?)\b/i
+
     # The error for a failed connect, or nil when it was not a timeout. Decided
     # (bound_reached?) and reported on the monotonic reading only: it is the
     # real time spent. A wall-clock reading can include a step, and reporting
-    # it once said a 2s bound "timed out after 4.7s". Pure, so it is testable
-    # without a clock.
+    # it once said a 2s bound "timed out after 4.7s". A failure the DRIVER
+    # calls a timeout ("timeout expired") is a timeout too, even inside the
+    # bound: libpq times itself on the wall clock and can give up first, and
+    # the caller should get the Tina4 message naming the variable. Pure, so it
+    # is testable without a clock.
     def self.connect_timeout_failure(host, port, elapsed_monotonic, seconds, cause = nil)
-      return nil unless bound_reached?(elapsed_monotonic, seconds)
+      return nil if seconds.nil?
+      return nil unless bound_reached?(elapsed_monotonic, seconds) ||
+                        (cause && cause.message.to_s.match?(DRIVER_TIMEOUT_TEXT))
 
       connect_timeout_error(host, port, elapsed_monotonic, seconds, cause)
     end
@@ -340,11 +349,13 @@ module Tina4
 
     # Run a driver's natively-bounded connect and translate an expiry into the
     # contract error above. The NATIVE option does the bounding; this only names
-    # it. Whether the bound expired is decided by ELAPSED TIME, not by matching
-    # driver error text - the four clients word it four different ways
-    # ("timeout expired", "waiting for initial communication packet", "TDS
-    # server connection timed out", "Connection timed out"), and a marker table
-    # is one more thing to drift and MISS. A missed timeout is the whole defect.
+    # it. Whether the bound expired is decided by ELAPSED TIME first - the four
+    # clients word it four different ways ("timeout expired", "waiting for
+    # initial communication packet", "TDS server connection timed out",
+    # "Connection timed out"), so a marker table alone would drift and MISS. On
+    # top of it, a failure the driver calls "timeout expired" or "timed out"
+    # counts even inside the bound (connect_timeout_failure), as in Python, PHP
+    # and Node.
     #
     # The elapsed time is read on the monotonic clock and compared through
     # bound_reached?. The strictly-greater native option
