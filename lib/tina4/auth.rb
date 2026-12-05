@@ -520,6 +520,20 @@ module Tina4
         false
       end
 
+      # True when a stored hash should be replaced at the next sign-in. After
+      # check_password accepts a password, store hash_password(password) in place
+      # of the old hash when this is true: the stored value is not in the
+      # pbkdf2_sha256$iterations$salt$hash form, or it uses fewer iterations than
+      # +iterations+ (the default 260000). A hash at or above the count is kept.
+      def needs_rehash(hash, iterations = 260000)
+        parts = hash.is_a?(String) ? hash.split("$", -1) : []
+        return true unless parts.length == 4 && parts[0] == "pbkdf2_sha256"
+        return true if parts[2].empty? || parts[3].empty? || !parts[1].match?(/\A\d+\z/)
+
+        count = parts[1].to_i
+        count < iterations || count > MAX_PASSWORD_ITERATIONS
+      end
+
 
       def get_payload(token)
         parts = token.split(".")

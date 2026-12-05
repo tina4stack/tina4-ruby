@@ -167,7 +167,7 @@ module Tina4
     # Returns params hash if matched, false otherwise
     def match_path(request_path)
       match = @path_regex.match(request_path)
-      return false unless match
+      return false unless match && !RoutePath.captures_parent_segment?(match)
 
       if @param_names.empty?
         {}
@@ -403,7 +403,7 @@ module Tina4
     # Returns params hash if matched, false otherwise
     def match?(request_path)
       match = @path_regex.match(request_path)
-      return false unless match
+      return false unless match && !RoutePath.captures_parent_segment?(match)
 
       if @param_names.empty?
         {}
