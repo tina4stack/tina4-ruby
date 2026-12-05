@@ -10,7 +10,7 @@ Ruby-only removal (deliberate divergence from the Python reference, which keeps 
 - [ ] Remove agent-proxy HANDLERS: `supervisor_base`, `thoughts_payload`,
       `proxy_supervisor`, `threads_sub_proxy`, `chat_proxy`, `execute_proxy`.
 - [ ] KEEP: `/grounding/*`, `/mcp/tools`, `/mcp/call`, editor `/file*`, `/metrics/*`,
-      DB `/tables`,`/query`, gallery, docs, graphql — untouched.
+      DB `/tables`,`/query`, gallery (removed in 3.13.171), docs, graphql — untouched.
 - [ ] Landing screen = code-editor. (SPA bundle already defaults `Pd="editor"`.)
 
 ## JS situation
