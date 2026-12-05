@@ -20,7 +20,8 @@ require "fileutils"
 RSpec.describe "Demos on the welcome page" do
   demos_repo = "https://github.com/tina4stack/tina4-demos"
   ruby_demos = "#{demos_repo}/tree/main/ruby"
-  # Anything in a page script that would send a request.
+  # Anything on the page that would send a request (a script call, or an inline
+  # handler that makes one).
   network_calls = /\bfetch\s*\(|XMLHttpRequest|sendBeacon|EventSource|new\s+WebSocket|import\s*\(/
 
   let(:tmp_dir) { Dir.mktmpdir("tina4_landing_demos") }
@@ -79,9 +80,9 @@ RSpec.describe "Demos on the welcome page" do
 
   it "makes no network call" do
     body = landing
-    scripts = body.scan(%r{<script\b[^>]*>(.*?)</script>}mi).flatten
-    expect(scripts).not_to be_empty, "the landing page still carries its star script"
-    scripts.each { |script| expect(script).not_to match(network_calls) }
+    # The whole page, not just its <script> elements: the Getting Started
+    # sample is the only other code on it, and it makes no such call either.
+    expect(body).not_to match(network_calls)
     expect(body).not_to include("/__dev/api/")
     expect(body.downcase).not_to include("<form")
   end
