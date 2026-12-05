@@ -36,7 +36,10 @@ RSpec.describe "Swagger bundled-asset gate" do
   SWAGGER_ASSETS = %w[swagger/index.html swagger/oauth2-redirect.html].freeze
 
   # Request paths that MUST be gated.
-  GATED_PATHS = %w[/swagger /swagger/ /swagger/index.html /swagger/oauth2-redirect.html].freeze
+  # A doubled slash is part of the path as sent (it is not collapsed before
+  # routing), so it must meet the same gate.
+  GATED_PATHS = %w[/swagger /swagger/ /swagger/index.html /swagger/oauth2-redirect.html
+                   //swagger/index.html ///swagger//oauth2-redirect.html].freeze
 
   # A bundled asset that is NOT swagger, to prove the gate is surgical.
   CONTROL_PATH = "/favicon.ico"

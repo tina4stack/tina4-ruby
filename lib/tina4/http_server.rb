@@ -529,17 +529,21 @@ module Tina4
       path.start_with?("/") ? path : "/#{path}"
     end
 
-    # The same normalisation the previous built-in server (WEBrick) applied
-    # before routing: collapse "//", resolve "." and ".." segments, and refuse a
-    # path that climbs above the root or carries a NUL. It runs on the path as
-    # sent; an ENCODED dot segment (%2e%2e) is not resolved here, and the
-    # static-file lookup refuses it after decoding (RackApp#try_static).
+    # Resolve "." and ".." segments and refuse a path that climbs above the
+    # root or carries a NUL. It runs on the path as sent; an ENCODED dot segment
+    # (%2e%2e) is not resolved here, and the static-file lookup refuses it after
+    # decoding (RackApp#try_static).
+    #
+    # A run of slashes is NOT collapsed: "//admin/report" is a different path
+    # from "/admin/report" and reaches no route, and "/users//" does not reach
+    # /users - the same as Puma, the other three frameworks and Tina4's own
+    # TestClient. Collapsing here let one server route paths another refused.
     def normalize_path(path)
       raise RequestRefused.new(400, MALFORMED_HEAD) if path.include?("\0")
       return path if path == "*"
       raise RequestRefused.new(400, MALFORMED_HEAD) unless path.start_with?("/")
 
-      normalized = path.gsub(%r{/+}, "/")
+      normalized = path.dup
       nil while normalized.sub!(%r{/\.(?:/|\z)}, "/")
       nil while normalized.sub!(%r{/(?!\.\./)[^/]+/\.\.(?:/|\z)}, "/")
       raise RequestRefused.new(400, MALFORMED_HEAD) if normalized.match?(%r{/\.\.(?:/|\z)})

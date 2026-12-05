@@ -331,12 +331,17 @@ module Tina4
       # control the absolute request.url (password-reset links, cache keys,
       # open-redirect base). Parity with Python/PHP/Node.
       forwarded_host = Tina4.trusted_proxy?(@remote_ip) ? env["HTTP_X_FORWARDED_HOST"] : nil
-      host = forwarded_host || env["HTTP_HOST"] || env["SERVER_NAME"] || "localhost"
+      header_host = forwarded_host || env["HTTP_HOST"]
+      host = header_host || env["SERVER_NAME"] || "localhost"
       port = env["SERVER_PORT"]
       url_str = "#{scheme}://#{host}"
-      # Only append :port when the host doesn't already include one
-      # (HTTP_HOST often does) and it's not the default for the scheme.
-      url_str += ":#{port}" if port && !host.include?(":") && port.to_s != "80" && port.to_s != "443"
+      # A Host header is used as sent: "Host: example.test" means the default
+      # port for the scheme, so the port this process listens on (often behind
+      # a proxy) is never added to it - the same as Python, PHP and Node. Only
+      # a request with no Host header falls back to SERVER_NAME:SERVER_PORT.
+      if header_host.nil? && port && !host.include?(":") && port.to_s != "80" && port.to_s != "443"
+        url_str += ":#{port}"
+      end
       # Built from the path as sent: a URL keeps its percent-encoding.
       url_str += @raw_path
       url_str += "?#{@query_string}" unless @query_string.empty?

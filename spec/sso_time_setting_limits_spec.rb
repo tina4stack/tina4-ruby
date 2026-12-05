@@ -30,7 +30,7 @@ RSpec.describe "SSO time setting limits" do
 
   settings.each do |name, (option, ceiling)|
     [(ceiling + 1).to_s, "99999999999999999999", "-1", "+60", "6_0", "60s", "1e3",
-     "６０", "٦٠", ""].each do |value|
+     "６０", "٦٠", "", " 60", "60 ", " 45 "].each do |value|
       it "fails configuration for #{name}=#{value.inspect}" do
         ENV[name] = value
         expect { Tina4::Sso.new(base) }.to raise_error(Tina4::SsoError, /#{name}/)
@@ -44,7 +44,7 @@ RSpec.describe "SSO time setting limits" do
     end
 
     it "accepts plain digits within the ceiling of #{name}" do
-      { "0" => 0, " 45 " => 45, ceiling.to_s => ceiling }.each do |text, expected|
+      { "0" => 0, "45" => 45, ceiling.to_s => ceiling }.each do |text, expected|
         ENV[name] = text
         expect(Tina4::Sso.new(base).instance_variable_get(:"@#{option}")).to eq(expected)
         ENV.delete(name)
