@@ -7,6 +7,7 @@
 
 
 require "spec_helper"
+require_relative "support/kafka_live"
 require_relative "support/real_env"
 
 RSpec.describe "Queue Backends" do
@@ -326,7 +327,7 @@ RSpec.describe "Queue Backends" do
       end
     else
       it "is skipped because Kafka is not reachable" do
-        skip "[needs:kafka] Kafka not reachable at #{KAFKA_BROKERS} (or rdkafka gem missing)"
+        skip(KafkaLive.skip_reason || "[needs:kafka] Kafka not reachable at #{KAFKA_BROKERS} (or rdkafka gem missing)")
       end
     end
 

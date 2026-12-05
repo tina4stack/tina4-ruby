@@ -23,6 +23,7 @@
 
 require "spec_helper"
 require "open3"
+require "tina4/executable_path"
 require "tmpdir"
 require "fileutils"
 
@@ -100,11 +101,8 @@ RSpec.describe "scripts/check-no-symlinks.sh" do
     raise "git #{args.join(' ')} failed: #{stderr}" unless status.success?
   end
 
+  # PATHEXT-aware on Windows (git is git.exe there).
   def which(cmd)
-    ENV["PATH"].to_s.split(File::PATH_SEPARATOR).each do |path|
-      exe = File.join(path, cmd)
-      return exe if File.executable?(exe) && !File.directory?(exe)
-    end
-    nil
+    Tina4::ExecutablePath.find(cmd)
   end
 end

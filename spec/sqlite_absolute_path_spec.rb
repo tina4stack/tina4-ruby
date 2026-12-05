@@ -29,13 +29,14 @@ RSpec.describe "SQLite absolute-path parity (real DB)" do
 
   describe ".resolve_path — naive absolute form (regression guard)" do
     it "returns the absolute path unchanged for `sqlite:` + one-leading-slash abs" do
-      # tmp_dir from Dir.mktmpdir is already absolute (one leading slash).
-      expect(abs).to start_with("/")
+      # tmp_dir from Dir.mktmpdir is already absolute (one leading slash on
+      # POSIX, a drive letter on Windows).
+      expect(File.absolute_path?(abs)).to be(true)
 
       resolved = Tina4::Drivers::SqliteDriver.resolve_path("sqlite:" + abs)
 
       # Absolute in, absolute out — NOT joined under cwd.
-      expect(resolved).to start_with("/")
+      expect(File.absolute_path?(resolved)).to be(true)
       expect(resolved).to eq(abs)
       expect(resolved).not_to start_with(Dir.pwd + "/") unless abs.start_with?(Dir.pwd + "/")
     end
