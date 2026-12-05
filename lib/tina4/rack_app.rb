@@ -596,8 +596,8 @@ module Tina4
       # lives in a class and every handler is bound with addEventListener.
       nonce = Tina4::Csp.current_nonce
 
-      # The demos live in their own repository; the page links to them and
-      # makes no request of its own.
+      # ADR-0120: the demos live in their own repository; the page links to
+      # them and makes no request of its own.
       demos_repo_url = DEMOS_REPO_URL
       demos_url = DEMOS_URL
 

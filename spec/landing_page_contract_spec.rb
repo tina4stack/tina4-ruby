@@ -74,7 +74,16 @@ RSpec.describe "Feature 46 - default landing page" do
     ENV["TINA4_DEBUG"] = "true"
     status, _headers, body = fresh_app.call(mock_env("GET", "/"))
     expect(status).to eq(200)
-    expect(body.join).to include("Tina4Ruby")
+    full_body = body.join
+    expect(full_body).to include("Tina4Ruby")
+    # Fixture v2 (ADR-0120): a Demos section linking to tina4stack/tina4-demos,
+    # and no gallery - no cards, no Try It deploy control, no gallery call.
+    expect(full_body).to include('id="demos"')
+    expect(full_body).to include("https://github.com/tina4stack/tina4-demos")
+    expect(full_body).not_to include('id="gallery"')
+    expect(full_body).not_to include("gallery-card")
+    expect(full_body.downcase).not_to include("try it")
+    expect(full_body).not_to include("/__dev/api/gallery")
   end
 
   it "production_returns_404_and_leaks_nothing" do
