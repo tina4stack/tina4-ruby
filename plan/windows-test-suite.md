@@ -53,6 +53,11 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
 | a closed loopback port times out instead of refusing (Windows) | refusal assertions | accept ETIMEDOUT / `[needs:posix-fast-refusal]` |
 | Developer Mode off: `File.symlink` EACCES | symlink-security specs fail | maintainer to enable Developer Mode |
 | no libmysqlclient / fbclient on the host | mysql2 / fb absent, MySQL + Firebird specs fail | maintainer to approve the client installs |
+| Windows Ruby 3.3: IO#write(a, "") sends nothing | MQTT ping / keepalive | framework fix (7e5e3f5) |
+| Windows Ruby 3.3: close does not wake getbyte on a non-blocking socket | WS disconnect hangs | framework fix (2a29eb1) |
+| net-http 0.4.1 blocking connect on Windows | 0.2s connect bound fires at ~2s | ceiling 3.0s on Windows |
+| no PTY on Windows | logger tty half | `[needs:posix-pty]` |
+| memcached clock in the Docker VM drifts (-118s) | absolute exptime to the second | `[needs:memcached-clock-in-sync]` when > 2s |
 
 ## Parity
 | Fix | Python | PHP | Ruby | Node |
@@ -75,6 +80,10 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
 - [x] `spec/response_file_traversal_spec.rb`: containment mutation -> the declared-root example fails
 
 ## Bugs
+- [x] Out-of-range listen port bound modulo 65536 on Windows (be7f548)
+- [x] MQTT bodiless packets (PINGREQ) never sent on Windows: IO#write(a, "") sends nothing (7e5e3f5)
+- [x] Bolt handshake offered 4.4 only; Memgraph 2.21 refuses it (e788f24, not Windows-specific)
+- [x] WebSocket close hung on Windows (reader in getbyte on a non-blocking socket) (2a29eb1)
 - [x] A full rspec run wrote the release-tag skills over the developer's real `~/.claude/skills`
 - [x] Port takeover on Windows: substring netstat match, TERM (EINVAL), getpgrp (NotImplementedError)
 - [x] AI installer: `which x > /dev/null` never true on Windows
@@ -93,5 +102,19 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
 - 1e4b715  test: Windows portability in four specs (open SQLite files, CRLF, ps, /etc/passwd)
 - 051767c  fix: the boot-time free-port probe tests the server's own host
 - 368a9b5  test: more Windows portability (open SQLite files, no fork, closed ports, Kafka)
+- be7f548  fix: refuse a listen port above 65535 instead of binding it modulo 65536
+- 1a87da3  test: on Windows every Dir.mktmpdir block closes its SQLite connections first
+- 7279b02  test: queue invariants tag their Kafka leg [needs:posix-rdkafka] on Windows
+- 170b292  test: Firebird watchdog without fork; symlink guard checks the committed mode
+- 3e09dca  test: memcached absolute-exptime checks measure the server clock first; docker argv
+- 071f5e0  Merge origin/v3 into fix/windows-test-suite
+- eb356e5  test: stream connect-timeout ceiling allows Windows' blocking connect
+- 7e5e3f5  fix: MQTT PINGREQ and other bodiless packets reach the broker on Windows
+- 84d8f06  test: logger ANSI contract runs its non-tty half on Windows, tags the PTY half
+- e788f24  fix: Bolt handshake offers 4.4, 4.3, 4.1 and 4.0, so Memgraph 2.21 connects
+- 909ab17  test: the dual-port wire spec picks a base port whose AI port is legal
+- 1f4bb0f  test: Windows recording launcher for the browser spec; close Context indexes too
+- 2a29eb1  fix: closing a WebSocket connection no longer hangs on Windows
+- ced7308  test: Windows portability (absolute paths, git lookup, CRLF, POSIX-mode tags)
 
 ## Status: In Progress
