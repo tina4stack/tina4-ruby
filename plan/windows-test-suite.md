@@ -126,4 +126,35 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
 - 8c988ea  build: review the x64-mingw-ucrt lock entries in the licence inventory
 - 0f51660  refactor: Windows frame wait in its own method (metrics gate)
 
+## Machine changes made by this work (C:/Ruby33-x64, shared Ruby install)
+Gems W-ruby installed (bundle install with the :databases, :odbc and :nats groups), from the
+bundle logs and the specification timestamps (2026-12-04):
+- redis 5.4.1 (22:45:54)
+- concurrent-ruby 1.3.8 (22:45:54, nats-pure dependency)
+- nats-pure 2.6.0 (22:45:56)
+- tiny_tds 3.4.0 x64-mingw-ucrt (22:45:57)
+- ruby-odbc 0.999993 (23:20:07, native extension built locally)
+
+To remove: `gem uninstall redis -v 5.4.1; gem uninstall nats-pure -v 2.6.0; gem uninstall concurrent-ruby -v 1.3.8;
+gem uninstall tiny_tds -v 3.4.0 --platform x64-mingw-ucrt; gem uninstall ruby-odbc -v 0.999993` (check that no
+other project's bundle uses them first).
+
+Left behind, not registered as installed gems:
+- `gems/mysql2-0.5.7/` and `extensions/x64-mingw-ucrt/3.3.0/mysql2-0.5.7/` (22:46): the unpacked source and
+  build logs from the failed mysql2 native build (no libmysqlclient). No gemspec, so `gem list` does not
+  show it. Safe to delete both directories. (`cache/mysql2-0.5.7.gem` predates this work: 2026-03-13.)
+- rdkafka 0.29.2: installed once against a locally built librdkafka, then `gem uninstall`ed (removed).
+  The rdkafka 0.29.0 / 0.31.0 directories there predate this work.
+
+Other:
+- RubyInstaller's MSYS2 ran its first-time setup when W-ruby ran a read-only `pacman -Ss` (it created
+  the local pacman keyring under C:/Ruby33-x64/msys64/etc/pacman.d/gnupg and the MSYS2 home skeleton).
+  No packages were installed; the keyring refresh `pacman` asked for was not done.
+- tina4-ruby/.bundle/config in the worktree only: `without: kafka`, `with: databases:odbc:nats`.
+- One stray command, not part of any suite run: `ruby -e 'p system("start", "about:blank-not-run")'`,
+  run 2026-12-05 to check whether Ruby's `system("start", url)` works on Windows. Ruby runs the cmd.exe
+  builtin `start` through `cmd.exe /c start about:blank-not-run`, which hands the string to the Windows
+  shell's open action; it returned true. It writes no file. Checked afterwards: no window titled with it,
+  no browser or dialog window opened since 00:30, no Application-log event naming it.
+
 ## Status: In Review (code complete; Windows green blocked on the host prerequisites above)
