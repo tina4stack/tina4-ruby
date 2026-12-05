@@ -237,6 +237,25 @@ then never paired with credentials). Same-origin requests need nothing. Or add h
 
 ## Rate Limiting
 
-Built-in via `Tina4::RateLimiter` (in `lib/tina4/rate_limiter.rb`). Sensible defaults need no config;
-`RateLimiter#check(ip)` performs the check and returns a 429 when exceeded, and `before_rate_limit`
-runs before it as middleware.
+Built-in, and switched on by setting `TINA4_RATE_LIMIT`: `Tina4.initialize!` then attaches the
+global limiter, no code needed. `TINA4_RATE_LIMIT=100` allows 100 requests per window per client
+address, and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). The policy is read once,
+at boot.
+
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches limiting off, including any
+  `RateLimiterMiddleware` you attached, and says so once in the log.
+- Any other value that is not a positive whole number stops the boot with a
+  `Tina4::RateLimitConfigError` naming the setting.
+- The global limiter counts every request before route matching and before the auth gate, so a 404
+  and a failed sign-in count too. To slow down sign-in guessing, rely on this global limiter
+  (`TINA4_RATE_LIMIT`): a `Tina4::RateLimiterMiddleware` attached to one route
+  (`middleware: [Tina4::RateLimiterMiddleware]`) gives that route its own count, after the auth gate,
+  and never sees a refused token.
+- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`)
+  are never counted.
+- The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
+  Behind a proxy or load balancer, list it there, or every client shares one limit.
+- `Tina4::RateLimiter` (in `lib/tina4/rate_limiter.rb`): `RateLimiter#check(ip)` performs the check.
+  Addresses whose window has passed are swept once a window.
+- Known limitation until Feature 35 (ADR-0049): counts are kept per process, so each Puma cluster
+  worker counts on its own.

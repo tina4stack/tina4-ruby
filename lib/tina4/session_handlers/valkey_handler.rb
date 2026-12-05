@@ -26,7 +26,7 @@ module Tina4
         # now falls back to TINA4_SESSION_TTL - the ONE session-lifetime variable
         # every backend must honour (ADR-0024) - instead of a hard-coded 86400.
         # 3600 matches Python (the master), PHP and Node.
-        @ttl = (options[:ttl] || ENV["TINA4_SESSION_VALKEY_TTL"] || ENV["TINA4_SESSION_TTL"] || 3600).to_i
+        @ttl = (options[:ttl] || ENV["TINA4_SESSION_VALKEY_TTL"] || Tina4::Session.configured_ttl).to_i
         @host = options[:host] || ENV["TINA4_SESSION_VALKEY_HOST"] || "localhost"
         @port = options[:port] || (ENV["TINA4_SESSION_VALKEY_PORT"] ? ENV["TINA4_SESSION_VALKEY_PORT"].to_i : 6379)
         @db = options[:db] || (ENV["TINA4_SESSION_VALKEY_DB"] ? ENV["TINA4_SESSION_VALKEY_DB"].to_i : 0)
