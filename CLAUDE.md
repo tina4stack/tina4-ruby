@@ -409,6 +409,7 @@ Tina4::Auth.get_payload(token) -> Hash | nil
 Tina4::Auth.refresh_token(token, expires_in: nil) -> String | nil
 Tina4::Auth.hash_password(password, salt=nil, iterations=260000) -> String  # PBKDF2-SHA256, $ delimiter
 Tina4::Auth.check_password(password, hash) -> Boolean  # timing-safe; a stored count must be plain digits 1..Tina4::Auth::MAX_PASSWORD_ITERATIONS (5000000), else false; hash_password raises ArgumentError outside that range
+Tina4::Auth.needs_rehash(hash, iterations = 260000) -> Boolean  # true when not pbkdf2_sha256$iter$salt$hash or fewer iterations: after check_password passes, store Tina4::Auth.hash_password(password)
 Tina4::Auth.validate_api_key(provided, expected: nil) -> Boolean  # timing-safe, reads TINA4_API_KEY
 Tina4::Auth.authenticate_request(headers) -> Hash | nil  # Bearer JWT, falls back to API key
 Tina4::Auth.ensure_dev_secret(root_dir = Dir.pwd) -> String | nil  # boot-time fail-safe dev secret

@@ -3110,6 +3110,12 @@ module Tina4
               next response.json({ error: "Invalid credentials" }, 401)
             end
 
+            # An older hash (fewer iterations) is replaced now the password is known.
+            if Tina4::Auth.needs_rehash(user.password)
+              user.password = Tina4::Auth.hash_password(password)
+              user.save
+            end
+
             token = Tina4::Auth.get_token({ user_id: user.id, email: user.email, role: user.role })
             response.json({ token: token })
           end.no_auth

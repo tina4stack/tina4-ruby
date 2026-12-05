@@ -122,6 +122,17 @@ RSpec.describe "API cross-origin token leak (F5)" do
     end
   end
 
+  it "a path starting with http is relative to the base url" do
+    base = TokenRecordingServer.new
+    begin
+      api = Tina4::API.new(base.base_url)
+      expect(api.get("httpbin/echo").status).to eq(200)
+      expect(base.last_path).to eq("/httpbin/echo")
+    ensure
+      base.stop
+    end
+  end
+
   it "a relative path joins the base URL with exactly one slash" do
     base = TokenRecordingServer.new
     other = TokenRecordingServer.new

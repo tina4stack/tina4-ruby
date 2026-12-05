@@ -244,6 +244,12 @@ RSpec.describe "Built-in server on the wire", :slow do
       expect(response[:status]).to eq(404)
     end
 
+    it "does not resolve dot segments, so /x/../ping and /./ping reach no route" do
+      expect(roundtrip("GET /x/../ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(404)
+      expect(roundtrip("GET /./ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(404)
+      expect(roundtrip("GET /path/.. HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(404)
+    end
+
     it "reaches a route through one trailing slash, never two" do
       expect(roundtrip("GET /ping/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(200)
       expect(roundtrip("GET /ping// HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")[:status]).to eq(404)
