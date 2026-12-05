@@ -6,6 +6,68 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/ruby/36-releases
 
+## 3.13.170 - 2026-12-05
+
+### Hardening and behaviour changes
+
+- **The API key attaches no user.** `Authorization: Bearer <TINA4_API_KEY>` still opens a secured route, but `request.user` is now nil (it was `{"_auth" => "api_key"}`), and the key is accepted from the Bearer header only (it was also accepted as the body `formToken`). `.role()`/`.can()` routes still answer 403. The gate records the key in `env["tina4.auth_api_key"]` (#219).
+- **`FreshToken` keeps the expiry it arrived with.** For a body `formToken` the gate returns the same token instead of re-signing it with a new full lifetime (#219).
+- `valid_token` returns nil for a signed token whose payload is not a JSON object (the gate used to answer 500), and `validate_api_key` compares bytes (a value with the key's length in characters but not in bytes raised, and the gate answered 500) (#219).
+- **Token time claims:** a claim that is not a finite number (such as `1e400`) is a 401, not a 500 (#223).
+- **Password hashes:** `check_password` refuses a stored iteration count that is not a plain whole number from 1 to 5,000,000 (`1000x` was read as 1000), or an empty salt or hash, before any hashing; `hash_password` raises `ArgumentError` outside that range. The default stays 260000 (#219, #223).
+- A route with `.role()`/`.can()` that is also `.no_auth` keeps its guard in either order (no token is 401, the wrong role is 403); it used to answer anonymous callers when `.no_auth` came after the guard. The route reports `auth_required` as true, and the Swagger document marks it as needing a token (#215).
+- With `TINA4_CSRF` on, a Bearer value with whitespace around it no longer exempts a write from the form-token check. The scheme is read in any case through the new `Tina4::Auth.bearer_from_header` (#215, #219).
+- **Proxy headers:** the CORS same-origin check honours `X-Forwarded-Host` only from a peer listed in `TINA4_TRUSTED_PROXIES`, as `X-Forwarded-Proto` already was (#218).
+- **Sessions:** a failed store read keeps the cookie's id but marks it unconfirmed, so for the rest of that request nothing is written under that id and no cookie is sent (#218).
+- **Sign-in:** the skill references now call `request.session.regenerate` at sign-in, so the id the browser had before signing in does not open the signed-in session. Do the same in your own sign-in routes (#222).
+- **Rate limiter:** the global limiter runs before route matching and the auth gate, so 404s and failed sign-ins count (#217).
+- **SSO:** introspection mode (the default) now checks the ID token's `iss`, `aud`/`azp`, `exp`, `iat`, `sub` and `nonce`, as `TINA4_SSO_VERIFY=jwks` does; its `sub` must match the introspected subject, and a refresh that returns an ID token is checked the same way. `iat` is required in both modes. A wrong `state` gets a 400 without cancelling the sign-in in progress (#216).
+- **SSO settings have ceilings:** `TINA4_SSO_CLOCK_SKEW` at most 300 and `TINA4_SSO_JWKS_MAX_AGE` at most 86400, plain ASCII digits only; anything else fails configuration with an error naming the setting (#223).
+- **`request.path` is the path the router matches:** percent-escapes decoded once, except `%2F` and `%25`. `request.raw_path` is the path as sent. Path-pattern middleware (`Tina4::Middleware.before(pattern)`) matches the decoded path too (#220).
+- **Response cache:** an entry never outlives the response's own `s-maxage`/`max-age`/`Expires`, and a response that is stale on arrival is not stored (#220).
+
+### Fixes
+
+- **Token lifetimes:** a lifetime of 0 now means the default lifetime (`TINA4_TOKEN_EXPIRES_IN`, then `TINA4_TOKEN_LIMIT`, then 60 minutes); it used to give a token that had already expired. A negative lifetime also uses the default, with one warning. `get_token` and `refresh_token` honour both settings (they were a fixed 60), and so do Frond form tokens (`abc` or `0` gave form tokens that had already expired) (#219).
+- With `TINA4_CSRF` on, a write authenticated by `TINA4_API_KEY` is not asked for a form token (#215).
+- The dev-admin route list and the MCP `route_list` report both auth gates (`Route#requires_auth?`) (#214).
+- **Sign-out always works.** `POST /auth/logout` is public and ends the local session even after the provider's token lifetime has passed, or with no session. `post_logout_redirect_uri` defaults to the local path on the origin of `TINA4_SSO_REDIRECT_URI` (#216).
+- **Session cookie:** it is re-sent on every response for a stored session and added to the route's own `Set-Cookie` headers instead of replacing them; `destroy()` sends an expired cookie (#218).
+- **Concurrent session saves:** the file store writes to a temporary file and renames it into place, so a reader never sees a half-written record; saves of one session in one process take turns. Across processes the later save wins (documented in CLAUDE.md) (#218).
+- A status set with `response.status(...)` is kept by `call`, `json`, `html`, `text`, `xml` and `render` called without a status (#220).
+- `Tina4::API.new("")` sends its Authorization header, and per-call Authorization/Cookie headers, to the URL each call names. Jar cookies still need a base URL; a redirect to another origin still drops them (#220).
+- A DNS or TLS failure while fetching SSO discovery counts as a failed fetch instead of escaping as `SocketError` (#223).
+- The rate limiter sweeps idle addresses once a window (#217).
+
+### Windows
+
+- **Port probes bind without listening,** on the server's own host, and on Windows a bind beside another listener (`0.0.0.0` next to `127.0.0.1`) no longer succeeds. This covers the web server, the HTTP server, WebSocket and `Tina4.find_available_port`. A listen port outside 0..65535 raises instead of wrapping (#221).
+- **Port takeover:** the netstat lookup matches the exact local port (5123 also matched 51230-51239), and stopping the holder no longer fails on Windows (#221).
+- **MQTT keepalive works on Windows:** PINGREQ was never sent, so pings timed out and the broker dropped the connection (#221).
+- **WebSocket close no longer hangs on Windows** when the connection's reader is waiting for data, so a dev-admin disconnect is answered (#221).
+- **Memgraph:** the Bolt handshake offers versions 4.4, 4.3, 4.1 and 4.0; Memgraph 2.21 refused the 4.4-only offer. This applies on every platform (#221).
+- **Dev-admin runs git, the test runner and the dependency installer without a shell,** from argument lists with `chdir:`, so they work on Windows and request values are always passed as data (#221).
+- The AI installer finds tools through the `PATHEXT`-aware lookup the CLI uses (#221).
+- The full rspec suite runs on Windows against the lab services; in the repo's Gemfile, rdkafka and mysql2 move to optional `:kafka` and `:mysql` groups (no dependency added or removed) (#221).
+
+### Behaviour changes users will notice
+
+- **Setting `TINA4_RATE_LIMIT` switches the limiter on** at `Tina4.initialize!`; before, nothing attached it at boot. A `TINA4_RATE_LIMIT` or `TINA4_RATE_WINDOW` that is not a positive whole number stops the boot with `Tina4::RateLimitConfigError` naming the setting. `false`, `0`, `no` or `off` switches it off (logged once). The policy is read once; health and readiness probes are never counted (#217).
+- **SSO starts while the provider is unreachable.** One warning is logged and the app serves; the SSO routes answer `503 SSO_PROVIDER_UNAVAILABLE` and retry discovery at most once every 60 seconds (#223).
+- **`TINA4_SESSION_TTL=0` never expires,** and the cookie lasts for the browser session (it went out with `Max-Age=0`); Redis/Valkey store such a record with `SET`. Negative, decimal and text values use 3600 with one warning (text used to fail every request) (#218).
+- An invalid `TINA4_SESSION_NAME` (not an HTTP token) is replaced by `tina4_session` with one logged error (#222).
+- A MongoDB session store with credentials (in `TINA4_SESSION_MONGO_URI` or the new `TINA4_SESSION_MONGO_USERNAME`/`TINA4_SESSION_MONGO_PASSWORD`) logs in through the `mongo` gem only; without it each operation fails with an error naming it (#222).
+- A body `formToken` that fails verification is skipped, so a signed-in user posting a stale form is authenticated by the session (it was a 401) (#219).
+- On a request the auth gate refuses, the app-wide after-hooks now run and the route's own do not (#220).
+
+### Upgrade notes
+
+- Tokens: tina4-ruby never minted a token without `exp` (a lifetime of 0 or less gave one that had already expired), so no rotation is needed for tokens it minted. If `TINA4_SECRET` is shared with an app on another Tina4 framework that minted tokens with a lifetime of 0 or less, rotate it.
+- Behind a TLS-terminating proxy, list it in `TINA4_TRUSTED_PROXIES` (or set `TINA4_SESSION_SECURE=true`). Only a listed proxy's `X-Forwarded-Proto`/`X-Forwarded-Host` counts for the session cookie's `Secure` flag, HSTS and the CORS same-origin check, and the rate limiter tells clients apart only through a listed proxy.
+- A MongoDB session store with credentials needs the official driver: add the `mongo` gem.
+- An invalid rate-limit setting now stops startup: check `TINA4_RATE_LIMIT` and `TINA4_RATE_WINDOW` before you deploy.
+- Code that read `request.user["_auth"]` to detect the API key should check `env["tina4.auth_api_key"] == true`.
+
 ## 3.13.169 - 2026-12-02
 
 ### Breaking: behaviour that changed

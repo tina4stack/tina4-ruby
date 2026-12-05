@@ -18,16 +18,24 @@ require "tmpdir"
 
 RSpec.describe "Token time claims beyond the integer range" do
   let(:tmp_dir) { Dir.mktmpdir("tina4_claims") }
+  let(:no_keys_dir) { Dir.mktmpdir("tina4_claims_no_rsa") }
   let(:client) { Tina4::TestClient.new(Tina4::RackApp.new(root_dir: tmp_dir)) }
 
   before(:each) do
+    # These tokens are HS256. Point Auth at an empty keys dir so use_hmac? is
+    # true whatever an earlier spec left behind (an RSA key pair there made
+    # every token here fail, at some random orders only).
+    @previous_keys_dir = Tina4::Auth.instance_variable_get(:@keys_dir)
+    Tina4::Auth.instance_variable_set(:@keys_dir, no_keys_dir)
     Tina4::Router.clear!
     Tina4::Router.get("/claims/secure") { |_req, res| res.json({ ok: true }) }.secure
   end
 
   after(:each) do
     Tina4::Router.clear!
+    Tina4::Auth.instance_variable_set(:@keys_dir, @previous_keys_dir)
     FileUtils.rm_rf(tmp_dir)
+    FileUtils.rm_rf(no_keys_dir)
   end
 
   def sign(payload)
