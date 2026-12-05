@@ -328,6 +328,36 @@ RSpec.describe "TINA4_DATABASE_CONNECT_TIMEOUT bounds every network connect" do
     end
   end
 
+  # The decision uses both clocks; the time reported is the monotonic one.
+  describe ".connect_timeout_failure" do
+    def failure(mono, real, seconds)
+      Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, mono, real, seconds)
+    end
+
+    it "reports the monotonic time, not a wall-clock reading that stepped forward" do
+      error = failure(2.01, 4.7, 2.0)
+      expect(error).to be_a(Tina4::DatabaseConnectionError)
+      expect(error.message).to include("timed out after 2.0s")
+      expect(error.message).not_to include("4.7")
+      expect(error.message).to include("db.example:5432")
+    end
+
+    it "is still a timeout when only the realtime reading reached the bound, and reports monotonic" do
+      error = failure(1.56, 2.03, 2.0)
+      expect(error).to be_a(Tina4::DatabaseConnectionError)
+      expect(error.message).to include("timed out after 1.6s")
+      expect(error.message).not_to include("2.03")
+    end
+
+    it "is no timeout for a fast failure" do
+      expect(failure(0.01, 0.01, 2.0)).to be_nil
+    end
+
+    it "is no timeout when the bound is disabled" do
+      expect(failure(9999.0, 9999.0, nil)).to be_nil
+    end
+  end
+
   # ── PostgreSQL: libpq's own connect_timeout ─────────────────────────────────
 
   describe "PostgreSQL (libpq connect_timeout)" do

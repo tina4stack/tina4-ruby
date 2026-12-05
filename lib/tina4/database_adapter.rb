@@ -302,12 +302,28 @@ module Tina4
     # The one error a timed-out connect raises: it names the host, the port, the
     # seconds actually spent, and the variable that tunes it.
     def self.connect_timed_out!(host, port, elapsed_seconds, cause = nil)
+      raise connect_timeout_error(host, port, elapsed_seconds, connect_timeout_seconds, cause)
+    end
+
+    def self.connect_timeout_error(host, port, elapsed_seconds, seconds, cause = nil)
       detail = cause ? " Driver reported: #{cause.message.to_s.gsub(/\s+/, " ").strip}" : ""
-      raise Tina4::DatabaseConnectionError,
-            "Database connect to #{host}:#{port} timed out after " \
-            "#{format("%.1f", elapsed_seconds)}s (#{CONNECT_TIMEOUT_VAR}=" \
-            "#{connect_timeout_seconds} seconds; set it to 0 to wait " \
-            "indefinitely).#{detail}"
+      Tina4::DatabaseConnectionError.new(
+        "Database connect to #{host}:#{port} timed out after " \
+        "#{format("%.1f", elapsed_seconds)}s (#{CONNECT_TIMEOUT_VAR}=" \
+        "#{seconds} seconds; set it to 0 to wait indefinitely).#{detail}"
+      )
+    end
+
+    # The error for a failed connect, or nil when it was not a timeout.
+    #
+    # The decision uses both clocks (bound_reached?), but the time REPORTED is
+    # the monotonic reading only: it is the real time spent. The realtime
+    # reading can include a wall-clock step, and reporting it once said a 2s
+    # bound "timed out after 4.7s". Pure, so it is testable without a clock.
+    def self.connect_timeout_failure(host, port, elapsed_monotonic, elapsed_realtime, seconds, cause = nil)
+      return nil unless bound_reached?(elapsed_monotonic, elapsed_realtime, seconds)
+
+      connect_timeout_error(host, port, elapsed_monotonic, seconds, cause)
     end
 
     # Did a connect that FAILED take at least the configured bound?
@@ -355,9 +371,10 @@ module Tina4
 
       elapsed_monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_monotonic
       elapsed_realtime = Process.clock_gettime(Process::CLOCK_REALTIME) - started_realtime
-      raise unless bound_reached?(elapsed_monotonic, elapsed_realtime, bound)
+      failure = connect_timeout_failure(host, port, elapsed_monotonic, elapsed_realtime, bound, error)
+      raise unless failure
 
-      connect_timed_out!(host, port, [elapsed_monotonic, elapsed_realtime].max, error)
+      raise failure
     end
 
     # Did this driver actually OVERRIDE the contract method, or is it inheriting

@@ -169,7 +169,13 @@ module Tina4
   end
 
   # Build a WebSocket frame (server→client, never masked).
+  #
+  # The frame is binary: the header bytes are joined to the payload's raw
+  # bytes, so a UTF-8 text payload with a non-ASCII character (an accented
+  # letter, an emoji) goes out as its UTF-8 bytes instead of raising
+  # Encoding::CompatibilityError. The length is the byte count.
   def self.build_frame(opcode, data, fin: true)
+    data = data.to_s.b
     first_byte = (fin ? 0x80 : 0x00) | opcode
     frame = [first_byte].pack("C")
     length = data.bytesize
@@ -894,7 +900,7 @@ module Tina4
     end
 
     def close(code: 1000, reason: "")
-      payload = [code].pack("n") + reason
+      payload = [code].pack("n") + reason.to_s.encode(Encoding::UTF_8).b
       frame = build_frame(0x8, payload)
       # Best effort and never blocking: a peer that stopped reading must not
       # hold up the reaper or a shutdown. The close frame only goes out when no

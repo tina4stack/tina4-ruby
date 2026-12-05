@@ -25,6 +25,7 @@
 
 require "spec_helper"
 require "socket"
+require_relative "support/real_socket_pair"
 
 RSpec.describe "Per-route WebSocket authentication" do
   around(:each) do |example|
@@ -52,40 +53,30 @@ RSpec.describe "Per-route WebSocket authentication" do
     }.merge(extra)
   end
 
-  # Drive WebSocket#handle_upgrade with a real socket pair and return the raw
-  # bytes the server wrote back (the handshake response). When the upgrade is
-  # accepted we stub the read side so the frame loop exits immediately without
-  # blocking on a real client.
+  # Drive WebSocket#handle_upgrade over a REAL loopback TCP connection and
+  # return the bytes the server wrote back (the handshake response). When the
+  # upgrade is accepted the peer then sends a real masked close frame, so the
+  # frame loop ends the way it does for a browser that hangs up.
   def run_upgrade(env, auth_required:)
-    read_io, write_io = IO.pipe
-    # If accepted, the frame loop calls getbyte/read on the socket — feed it a
-    # close frame (0x88, 0x00) then EOF so the background thread exits cleanly.
-    allow(write_io).to receive(:getbyte).and_return(0x88, 0x00, nil)
-    allow(write_io).to receive(:read).and_return("")
-    real_write = write_io.method(:write)
-    allow(write_io).to receive(:write) { |bytes| real_write.call(bytes) }
-    allow(write_io).to receive(:close)
+    framework_end, peer = RealSocketPair.open
 
     ws = Tina4::WebSocket.new
-    # Capture the connection at :open — the frame loop closes + unregisters it
-    # almost immediately (we feed it a close frame), so reading ws.connections
-    # after the fact races the teardown. The :open hook fires synchronously
-    # while the connection is still live and carries connection.auth.
+    # Capture the connection at :open: the frame loop closes and unregisters
+    # it once the close frame arrives, so reading ws.connections afterwards
+    # races the teardown. :open fires while the connection is live.
     opened = nil
     ws.on(:open) { |conn| opened = conn }
 
-    ws.handle_upgrade(env, write_io, auth_required: auth_required)
-    sleep 0.05 # let the (accepted) frame-loop thread spin up + exit
+    ws.handle_upgrade(env, framework_end, auth_required: auth_required)
+    output = RealSocketPair.drain(peer, quiet: 0.2)
 
-    output = begin
-      read_io.read_nonblock(8192)
-    rescue IO::WaitReadable, EOFError
-      ""
+    if output.include?("101 Switching Protocols")
+      peer.write(RealSocketPair.client_frame(0x8, [1000].pack("n")))
+      RealSocketPair.wait_for { ws.connections.empty? }
     end
     [output, ws, opened]
   ensure
-    read_io&.close
-    write_io.close rescue nil
+    RealSocketPair.close_all(peer, framework_end)
   end
 
   # ── ws_token: three transports ──────────────────────────────
