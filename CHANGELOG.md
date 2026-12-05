@@ -39,6 +39,17 @@ https://tina4.com/ruby/36-releases
 - A DNS or TLS failure while fetching SSO discovery counts as a failed fetch instead of escaping as `SocketError` (#223).
 - The rate limiter sweeps idle addresses once a window (#217).
 
+### Windows
+
+- **Port probes bind without listening,** on the server's own host, and on Windows a bind beside another listener (`0.0.0.0` next to `127.0.0.1`) no longer succeeds. This covers the web server, the HTTP server, WebSocket and `Tina4.find_available_port`. A listen port outside 0..65535 raises instead of wrapping (#221).
+- **Port takeover:** the netstat lookup matches the exact local port (5123 also matched 51230-51239), and stopping the holder no longer fails on Windows (#221).
+- **MQTT keepalive works on Windows:** PINGREQ was never sent, so pings timed out and the broker dropped the connection (#221).
+- **WebSocket close no longer hangs on Windows** when the connection's reader is waiting for data, so a dev-admin disconnect is answered (#221).
+- **Memgraph:** the Bolt handshake offers versions 4.4, 4.3, 4.1 and 4.0; Memgraph 2.21 refused the 4.4-only offer. This applies on every platform (#221).
+- **Dev-admin runs git, the test runner and the dependency installer without a shell,** from argument lists with `chdir:`, so they work on Windows and request values are always passed as data (#221).
+- The AI installer finds tools through the `PATHEXT`-aware lookup the CLI uses (#221).
+- The full rspec suite runs on Windows against the lab services; in the repo's Gemfile, rdkafka and mysql2 move to optional `:kafka` and `:mysql` groups (no dependency added or removed) (#221).
+
 ### Behaviour changes users will notice
 
 - **Setting `TINA4_RATE_LIMIT` switches the limiter on** at `Tina4.initialize!`; before, nothing attached it at boot. A `TINA4_RATE_LIMIT` or `TINA4_RATE_WINDOW` that is not a positive whole number stops the boot with `Tina4::RateLimitConfigError` naming the setting. `false`, `0`, `no` or `off` switches it off (logged once). The policy is read once; health and readiness probes are never counted (#217).
