@@ -292,69 +292,76 @@ RSpec.describe "TINA4_DATABASE_CONNECT_TIMEOUT bounds every network connect" do
     end
   end
 
-  # The bound counts as reached on EITHER clock, because the driver uses the other.
+  # The bound is decided and reported on the monotonic clock only.
   describe ".bound_reached?" do
-    it "counts the ordinary case where the clocks agree and monotonic settles it" do
-      expect(Tina4::DatabaseAdapter.bound_reached?(2.0, 2.0, 2.0)).to be(true)
-      expect(Tina4::DatabaseAdapter.bound_reached?(2.5, 2.5, 2.0)).to be(true)
+    it "does not make a fast failure a timeout when the wall clock stepped" do
+      # A refusal 1.2s in, while the wall clock jumped to read 4.7s: the wall
+      # reading is not an input at all. Taking the larger of the two readings
+      # used to report this refusal as a 4.7s timeout.
+      expect(Tina4::DatabaseAdapter.bound_reached?(1.2, 2)).to be(false)
     end
 
-    it "counts a bound reached on the REALTIME reading alone - the leak this fixes" do
-      # libpq measures connect_timeout on gettimeofday (CLOCK_REALTIME) while a
-      # duration in Ruby belongs on CLOCK_MONOTONIC. NTP can run realtime ahead,
-      # so realtime reaches the bound while a monotonic reading over the same
-      # connect is still short - by which point the driver has already aborted
-      # and returning false hands the caller libpq's bare "timeout expired".
-      expect(Tina4::DatabaseAdapter.bound_reached?(1.56, 2.03, 2.0)).to be(true)
+    it "counts monotonic time at or past the bound as a timeout" do
+      expect(Tina4::DatabaseAdapter.bound_reached?(2.0, 2.0)).to be(true)
+      expect(Tina4::DatabaseAdapter.bound_reached?(2.01, 2)).to be(true)
     end
 
-    it "is not fooled by a BACKWARD realtime step into hiding a real timeout" do
-      # A backward step leaves the realtime reading small or negative; trusting
-      # it alone would swallow an expiry that really took the whole bound, so the
-      # comparison keeps both and takes the larger.
-      expect(Tina4::DatabaseAdapter.bound_reached?(2.01, -30.0, 2.0)).to be(true)
-    end
-
-    it "does NOT count a failure faster than the bound on either clock" do
-      # A refusal, bad credentials, an unknown database - milliseconds on both
-      # clocks, and dressing one up as an expiry sends an operator hunting a
-      # network stall that never happened.
-      expect(Tina4::DatabaseAdapter.bound_reached?(0.001, 0.001, 2.0)).to be(false)
-      expect(Tina4::DatabaseAdapter.bound_reached?(1.999, 1.999, 2.0)).to be(false)
+    it "does NOT count a failure faster than the bound" do
+      expect(Tina4::DatabaseAdapter.bound_reached?(0.001, 2.0)).to be(false)
+      expect(Tina4::DatabaseAdapter.bound_reached?(1.999, 2.0)).to be(false)
     end
 
     it "never counts anything when the bound is disabled (nil)" do
-      expect(Tina4::DatabaseAdapter.bound_reached?(9999.0, 9999.0, nil)).to be(false)
+      expect(Tina4::DatabaseAdapter.bound_reached?(9999.0, nil)).to be(false)
+    end
+
+    it "reports the monotonic time a timeout took" do
+      expect { Tina4::DatabaseAdapter.connect_timed_out!("db.internal", 5432, 2.01) }
+        .to raise_error(Tina4::DatabaseConnectionError, /db\.internal:5432 timed out after 2\.0s/)
     end
   end
 
-  # The decision uses both clocks; the time reported is the monotonic one.
+  # Decided and reported on the monotonic reading only; a wall reading is not an input.
   describe ".connect_timeout_failure" do
-    def failure(mono, real, seconds)
-      Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, mono, real, seconds)
+    def failure(mono, seconds)
+      Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, mono, seconds)
     end
 
     it "reports the monotonic time, not a wall-clock reading that stepped forward" do
-      error = failure(2.01, 4.7, 2.0)
+      # Monotonic 2.01s against 2s while the wall clock read 4.7s.
+      error = failure(2.01, 2.0)
       expect(error).to be_a(Tina4::DatabaseConnectionError)
       expect(error.message).to include("timed out after 2.0s")
       expect(error.message).not_to include("4.7")
       expect(error.message).to include("db.example:5432")
     end
 
-    it "is still a timeout when only the realtime reading reached the bound, and reports monotonic" do
-      error = failure(1.56, 2.03, 2.0)
-      expect(error).to be_a(Tina4::DatabaseConnectionError)
-      expect(error.message).to include("timed out after 1.6s")
-      expect(error.message).not_to include("2.03")
+    it "is no timeout when only a stepped wall clock would have reached the bound" do
+      # Monotonic 1.2s (the wall clock read 4.7s): a fast failure, not a timeout.
+      expect(failure(1.2, 2.0)).to be_nil
     end
 
     it "is no timeout for a fast failure" do
-      expect(failure(0.01, 0.01, 2.0)).to be_nil
+      expect(failure(0.01, 2.0)).to be_nil
+    end
+
+    it "is a timeout when the driver itself says so inside the bound" do
+      # libpq gave up 1.56s into a 2s bound (it times itself on the wall clock).
+      said = RuntimeError.new("connection to server failed: timeout expired")
+      error = Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 1.56, 2.0, said)
+      expect(error).to be_a(Tina4::DatabaseConnectionError)
+      expect(error.message).to include("db.example:5432 timed out after 1.6s")
+      expect(error.message).to include("TINA4_DATABASE_CONNECT_TIMEOUT")
+      expect(Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 0.4, 2.0,
+                                                           RuntimeError.new("server closed: timed out"))).not_to be_nil
+      expect(Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 0.4, 2.0,
+                                                           RuntimeError.new("Connection refused"))).to be_nil
+      expect(Tina4::DatabaseAdapter.connect_timeout_failure("db.example", 5432, 0.4, nil,
+                                                           RuntimeError.new("timeout expired"))).to be_nil
     end
 
     it "is no timeout when the bound is disabled" do
-      expect(failure(9999.0, 9999.0, nil)).to be_nil
+      expect(failure(9999.0, nil)).to be_nil
     end
   end
 

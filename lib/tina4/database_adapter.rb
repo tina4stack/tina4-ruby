@@ -314,64 +314,62 @@ module Tina4
       )
     end
 
-    # The error for a failed connect, or nil when it was not a timeout.
-    #
-    # The decision uses both clocks (bound_reached?), but the time REPORTED is
-    # the monotonic reading only: it is the real time spent. The realtime
-    # reading can include a wall-clock step, and reporting it once said a 2s
-    # bound "timed out after 4.7s". Pure, so it is testable without a clock.
-    def self.connect_timeout_failure(host, port, elapsed_monotonic, elapsed_realtime, seconds, cause = nil)
-      return nil unless bound_reached?(elapsed_monotonic, elapsed_realtime, seconds)
+    # A driver's own words for an expiry ("timeout expired", "timed out"). The
+    # same pattern in all four frameworks (PHP ConnectTimeoutTrait).
+    DRIVER_TIMEOUT_TEXT = /\b(?:timed\s+out|timeout(?:\s+expired)?)\b/i
+
+    # The error for a failed connect, or nil when it was not a timeout. Decided
+    # (bound_reached?) and reported on the monotonic reading only: it is the
+    # real time spent. A wall-clock reading can include a step, and reporting
+    # it once said a 2s bound "timed out after 4.7s". A failure the DRIVER
+    # calls a timeout ("timeout expired") is a timeout too, even inside the
+    # bound: libpq times itself on the wall clock and can give up first, and
+    # the caller should get the Tina4 message naming the variable. Pure, so it
+    # is testable without a clock.
+    def self.connect_timeout_failure(host, port, elapsed_monotonic, seconds, cause = nil)
+      return nil if seconds.nil?
+      return nil unless bound_reached?(elapsed_monotonic, seconds) ||
+                        (cause && cause.message.to_s.match?(DRIVER_TIMEOUT_TEXT))
 
       connect_timeout_error(host, port, elapsed_monotonic, seconds, cause)
     end
 
-    # Did a connect that FAILED take at least the configured bound?
-    #
-    # Two readings, because the framework and the driver do not share a clock.
-    # bounding_connect times on CLOCK_MONOTONIC; libpq times its own
-    # connect_timeout on gettimeofday - CLOCK_REALTIME (libmysqlclient and
-    # FreeTDS likewise measure against the wall clock). NTP slews and steps
-    # realtime and never touches monotonic, so a forward step or slew can make
-    # the driver abort while a monotonic reading over the very same connect is
-    # still short of the bound - and then the driver's own message, which names
-    # no tunable, reaches the caller.
-    #
-    # Taking the LARGER of the two readings covers both directions: the realtime
-    # reading catches a forward jump, and keeping the monotonic reading means a
-    # BACKWARD jump cannot hide a timeout that really did happen. Pure, so the
-    # decision is testable without faking a clock.
-    def self.bound_reached?(elapsed_monotonic, elapsed_realtime, seconds)
+    # Did a connect that FAILED take at least the configured bound? Decided on
+    # the MONOTONIC clock only (the same in all four frameworks): a wall-clock
+    # step during the connect (NTP, a resumed VM, WSL2, Docker Desktop) can
+    # neither turn a fast failure into a "timeout" nor change the duration the
+    # error reports. This used to take the larger of the monotonic and wall
+    # readings, so a wall step reported a refusal as a timeout of several
+    # seconds. Pure, so the decision is testable with plain numbers.
+    def self.bound_reached?(elapsed_monotonic, seconds)
       return false if seconds.nil?
 
-      [elapsed_monotonic, elapsed_realtime].max >= seconds
+      elapsed_monotonic >= seconds
     end
 
     # Run a driver's natively-bounded connect and translate an expiry into the
     # contract error above. The NATIVE option does the bounding; this only names
-    # it. Whether the bound expired is decided by ELAPSED TIME, not by matching
-    # driver error text - the four clients word it four different ways
-    # ("timeout expired", "waiting for initial communication packet", "TDS
-    # server connection timed out", "Connection timed out"), and a marker table
-    # is one more thing to drift and MISS. A missed timeout is the whole defect.
+    # it. Whether the bound expired is decided by ELAPSED TIME first - the four
+    # clients word it four different ways ("timeout expired", "waiting for
+    # initial communication packet", "TDS server connection timed out",
+    # "Connection timed out"), so a marker table alone would drift and MISS. On
+    # top of it, a failure the driver calls "timeout expired" or "timed out"
+    # counts even inside the bound (connect_timeout_failure), as in Python, PHP
+    # and Node.
     #
-    # The elapsed time is read on BOTH clocks and compared through
-    # bound_reached?, because the driver measured its own deadline on the wall
-    # clock while we started ours on the monotonic one - see that method. The
-    # strictly-greater native option (connect_timeout_whole_seconds) leaves the
-    # driver's deadline after ours, so on an undisturbed clock the larger reading
-    # comfortably reaches the bound with no slack to tune.
+    # The elapsed time is read on the monotonic clock and compared through
+    # bound_reached?. The strictly-greater native option
+    # (connect_timeout_whole_seconds) leaves the driver's deadline after ours,
+    # so on an undisturbed clock the reading reaches the bound with no slack.
     def self.bounding_connect(host, port)
       started_monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      started_realtime = Process.clock_gettime(Process::CLOCK_REALTIME)
       yield
     rescue StandardError => error
       bound = connect_timeout_seconds
       raise if bound.nil?
 
       elapsed_monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_monotonic
-      elapsed_realtime = Process.clock_gettime(Process::CLOCK_REALTIME) - started_realtime
-      failure = connect_timeout_failure(host, port, elapsed_monotonic, elapsed_realtime, bound, error)
+      failure = connect_timeout_failure(host, port, elapsed_monotonic, bound, error)
       raise unless failure
 
       raise failure

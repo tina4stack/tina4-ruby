@@ -10,6 +10,8 @@ https://tina4.com/ruby/36-releases
 
 ### Changed
 
+- A connect failure the database driver itself calls a timeout ("timeout expired", "timed out") is now reported as the Tina4 connect-timeout error naming `TINA4_DATABASE_CONNECT_TIMEOUT`, even when it arrives before the bound (libpq times itself on the wall clock). PHP already did this; the driver's error is kept as the cause.
+- A database connect timeout is decided and reported on the monotonic clock only (as in Python, PHP and Node). It took the larger of the monotonic and wall-clock readings, so a wall-clock step turned a fast connect failure into a "timeout" with a wrong elapsed time. `DatabaseAdapter.bound_reached?` now takes `(elapsed_monotonic, seconds)`.
 - A route parameter never carries a `..` segment: `/files/..`, `/files/%2e%2e` and `/files/a%2F..` now get 404 instead of reaching a `/files/{name}` route with `..` in the parameter (same in all four frameworks).
 - New `Tina4::Auth.needs_rehash(hash)`: after the password check passes, it says whether the stored hash should be replaced with a fresh `Tina4::Auth.hash_password(password)` (it is not in the `pbkdf2_sha256$iterations$salt$hash` form, or uses fewer iterations than new hashes). The generated `/api/auth/login` route now does this.
 - The built-in server no longer resolves `.` and `..` segments before routing: `/x/../users` gets 404 (it reached `/users`), and `/../x` gets 404 instead of 400, as in the other three frameworks.
