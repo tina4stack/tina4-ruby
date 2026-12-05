@@ -29,9 +29,15 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
       PATHEXT which (done), bind beside a Windows listener (done), dev secret replace-while-open (N/A:
       Ruby rewrites the secret file in place under flock, it never replaces it)
 - [x] W-python parity: the boot probe tests the server's own host (done)
-- [ ] Host prerequisites the maintainer must approve: Windows Developer Mode (symlinks), MariaDB
+- [ ] Host prerequisites the maintainer must approve (blocking the Windows green): Windows Developer Mode (symlinks), MariaDB
       Connector/C (mysql2), Firebird client (fb), the codeql CLI (`tina4 codeql`)
-- [ ] Full suite against the lab services with `TINA4_REQUIRE_SERVICES=1`
+- [ ] Full suite against the lab services with `TINA4_REQUIRE_SERVICES=1` - NOT green yet, blocked on host
+      prerequisites (below). Measured at 4cc4745 (code = HEAD 0f51660 minus a behaviour-neutral refactor),
+      Windows 11 / Ruby 3.3.10 / lab: 9485 examples, 131 failures, 149 pending, 57m58s. Failures: 52 mysql2
+      absent, 46 fb absent, 29 symlink EACCES (Developer Mode off), 2 session-engines (mysql), 2 timing under
+      8 parallel suites (docs search 52.7ms vs 50ms budget - 30ms isolated; pg pool 0.61s vs 0.6s - passes
+      isolated). Gate violations: only the MySQL/Firebird skips (driver absent).
+- [x] Linux CI at 0f51660: 9508 examples, 0 failures, 109 pending (ruby 3.x and 4.0); all 14 checks pass
 
 ## Failure classes (by cause)
 | Cause | Symptom | Fix |
@@ -116,5 +122,8 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
 - 1f4bb0f  test: Windows recording launcher for the browser spec; close Context indexes too
 - 2a29eb1  fix: closing a WebSocket connection no longer hangs on Windows
 - ced7308  test: Windows portability (absolute paths, git lookup, CRLF, POSIX-mode tags)
+- 4cc4745  plan: windows-test-suite - run7 classification and the new fixes
+- 8c988ea  build: review the x64-mingw-ucrt lock entries in the licence inventory
+- 0f51660  refactor: Windows frame wait in its own method (metrics gate)
 
-## Status: In Progress
+## Status: In Review (code complete; Windows green blocked on the host prerequisites above)
