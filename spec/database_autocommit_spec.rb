@@ -126,33 +126,46 @@ RSpec.describe Tina4::Database, "autocommit durability" do
       db.close
     end
 
-    it "does NOT issue a framework commit after a standalone write" do
-      # The durability commit is gated on @autocommit. With it OFF the framework
-      # must not commit on the caller's behalf — the write's persistence is left
-      # entirely to the explicit commit()/the driver. (We can't assert "leaks"
-      # on SQLite because the sqlite3 gem commits each non-BEGIN statement at the
-      # driver level regardless; the engine-agnostic invariant is that the
-      # FRAMEWORK does not call driver.commit for the standalone write.)
-      ENV["TINA4_AUTOCOMMIT"] = "false"
-      db = Tina4::Database.new("sqlite:///" + File.join(tmpdir, "strict.db"))
-      db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)")
+    # Whether the framework commits is observed on the database itself: a raw
+    # BEGIN is opened on the driver's own SQLite connection, underneath the
+    # framework (which therefore holds no transaction pin). A framework commit
+    # after the write ends that transaction, so a second, independent
+    # connection sees the row; with no framework commit the row stays inside
+    # the open transaction and the second connection does not see it.
+    def rows_seen_by_another_connection(path)
+      require "sqlite3"
+      other = SQLite3::Database.new(path)
+      other.execute("SELECT COUNT(*) FROM t").first.first
+    ensure
+      other&.close
+    end
 
-      drv = db.current_driver
-      allow(db).to receive(:current_driver).and_return(drv)
-      expect(drv).not_to receive(:commit)
+    def write_inside_a_raw_transaction(path)
+      db = Tina4::Database.new("sqlite:///" + path)
+      db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)")
+      db.current_driver.execute("BEGIN")
       db.insert("t", { id: 1, val: "a" })
+      seen = rows_seen_by_another_connection(path)
+      [db, seen]
+    end
+
+    it "does NOT issue a framework commit after a standalone write" do
+      # With autocommit OFF the framework must not commit on the caller's
+      # behalf: the write's persistence is left entirely to an explicit commit.
+      ENV["TINA4_AUTOCOMMIT"] = "false"
+      path = File.join(tmpdir, "strict.db")
+      db, seen = write_inside_a_raw_transaction(path)
+      expect(seen).to eq(0)
+      db.current_driver.execute("ROLLBACK")
+      expect(rows_seen_by_another_connection(path)).to eq(0)
       db.close
     end
 
     it "DOES issue a framework commit after a standalone write when autocommit is ON" do
       ENV.delete("TINA4_AUTOCOMMIT")
-      db = Tina4::Database.new("sqlite:///" + File.join(tmpdir, "on.db"))
-      db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)")
-
-      drv = db.current_driver
-      allow(db).to receive(:current_driver).and_return(drv)
-      expect(drv).to receive(:commit).at_least(:once).and_call_original
-      db.insert("t", { id: 1, val: "a" })
+      path = File.join(tmpdir, "on.db")
+      db, seen = write_inside_a_raw_transaction(path)
+      expect(seen).to eq(1)
       db.close
     end
   end
