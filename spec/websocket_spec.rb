@@ -8,9 +8,15 @@
 
 require "spec_helper"
 require "socket"
-require "stringio"
+require_relative "support/real_socket_pair"
 
+# Every socket in this file is one end of a REAL loopback TCP connection
+# (spec/support/real_socket_pair.rb): Tina4 holds one end, the test holds the
+# other and reads or writes the bytes that cross the kernel. No StringIO, no
+# stubbed pipe and no double stands in for a socket or a connection.
 RSpec.describe Tina4::WebSocket do
+  include RealSocketPair::Tracked
+
   subject(:ws) { described_class.new }
 
   describe "#initialize" do
@@ -19,7 +25,8 @@ RSpec.describe Tina4::WebSocket do
     end
 
     it "exposes connections as a usable registry keyed by id" do
-      conn = Tina4::WebSocketConnection.new("a", StringIO.new)
+      framework, _peer = open_socket_pair
+      conn = Tina4::WebSocketConnection.new("a", framework)
       ws.connections["a"] = conn
 
       expect(ws.connections["a"]).to equal(conn)
@@ -171,53 +178,62 @@ RSpec.describe Tina4::WebSocket do
   end
 
   describe "#handle_upgrade" do
+    let(:key) { "dGhlIHNhbXBsZSBub25jZQ==" }
+    let(:upgrade_env) { { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key } }
+
+    # The handshake response exactly as the client end received it.
+    def read_handshake(peer)
+      response = +""
+      until response.end_with?("\r\n\r\n")
+        raise "no handshake" unless peer.wait_readable(5)
+
+        chunk = peer.read_nonblock(1, exception: false)
+        raise EOFError, "closed during handshake: #{response.inspect}" if chunk.nil?
+
+        response << chunk unless chunk == :wait_readable
+      end
+      response
+    end
+
+    # Upgrade the framework end; return the handshake the client end read.
+    def upgrade(framework, peer)
+      ws.handle_upgrade(upgrade_env, framework)
+      read_handshake(peer)
+    end
+
+    # The client ends the connection the RFC 6455 way: a masked close frame.
+    def send_close(peer)
+      peer.write(RealSocketPair.client_frame(0x8, [1000].pack("n")))
+    end
+
     it "returns nil without a Sec-WebSocket-Key" do
+      framework, peer = open_socket_pair
       env = { "HTTP_UPGRADE" => "websocket" }
-      socket = StringIO.new
-      expect(ws.handle_upgrade(env, socket)).to be_nil
+      expect(ws.handle_upgrade(env, framework)).to be_nil
+      # Nothing was answered and no connection was registered.
+      expect(RealSocketPair.drain(peer, quiet: 0.2)).to eq("")
+      expect(ws.connections).to be_empty
     end
 
     it "writes a 101 handshake response" do
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
+      framework, peer = open_socket_pair
+      output = upgrade(framework, peer)
 
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_return(0x88, 0x00)
-      allow(write_io).to receive(:read).and_return("")
-      allow(write_io).to receive(:close)
-
-      ws.handle_upgrade(env, write_io)
-      sleep 0.1
-
-      output = read_io.read_nonblock(4096)
       expect(output).to include("HTTP/1.1 101 Switching Protocols")
       expect(output).to include("Upgrade: websocket")
       expect(output).to include("Sec-WebSocket-Accept:")
-
-      read_io.close
-      write_io.close rescue nil
+      send_close(peer)
     end
 
     it "computes the correct Sec-WebSocket-Accept value" do
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
       expected_accept = Tina4::Base64.strict_encode64(
         Digest::SHA1.digest("#{key}#{Tina4::WebSocket::GUID}")
       )
 
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_return(0x88, 0x00)
-      allow(write_io).to receive(:read).and_return("")
-      allow(write_io).to receive(:close)
-
-      ws.handle_upgrade(env, write_io)
-      sleep 0.1
-
-      output = read_io.read_nonblock(4096)
+      framework, peer = open_socket_pair
+      output = upgrade(framework, peer)
       expect(output).to include("Sec-WebSocket-Accept: #{expected_accept}")
-
-      read_io.close
-      write_io.close rescue nil
+      send_close(peer)
     end
 
     it "produces different accept keys for different inputs" do
@@ -235,148 +251,104 @@ RSpec.describe Tina4::WebSocket do
     end
 
     it "includes Connection: Upgrade header" do
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_return(0x88, 0x00)
-      allow(write_io).to receive(:read).and_return("")
-      allow(write_io).to receive(:close)
-
-      ws.handle_upgrade(env, write_io)
-      sleep 0.1
-
-      output = read_io.read_nonblock(4096)
+      framework, peer = open_socket_pair
+      output = upgrade(framework, peer)
       expect(output).to include("Connection: Upgrade")
-
-      read_io.close
-      write_io.close rescue nil
+      send_close(peer)
     end
 
     it "fires the open handler" do
       opened = false
       ws.on(:open) { |_conn| opened = true }
 
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_return(0x88, 0x00)
-      allow(write_io).to receive(:read).and_return("")
-      allow(write_io).to receive(:close)
-
-      ws.handle_upgrade(env, write_io)
-      sleep 0.1
+      framework, peer = open_socket_pair
+      upgrade(framework, peer)
 
       expect(opened).to be true
-
-      read_io.close
-      write_io.close rescue nil
+      send_close(peer)
     end
 
     it "fires the close handler when connection ends" do
       closed = false
       ws.on(:close) { |_conn| closed = true }
 
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_return(0x88, 0x00)
-      allow(write_io).to receive(:read).and_return("")
-      allow(write_io).to receive(:close)
+      framework, peer = open_socket_pair
+      upgrade(framework, peer)
+      expect(closed).to be false
 
-      ws.handle_upgrade(env, write_io)
-      sleep 0.2
-
-      expect(closed).to be true
-
-      read_io.close
-      write_io.close rescue nil
+      send_close(peer)
+      expect(RealSocketPair.wait_for { closed }).to be(true), "the close handler never fired"
     end
 
     it "removes connection from connections hash after close" do
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_return(0x88, 0x00)
-      allow(write_io).to receive(:read).and_return("")
-      allow(write_io).to receive(:close)
+      framework, peer = open_socket_pair
+      upgrade(framework, peer)
+      expect(ws.connections.size).to eq(1)
 
-      ws.handle_upgrade(env, write_io)
-      sleep 0.2
-
-      expect(ws.connections).to be_empty
-
-      read_io.close
-      write_io.close rescue nil
+      send_close(peer)
+      expect(RealSocketPair.wait_for { ws.connections.empty? }).to be(true),
+        "the connection was still registered after the client closed"
     end
 
     it "fires error handler on read exception" do
       error_received = nil
       ws.on(:error) { |_conn, err| error_received = err }
 
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_raise(RuntimeError, "socket broke")
-      allow(write_io).to receive(:close)
+      framework, peer = open_socket_pair
+      upgrade(framework, peer)
+      # The client vanishes with a TCP reset: the server's next read fails.
+      RealSocketPair.reset!(peer)
 
-      ws.handle_upgrade(env, write_io)
-      sleep 0.2
-
-      expect(error_received).to be_a(RuntimeError)
-      expect(error_received.message).to eq("socket broke")
-
-      read_io.close
-      write_io.close rescue nil
+      expect(RealSocketPair.wait_for { error_received }).to be_truthy, "the error handler never fired"
+      expect(error_received).to be_a(SystemCallError)
     end
 
     it "passes connection object to open handler with an id" do
       received_conn = nil
       ws.on(:open) { |conn| received_conn = conn }
 
-      key = "dGhlIHNhbXBsZSBub25jZQ=="
-      env = { "HTTP_UPGRADE" => "websocket", "HTTP_SEC_WEBSOCKET_KEY" => key }
-      read_io, write_io = IO.pipe
-      allow(write_io).to receive(:getbyte).and_return(0x88, 0x00)
-      allow(write_io).to receive(:read).and_return("")
-      allow(write_io).to receive(:close)
-
-      ws.handle_upgrade(env, write_io)
-      sleep 0.1
+      framework, peer = open_socket_pair
+      upgrade(framework, peer)
 
       expect(received_conn).to be_a(Tina4::WebSocketConnection)
       expect(received_conn.id).to be_a(String)
       expect(received_conn.id.length).to eq(32) # hex(16) = 32 chars
-
-      read_io.close
-      write_io.close rescue nil
+      send_close(peer)
     end
   end
 
   describe "#broadcast" do
+    # A real connection registered under +id+, and the client end that reads it.
+    def connect(id)
+      framework, peer = open_socket_pair
+      ws.connections[id] = Tina4::WebSocketConnection.new(id, framework, ws_server: ws)
+      peer
+    end
+
+    def text_received(peer)
+      frame = RealSocketPair.read_frame(peer)
+      expect(frame.getbyte(0)).to eq(0x81)
+      frame.byteslice(2..)
+    end
+
     it "sends a message to all connections" do
-      conn1 = instance_double(Tina4::WebSocketConnection, id: "a")
-      conn2 = instance_double(Tina4::WebSocketConnection, id: "b")
-
-      ws.connections["a"] = conn1
-      ws.connections["b"] = conn2
-
-      expect(conn1).to receive(:send_text).with("hello all")
-      expect(conn2).to receive(:send_text).with("hello all")
+      peer_a = connect("a")
+      peer_b = connect("b")
 
       ws.broadcast("hello all")
+
+      expect(text_received(peer_a)).to eq("hello all")
+      expect(text_received(peer_b)).to eq("hello all")
     end
 
     it "excludes a connection when specified" do
-      conn1 = instance_double(Tina4::WebSocketConnection, id: "a")
-      conn2 = instance_double(Tina4::WebSocketConnection, id: "b")
-
-      ws.connections["a"] = conn1
-      ws.connections["b"] = conn2
-
-      expect(conn1).not_to receive(:send_text)
-      expect(conn2).to receive(:send_text).with("hello")
+      peer_a = connect("a")
+      peer_b = connect("b")
 
       ws.broadcast("hello", exclude: "a")
+
+      expect(text_received(peer_b)).to eq("hello")
+      expect(RealSocketPair.drain(peer_a, quiet: 0.3)).to eq("")
     end
 
     it "does nothing with no connections" do
@@ -384,17 +356,33 @@ RSpec.describe Tina4::WebSocket do
     end
 
     it "sends to a single connection" do
-      conn = instance_double(Tina4::WebSocketConnection, id: "only")
-      ws.connections["only"] = conn
-      expect(conn).to receive(:send_text).with("solo")
+      peer = connect("only")
       ws.broadcast("solo")
+      expect(text_received(peer)).to eq("solo")
     end
   end
 end
 
 RSpec.describe Tina4::WebSocketConnection do
-  let(:socket) { StringIO.new }
+  include RealSocketPair::Tracked
+
+  # socket: the end Tina4 writes to and reads from; peer: the client's end.
+  let(:pair) { open_socket_pair }
+  let(:socket) { pair[0] }
+  let(:peer) { pair[1] }
   let(:conn) { described_class.new("test-id", socket) }
+
+  # The bytes of the next frame the connection put on the wire.
+  def sent_bytes
+    RealSocketPair.read_frame(peer).bytes
+  end
+
+  # A connection whose socket is already closed.
+  def closed_connection
+    closed, _other = open_socket_pair
+    closed.close
+    described_class.new("err", closed)
+  end
 
   describe "#id" do
     it "returns the connection id" do
@@ -405,8 +393,7 @@ RSpec.describe Tina4::WebSocketConnection do
   describe "#send_text" do
     it "writes a text frame to the socket" do
       conn.send_text("hello")
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x81)
       expect(bytes[1]).to eq(5)
@@ -416,8 +403,7 @@ RSpec.describe Tina4::WebSocketConnection do
     it "handles medium-length messages (126-65535 bytes)" do
       message = "x" * 200
       conn.send_text(message)
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x81)
       expect(bytes[1]).to eq(126)
@@ -427,8 +413,7 @@ RSpec.describe Tina4::WebSocketConnection do
 
     it "handles empty messages" do
       conn.send_text("")
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x81)
       expect(bytes[1]).to eq(0)
@@ -436,8 +421,7 @@ RSpec.describe Tina4::WebSocketConnection do
 
     it "handles single character messages" do
       conn.send_text("a")
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x81)
       expect(bytes[1]).to eq(1)
@@ -447,8 +431,7 @@ RSpec.describe Tina4::WebSocketConnection do
     it "handles exactly 125-byte messages (max small)" do
       message = "a" * 125
       conn.send_text(message)
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x81)
       expect(bytes[1]).to eq(125)
@@ -457,8 +440,7 @@ RSpec.describe Tina4::WebSocketConnection do
     it "handles exactly 126-byte messages (uses extended length)" do
       message = "b" * 126
       conn.send_text(message)
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x81)
       expect(bytes[1]).to eq(126)
@@ -467,125 +449,99 @@ RSpec.describe Tina4::WebSocketConnection do
     end
 
     it "handles unicode messages" do
-      message = "Hello \u00e9\u00e8\u00ea".encode("UTF-8")
       # The source encodes to UTF-8 then builds frame; build_frame uses binary concat
       # Just verify send_text does not raise for ASCII-safe messages
       conn.send_text("Hello World")
-      socket.rewind
-      data = socket.read
-      expect(data.bytes[0]).to eq(0x81)
+      frame = RealSocketPair.read_frame(peer)
+      expect(frame.getbyte(0)).to eq(0x81)
+      expect(frame.byteslice(2..)).to eq("Hello World")
     end
 
     it "silently handles IOError on closed socket" do
-      closed_socket = StringIO.new
-      closed_socket.close_write
-      conn = described_class.new("err", closed_socket)
-      expect { conn.send_text("test") }.not_to raise_error
+      expect { closed_connection.send_text("test") }.not_to raise_error
     end
   end
 
   describe "#send_pong" do
     it "writes a pong frame" do
       conn.send_pong("ping-data")
-      socket.rewind
-      bytes = socket.read.bytes
-
-      expect(bytes[0]).to eq(0x8A)
+      expect(sent_bytes[0]).to eq(0x8A)
     end
 
     it "includes pong payload" do
       conn.send_pong("pong-payload")
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x8A)
       payload_len = bytes[1]
       expect(payload_len).to eq("pong-payload".bytesize)
+      expect(bytes[2..].pack("C*")).to eq("pong-payload")
     end
 
     it "handles empty pong data" do
       conn.send_pong("")
-      socket.rewind
-      bytes = socket.read.bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x8A)
       expect(bytes[1]).to eq(0)
     end
 
     it "silently handles IOError on closed socket" do
-      closed_socket = StringIO.new
-      closed_socket.close_write
-      conn = described_class.new("err", closed_socket)
-      expect { conn.send_pong("test") }.not_to raise_error
+      expect { closed_connection.send_pong("test") }.not_to raise_error
     end
   end
 
   describe "#close" do
     it "writes a close frame with status code" do
-      read_io, write_io = IO.pipe
-      conn = described_class.new("test-close", write_io)
       conn.close(code: 1000, reason: "bye")
-
-      bytes = read_io.read_nonblock(4096).bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x88)
       code = (bytes[2] << 8) | bytes[3]
       expect(code).to eq(1000)
-
-      read_io.close
     end
 
     it "writes close frame with code 1001 (going away)" do
-      read_io, write_io = IO.pipe
-      conn = described_class.new("test-close2", write_io)
       conn.close(code: 1001, reason: "going away")
-
-      bytes = read_io.read_nonblock(4096).bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x88)
       code = (bytes[2] << 8) | bytes[3]
       expect(code).to eq(1001)
-
-      read_io.close
     end
 
     it "includes reason text in close frame" do
-      read_io, write_io = IO.pipe
-      conn = described_class.new("test-close3", write_io)
       conn.close(code: 1000, reason: "shutting down")
-
-      data = read_io.read_nonblock(4096)
-      bytes = data.bytes
+      data = RealSocketPair.read_frame(peer)
 
       # Payload is 2-byte code + reason string
-      payload = data[2..].force_encoding("UTF-8")
+      payload = data.byteslice(2..).force_encoding("UTF-8")
       # First 2 bytes are status code, rest is reason
-      reason_text = payload[2..]
+      reason_text = payload.byteslice(2..)
       expect(reason_text).to eq("shutting down")
-
-      read_io.close
     end
 
     it "handles close with empty reason" do
-      read_io, write_io = IO.pipe
-      conn = described_class.new("test-close4", write_io)
       conn.close(code: 1000, reason: "")
-
-      bytes = read_io.read_nonblock(4096).bytes
+      bytes = sent_bytes
 
       expect(bytes[0]).to eq(0x88)
       # Payload is just the 2-byte code
       expect(bytes[1]).to eq(2)
+    end
 
-      read_io.close
+    it "closes the socket after the close frame" do
+      conn.close(code: 1000, reason: "")
+      sent_bytes
+      # The peer then sees end-of-stream: nothing more will come.
+      expect(peer.wait_readable(5)).to be_truthy
+      expect(peer.read_nonblock(1, exception: false)).to be_nil
     end
   end
 
   describe "#read_frame" do
     it "reads a text frame" do
-      frame = [0x81, 0x02].pack("CC") + "hi"
-      socket = StringIO.new(frame)
-      conn = described_class.new("test", socket)
+      peer.write([0x81, 0x02].pack("CC") + "hi")
 
       result = conn.read_frame
       expect(result[:opcode]).to eq(0x1)
@@ -597,9 +553,7 @@ RSpec.describe Tina4::WebSocketConnection do
       mask_key = [0x12, 0x34, 0x56, 0x78]
       masked = payload.bytes.each_with_index.map { |b, i| b ^ mask_key[i % 4] }.pack("C*")
 
-      frame = [0x81, 0x80 | payload.bytesize].pack("CC") + mask_key.pack("C4") + masked
-      socket = StringIO.new(frame)
-      conn = described_class.new("test", socket)
+      peer.write([0x81, 0x80 | payload.bytesize].pack("CC") + mask_key.pack("C4") + masked)
 
       result = conn.read_frame
       expect(result[:opcode]).to eq(0x1)
@@ -607,26 +561,22 @@ RSpec.describe Tina4::WebSocketConnection do
     end
 
     it "returns nil on empty socket" do
-      socket = StringIO.new("")
-      conn = described_class.new("test", socket)
+      # The client closes without sending anything: end-of-stream.
+      peer.close
       expect(conn.read_frame).to be_nil
     end
 
     it "reads a close frame (opcode 0x8)" do
       # Close frame with code 1000
       payload = [1000].pack("n")
-      frame = [0x88, payload.bytesize].pack("CC") + payload
-      socket = StringIO.new(frame)
-      conn = described_class.new("test", socket)
+      peer.write([0x88, payload.bytesize].pack("CC") + payload)
 
       result = conn.read_frame
       expect(result[:opcode]).to eq(0x8)
     end
 
     it "reads a ping frame (opcode 0x9)" do
-      frame = [0x89, 0x04].pack("CC") + "ping"
-      socket = StringIO.new(frame)
-      conn = described_class.new("test", socket)
+      peer.write([0x89, 0x04].pack("CC") + "ping")
 
       result = conn.read_frame
       expect(result[:opcode]).to eq(0x9)
@@ -634,9 +584,7 @@ RSpec.describe Tina4::WebSocketConnection do
     end
 
     it "reads an unmasked frame with empty payload" do
-      frame = [0x81, 0x00].pack("CC")
-      socket = StringIO.new(frame)
-      conn = described_class.new("test", socket)
+      peer.write([0x81, 0x00].pack("CC"))
 
       result = conn.read_frame
       expect(result[:opcode]).to eq(0x1)
@@ -645,10 +593,7 @@ RSpec.describe Tina4::WebSocketConnection do
 
     it "reads a medium payload (126-byte extended length)" do
       payload = "A" * 200
-      len_bytes = [126, 200].pack("Cn")
-      frame = [0x81].pack("C") + len_bytes + payload
-      socket = StringIO.new(frame)
-      conn = described_class.new("test", socket)
+      peer.write([0x81].pack("C") + [126, 200].pack("Cn") + payload)
 
       result = conn.read_frame
       expect(result[:opcode]).to eq(0x1)
@@ -661,9 +606,7 @@ RSpec.describe Tina4::WebSocketConnection do
       mask_key = [0xAA, 0xBB, 0xCC, 0xDD]
       masked = payload.bytes.each_with_index.map { |b, i| b ^ mask_key[i % 4] }.pack("C*")
 
-      frame = [0x81, 0x80 | payload.bytesize].pack("CC") + mask_key.pack("C4") + masked
-      socket = StringIO.new(frame)
-      conn = described_class.new("test", socket)
+      peer.write([0x81, 0x80 | payload.bytesize].pack("CC") + mask_key.pack("C4") + masked)
 
       result = conn.read_frame
       expect(result[:opcode]).to eq(0x1)
@@ -671,18 +614,16 @@ RSpec.describe Tina4::WebSocketConnection do
     end
 
     it "returns nil when only first byte is available" do
-      socket = StringIO.new([0x81].pack("C"))
-      # getbyte returns 0x81, then nil for second byte
-      conn = described_class.new("test", socket)
-      # First getbyte returns 0x81, second returns nil
-      result = conn.read_frame
-      expect(result).to be_nil
+      # The client sends one header byte and closes: the second byte never comes.
+      peer.write([0x81].pack("C"))
+      peer.close
+      expect(conn.read_frame).to be_nil
     end
   end
 
-  describe "build_frame (private)" do
+  describe "build_frame" do
     it "builds small frame correctly" do
-      frame = conn.__send__(:build_frame, 0x1, "Hello")
+      frame = conn.build_frame(0x1, "Hello")
       expect(frame.bytes[0]).to eq(0x81)
       expect(frame.bytes[1]).to eq(5)
       expect(frame[2..]).to eq("Hello")
@@ -690,7 +631,7 @@ RSpec.describe Tina4::WebSocketConnection do
 
     it "builds medium frame with 16-bit length" do
       data = "X" * 200
-      frame = conn.__send__(:build_frame, 0x1, data)
+      frame = conn.build_frame(0x1, data)
       expect(frame.bytes[1]).to eq(126)
       length = (frame.bytes[2] << 8) | frame.bytes[3]
       expect(length).to eq(200)
@@ -698,33 +639,33 @@ RSpec.describe Tina4::WebSocketConnection do
 
     it "builds frame with different opcodes" do
       # Text
-      frame = conn.__send__(:build_frame, 0x1, "test")
+      frame = conn.build_frame(0x1, "test")
       expect(frame.bytes[0] & 0x0F).to eq(0x1)
 
       # Binary
-      frame = conn.__send__(:build_frame, 0x2, "test")
+      frame = conn.build_frame(0x2, "test")
       expect(frame.bytes[0] & 0x0F).to eq(0x2)
 
       # Close
-      frame = conn.__send__(:build_frame, 0x8, "test")
+      frame = conn.build_frame(0x8, "test")
       expect(frame.bytes[0] & 0x0F).to eq(0x8)
 
       # Ping
-      frame = conn.__send__(:build_frame, 0x9, "test")
+      frame = conn.build_frame(0x9, "test")
       expect(frame.bytes[0] & 0x0F).to eq(0x9)
 
       # Pong
-      frame = conn.__send__(:build_frame, 0xA, "test")
+      frame = conn.build_frame(0xA, "test")
       expect(frame.bytes[0] & 0x0F).to eq(0xA)
     end
 
     it "always sets FIN bit" do
-      frame = conn.__send__(:build_frame, 0x1, "test")
+      frame = conn.build_frame(0x1, "test")
       expect(frame.bytes[0] & 0x80).to eq(0x80)
     end
 
     it "builds frame with empty payload" do
-      frame = conn.__send__(:build_frame, 0x1, "")
+      frame = conn.build_frame(0x1, "")
       expect(frame.bytes[0]).to eq(0x81)
       expect(frame.bytes[1]).to eq(0)
       expect(frame.length).to eq(2)
@@ -735,11 +676,26 @@ end
 # ── Rooms / Namespaces ──────────────────────────────────────────
 
 RSpec.describe "WebSocket Rooms" do
-  let(:ws_server) { Tina4::WebSocket.new }
+  include RealSocketPair::Tracked
 
+  let(:ws_server) { Tina4::WebSocket.new }
+  let(:peers) { {} }
+
+  # A real connection on a real socket; its client end is kept in +peers+.
   def make_connection(id, path: "/")
-    socket = StringIO.new
-    Tina4::WebSocketConnection.new(id, socket, ws_server: ws_server, path: path)
+    framework, peer = open_socket_pair
+    peers[id] = peer
+    Tina4::WebSocketConnection.new(id, framework, ws_server: ws_server, path: path)
+  end
+
+  def text_received(id)
+    frame = RealSocketPair.read_frame(peers[id])
+    expect(frame.getbyte(0)).to eq(0x81)
+    frame.byteslice(2..)
+  end
+
+  def nothing_received(id)
+    expect(RealSocketPair.drain(peers[id], quiet: 0.3)).to eq("")
   end
 
   # ── Connection-level rooms ────────────────────────────────────
@@ -860,14 +816,11 @@ RSpec.describe "WebSocket Rooms" do
       conn1.join_room("chat")
       conn2.join_room("chat")
 
-      expect(conn1).to receive(:send_text).with("hello room")
-      expect(conn2).to receive(:send_text).with("hello room")
-      expect(conn3).not_to receive(:send_text)
-
-      allow(conn1).to receive(:send_text)
-      allow(conn2).to receive(:send_text)
-
       ws_server.broadcast_to_room("chat", "hello room")
+
+      expect(text_received("a")).to eq("hello room")
+      expect(text_received("b")).to eq("hello room")
+      nothing_received("c")
     end
 
     it "broadcast_to_room excludes specified connection" do
@@ -878,12 +831,10 @@ RSpec.describe "WebSocket Rooms" do
       conn1.join_room("chat")
       conn2.join_room("chat")
 
-      expect(conn1).not_to receive(:send_text)
-      expect(conn2).to receive(:send_text).with("msg")
-
-      allow(conn2).to receive(:send_text)
-
       ws_server.broadcast_to_room("chat", "msg", exclude: "a")
+
+      expect(text_received("b")).to eq("msg")
+      nothing_received("a")
     end
 
     it "broadcast_to_room on empty room does not raise" do
@@ -938,37 +889,37 @@ end
 # ── send_json ───────────────────────────────────────────────────
 
 RSpec.describe "Tina4::WebSocketConnection#send_json" do
-  let(:socket) { StringIO.new }
-  let(:conn) { Tina4::WebSocketConnection.new("test-id", socket) }
+  include RealSocketPair::Tracked
 
-  def payload_from_frame(bytes)
-    # Simple path: assume < 126 byte payload (length in byte 1)
-    length = bytes[1] & 0x7F
-    bytes[2, length].pack("C*")
+  let(:pair) { open_socket_pair }
+  let(:peer) { pair[1] }
+  let(:conn) { Tina4::WebSocketConnection.new("test-id", pair[0]) }
+
+  # The text frame the connection put on the wire: [first byte, payload].
+  def sent_text
+    frame = RealSocketPair.read_frame(peer)
+    length = frame.getbyte(1) & 0x7F
+    [frame.getbyte(0), frame.byteslice(frame.bytesize - length, length)]
   end
 
   it "serializes a hash to JSON and sends as a text frame" do
     conn.send_json({ type: "greet", msg: "hello" })
-    socket.rewind
-    bytes = socket.read.bytes
-    expect(bytes[0]).to eq(0x81)
-    decoded = JSON.parse(payload_from_frame(bytes))
-    expect(decoded).to eq({ "type" => "greet", "msg" => "hello" })
+    first, payload = sent_text
+    expect(first).to eq(0x81)
+    expect(JSON.parse(payload)).to eq({ "type" => "greet", "msg" => "hello" })
   end
 
   it "serializes an array to JSON and sends as a text frame" do
     conn.send_json([1, 2, 3])
-    socket.rewind
-    bytes = socket.read.bytes
-    expect(bytes[0]).to eq(0x81)
-    expect(JSON.parse(payload_from_frame(bytes))).to eq([1, 2, 3])
+    first, payload = sent_text
+    expect(first).to eq(0x81)
+    expect(JSON.parse(payload)).to eq([1, 2, 3])
   end
 
   it "serializes nested structures" do
     conn.send_json({ items: [{ id: 1 }, { id: 2 }] })
-    socket.rewind
-    bytes = socket.read.bytes
-    decoded = JSON.parse(payload_from_frame(bytes))
+    _first, payload = sent_text
+    decoded = JSON.parse(payload)
     expect(decoded["items"].length).to eq(2)
     expect(decoded["items"][0]["id"]).to eq(1)
   end

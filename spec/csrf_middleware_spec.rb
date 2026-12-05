@@ -10,135 +10,106 @@ require "spec_helper"
 require "base64"
 require "openssl"
 require "json"
-require "stringio"
+require_relative "support/real_env"
+require_relative "support/spec_browser"
 
 # Behavioural tests for CsrfMiddleware -- CSRF token enforcement on
 # state-changing requests. Feature 37.
 #
-# NO MOCKS. Every request is a REAL Tina4::Request built from a Rack env; every
-# response a REAL Tina4::Response; every token a REAL HMAC/RS256 JWT from
-# Tina4::Auth or the REAL Frond generator; every no_auth route a REAL Tina4::Route;
-# every bound session a REAL Tina4::Session. The middleware sees exactly what it
-# sees when serving traffic, so a regression in the real wiring is caught here.
+# Every request is DISPATCHED: Tina4::TestClient drives the real RackApp front
+# controller with CsrfMiddleware attached as global middleware, so the
+# middleware sees the Request, the matched Route and the session the pipeline
+# builds -- never one assembled or injected by the test. A session exists
+# because a page stored something in it and the browser sent the cookie back;
+# a "foreign" session is another browser's. Tokens are real RS256 JWTs from
+# Tina4::Auth or the real Frond generator.
 #
-# The doubles this file used to build (RSpec `double`, stubbed respond_to?) HID
-# three real bugs against the live pipeline: the no_auth skip read request.handler
-# (never set on a real request), the session-binding read session.session_id /
-# session.get("session_id") (a real Tina4::Session exposes neither -- it is
-# get_session_id), and the query-string check read request.params (which MERGES
-# the body, so a legit body token would false-trip it). Real objects catch all three.
+# Driving the middleware by hand (a Request built from an env, a session and a
+# route put onto it) is what hid three real bugs against the live pipeline in
+# the past: the no_auth skip read request.handler (never set on a real
+# request), the session binding read session.session_id (a real Tina4::Session
+# exposes get_session_id) and the query-string check read request.params (which
+# merges the body). Dispatch catches all three.
 RSpec.describe Tina4::CsrfMiddleware do
   let(:tmp_dir) { Dir.mktmpdir("tina4_csrf_test") }
+  let(:client) { Tina4::TestClient.new(Tina4::RackApp.new(root_dir: tmp_dir)) }
+
+  # A real application middleware that ends the session on one path, before
+  # CsrfMiddleware runs -- the only way a dispatched request reaches the CSRF
+  # check with no session at all (every other request has one).
+  let(:session_ender) do
+    Class.new do
+      def self.before_end_session(request, response)
+        request.session.destroy if request.path == "/__csrf/ended"
+        [request, response]
+      end
+    end
+  end
 
   before(:each) do
     Tina4::Router.clear!
     Tina4::Middleware.clear!
-    Tina4::Auth.instance_variable_set(:@private_key, nil)
-    Tina4::Auth.instance_variable_set(:@public_key, nil)
-    Tina4::Auth.instance_variable_set(:@keys_dir, nil)
-    Tina4::Auth.setup(tmp_dir)
     # A real signing secret so the SEC-01 blank-secret HARD-FAIL does not fire for
     # the behavioural cases (they exercise token validation, not the fail-closed
-    # gate). The two SEC-01 cases delete it deliberately. Mirrors Python's autouse
+    # gate). The two SEC-01 cases unset it deliberately. Mirrors Python's autouse
     # fixture (TINA4_SECRET = "test-csrf-secret-0123456789abcde").
-    ENV["TINA4_SECRET"] = "test-csrf-secret-0123456789abcde"
-    # Real sessions in this spec write to a throwaway dir under tmp_dir.
-    ENV["TINA4_SESSION_PATH"] = File.join(tmp_dir, "sessions")
+    set_real_env(
+      "TINA4_SECRET" => "test-csrf-secret-0123456789abcde",
+      "TINA4_SESSION_PATH" => File.join(tmp_dir, "sessions"),
+      "TINA4_CSRF" => nil
+    )
+    # An RS256 key pair provisioned in tmp_dir: every token here is RS256.
+    Tina4::Auth.keys_root = tmp_dir
+    Tina4::Auth.setup(tmp_dir)
     # No ambient session binding on Frond-generated tokens unless a test asks.
+    @saved_fallback_id = Tina4::Frond.form_token_session_id
     Tina4::Frond.form_token_session_id = ""
+
+    # A page: keeps the visitor's session and renders a form token bound to it.
+    Tina4::Router.get("/__csrf/page") do |request, response|
+      request.session.set("seen", true)
+      response.html(Tina4::Frond.new.render_string("{{ form_token_value() }}"))
+    end
+    # A PUBLIC write route (.no_auth): CSRF alone decides it (#265 -- .no_auth
+    # no longer skips CSRF). Every write method, so each one is dispatched.
+    %i[post put patch delete].each do |verb|
+      Tina4::Router.public_send(verb, "/__csrf/public") { |_req, res| res.json({ ok: true }) }.no_auth
+    end
+    Tina4::Router.post("/__csrf/ended") { |_req, res| res.json({ ok: true }) }.no_auth
+    # Safe methods, each with its own route so the post-match middleware runs.
+    Tina4::Router.get("/__csrf/safe") { |_req, res| res.json({ ok: true }) }
+    Tina4::Router.head("/__csrf/safe") { |_req, res| res.json({ ok: true }) }
+    Tina4::Router.options("/__csrf/safe") { |_req, res| res.json({ ok: true }) }
+    # A write route that opts OUT of CSRF with .no_csrf (webhook).
+    Tina4::Router.post("/__csrf/webhook") { |_req, res| res.json({ ok: true }) }.no_auth.no_csrf
+    # A secured write route (auth_required stays true by default).
+    Tina4::Router.post("/__csrf/guarded") { |_req, res| res.json({ ok: true }) }
+
+    Tina4::Middleware.use(session_ender)
+    Tina4::Middleware.use(Tina4::CsrfMiddleware)
   end
 
   after(:each) do
     Tina4::Router.clear!
     Tina4::Middleware.clear!
-    ENV.delete("TINA4_CSRF")
-    ENV.delete("TINA4_SECRET")
-    ENV.delete("TINA4_SESSION_PATH")
-    Tina4::Frond.form_token_session_id = ""
-    Tina4::Auth.instance_variable_set(:@private_key, nil)
-    Tina4::Auth.instance_variable_set(:@public_key, nil)
-    Tina4::Auth.instance_variable_set(:@keys_dir, nil)
+    Tina4::Frond.form_token_session_id = @saved_fallback_id
+    Tina4::Auth.keys_root = Dir.pwd
     FileUtils.rm_rf(tmp_dir)
   end
 
-  # ── Helpers (all REAL objects, no doubles) ─────────────────────
+  # ── Helpers ────────────────────────────────────────────────────
 
-  # Build a REAL Tina4::Request from a Rack env.
-  #   headers: -> HTTP_* env keys (so request.headers resolves them)
-  #   body:    -> JSON body (so request.body parses it to a Hash)
-  #   query:   -> QUERY_STRING (so request.query parses it)
-  #   route:   -> the matched Tina4::Route (request.route, read by the no_auth skip)
-  #   session: -> a REAL Tina4::Session injected as the request's session
-  #              (default: request_session, the one form_token binds to)
-  def build_request(method:, headers: {}, body: nil, query: {}, route: nil, session: request_session)
-    query_string = (query || {}).map { |k, v| "#{k}=#{v}" }.join("&")
-    env = {
-      "REQUEST_METHOD" => method.to_s.upcase,
-      "PATH_INFO" => "/__csrf_probe",
-      "QUERY_STRING" => query_string,
-      "REMOTE_ADDR" => "127.0.0.1",
-      "rack.input" => StringIO.new("")
-    }
-    (headers || {}).each do |name, value|
-      env["HTTP_#{name.to_s.upcase.tr('-', '_')}"] = value
-    end
-    if body && !body.empty?
-      raw = JSON.generate(body)
-      env["CONTENT_TYPE"] = "application/json"
-      env["CONTENT_LENGTH"] = raw.bytesize.to_s
-      env["rack.input"] = StringIO.new(raw)
-    end
-    request = Tina4::Request.new(env)
-    request.route = route unless route.nil?
-    request.instance_variable_set(:@session, session) unless session.nil?
-    request
+  # A browser that has opened a page, so it holds a session cookie.
+  def visitor
+    browser = SpecBrowser.new(client)
+    expect(browser.get("/__csrf/page").status).to eq(200)
+    expect(browser.session_id).not_to be_nil, "the page set no session cookie"
+    browser
   end
 
-  def new_response
-    Tina4::Response.new
-  end
-
-  # A REAL public write route (marked .no_auth -> auth_required == false).
-  # #265: .no_auth no longer skips CSRF, so this route is still CSRF-gated.
-  def public_route
-    Tina4::Route.new("POST", "/__csrf_public", ->(_req, _res) {}).no_auth
-  end
-
-  # A REAL write route that opts OUT of CSRF with .no_csrf (webhook).
-  def no_csrf_route
-    Tina4::Route.new("POST", "/__csrf_webhook", ->(_req, _res) {}).no_csrf
-  end
-
-  # A REAL secured write route (auth_required stays true by default).
-  def secured_route
-    Tina4::Route.new("POST", "/__csrf_guarded", ->(_req, _res) {})
-  end
-
-  # A REAL Tina4::Session whose id IS +sid+ (seed the backend, then adopt it under
-  # strict mode -- the same pattern Python's _started_session uses).
-  def started_session(sid)
-    session = Tina4::Session.new({})
-    session.start
-    session.write(sid, { "_seeded" => true })
-    session.start(sid)
-    session
-  end
-
-  # The REAL session a probe request carries unless a test passes its own.
-  # Every dispatched request has a session (Request#session creates one), and a
-  # valid form token is one bound to it, so form_token binds to this session's
-  # own id by default.
-  let(:request_session) { Tina4::Session.new({}) }
-
-  # A REAL session that has been ended: its id is cleared, so it resolves to none.
-  def ended_session
-    session = Tina4::Session.new({})
-    session.destroy
-    session
-  end
-
-  def form_token(claims = {})
-    Tina4::Auth.get_token({ "type" => "form", "session_id" => request_session.get_session_id }.merge(claims))
+  # A form token bound to +browser+'s own session.
+  def form_token(browser, claims = {})
+    Tina4::Auth.get_token({ "type" => "form", "session_id" => browser.session_id }.merge(claims))
   end
 
   # A form token with NO session_id claim, as a render outside a request mints.
@@ -146,85 +117,65 @@ RSpec.describe Tina4::CsrfMiddleware do
     Tina4::Auth.get_token({ "type" => "form" })
   end
 
-  def parsed_body(response)
-    JSON.parse(response.to_rack[2].first)
+  # A request with an arbitrary method, through the same TestClient env
+  # builder (TestClient has helpers for GET/POST/PUT/PATCH/DELETE only).
+  def dispatch(method, path)
+    client.__send__(:request, method, path)
+  end
+
+  def json_headers
+    { "Accept" => "application/json" }
   end
 
   # ── 1. Skips GET requests ──────────────────────────────────────
 
   it "skips GET requests" do
-    request = build_request(method: "GET")
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    expect(dispatch("GET", "/__csrf/safe").status).to eq(200)
   end
 
   # ── 2. Skips HEAD requests ─────────────────────────────────────
 
   it "skips HEAD requests" do
-    request = build_request(method: "HEAD")
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    expect(dispatch("HEAD", "/__csrf/safe").status).to eq(200)
   end
 
   # ── 3. Skips OPTIONS requests ──────────────────────────────────
 
   it "skips OPTIONS requests" do
-    request = build_request(method: "OPTIONS")
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    expect(dispatch("OPTIONS", "/__csrf/safe").status).to eq(200)
   end
 
   # ── 4. Blocks POST without token — returns 403 ────────────────
 
   it "blocks POST without token and returns 403" do
-    request = build_request(method: "POST")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(403)
   end
 
   # ── 5. Accepts formToken in body ───────────────────────────────
 
   it "accepts formToken in body" do
-    request = build_request(method: "POST", body: { "formToken" => form_token })
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    browser = visitor
+    response = browser.post("/__csrf/public", json: { "formToken" => form_token(browser) })
+    expect(response.status).to eq(200)
+    expect(response.json["ok"]).to eq(true)
   end
 
   # ── 6. Accepts X-Form-Token header ────────────────────────────
 
   it "accepts X-Form-Token header" do
-    request = build_request(method: "POST", headers: { "X-Form-Token" => form_token })
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    browser = visitor
+    response = browser.post("/__csrf/public", json: {}, headers: { "X-Form-Token" => form_token(browser) })
+    expect(response.status).to eq(200)
   end
 
   # ── 7. Rejects formToken in query params — returns 403 ────────
 
   it "rejects formToken in query params with 403" do
-    request = build_request(method: "POST", query: { "formToken" => form_token })
-    response = new_response
+    browser = visitor
+    response = browser.post("/__csrf/public?formToken=#{form_token(browser)}", json: {}, headers: json_headers)
+    expect(response.status).to eq(403)
 
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-
-    body_json = parsed_body(response)
+    body_json = response.json
     expect(body_json["error"]).to eq(true)
     expect(body_json["code"]).to eq("CSRF_INVALID")
     expect(body_json["message"]).to include("query string")
@@ -233,11 +184,7 @@ RSpec.describe Tina4::CsrfMiddleware do
   # ── 8. Rejects invalid/expired token — returns 403 ────────────
 
   it "rejects an invalid token with 403" do
-    request = build_request(method: "POST", body: { "formToken" => "invalid.token.here" })
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.post("/__csrf/public", json: { "formToken" => "invalid.token.here" }).status).to eq(403)
   end
 
   it "rejects an expired token with 403" do
@@ -245,11 +192,7 @@ RSpec.describe Tina4::CsrfMiddleware do
     # stamps its own exp, and a lifetime of 0 or less now means the default).
     now = Time.now.to_i
     token = Tina4::Auth.hmac_encode({ "type" => "form", "iat" => now - 120, "exp" => now - 60 }, ENV["TINA4_SECRET"])
-    request = build_request(method: "POST", body: { "formToken" => token })
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.post("/__csrf/public", json: { "formToken" => token }).status).to eq(403)
   end
 
   # ── 9. no_auth stays CSRF-gated; no_csrf is the opt-out (#265) ─────
@@ -257,147 +200,88 @@ RSpec.describe Tina4::CsrfMiddleware do
   it "still gates a no_auth write route without a token (403)" do
     # The #265 regression: a no_auth POST with no token used to pass (CSRF
     # skipped); it must now be blocked 403 like any other write.
-    request = build_request(method: "POST", route: public_route)
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(403)
   end
 
   it "passes a no_auth write route carrying a valid form token" do
-    request = build_request(method: "POST", route: public_route, body: { "formToken" => form_token })
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    browser = visitor
+    expect(browser.post("/__csrf/public", json: { "formToken" => form_token(browser) }).status).to eq(200)
   end
 
   it "skips routes marked no_csrf" do
-    request = build_request(method: "POST", route: no_csrf_route)
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    expect(visitor.post("/__csrf/webhook", json: {}).status).to eq(200)
   end
 
   # ── 10. Skips Bearer auth requests ─────────────────────────────
 
   it "skips requests with a valid Bearer token" do
     bearer = Tina4::Auth.get_token({ "user_id" => 1 })
-    request = build_request(method: "POST", headers: { "authorization" => "Bearer #{bearer}" })
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    response = visitor.post("/__csrf/public", json: {}, headers: { "Authorization" => "Bearer #{bearer}" })
+    expect(response.status).to eq(200)
   end
 
   # ── 11. Rejects token with wrong session_id — returns 403 ─────
 
   it "rejects token with wrong session_id" do
-    token = form_token("session_id" => "session-abc")
-    request = build_request(
-      method: "POST",
-      body: { "formToken" => token },
-      session: started_session("session-xyz"),
-    )
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    owner = visitor
+    other = visitor
+    expect(other.post("/__csrf/public", json: { "formToken" => form_token(owner) }).status).to eq(403)
   end
 
   # ── 12. Accepts token with matching session_id ─────────────────
 
   it "accepts token with matching session_id" do
-    token = form_token("session_id" => "session-abc")
-    request = build_request(
-      method: "POST",
-      body: { "formToken" => token },
-      session: started_session("session-abc"),
-    )
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    browser = visitor
+    token = form_token(browser)
+    expect(Tina4::Auth.valid_token(token)["session_id"]).to eq(browser.session_id)
+    expect(browser.post("/__csrf/public", json: { "formToken" => token }).status).to eq(200)
   end
 
   # ── 13. PUT without token returns 403 ─────────────────────────
 
   it "blocks PUT without token and returns 403" do
-    request = build_request(method: "PUT")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.put("/__csrf/public", json: {}).status).to eq(403)
   end
 
   # ── 14. DELETE without token returns 403 ──────────────────────
 
   it "blocks DELETE without token and returns 403" do
-    request = build_request(method: "DELETE")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.delete("/__csrf/public").status).to eq(403)
   end
 
   # ── 15. PUT with valid body token passes ──────────────────────
 
   it "accepts formToken in body for PUT" do
-    request = build_request(method: "PUT", body: { "formToken" => form_token })
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    browser = visitor
+    expect(browser.put("/__csrf/public", json: { "formToken" => form_token(browser) }).status).to eq(200)
   end
 
   # ── 16. Header used when body has no token ────────────────────
 
   it "accepts X-Form-Token header when body has no formToken" do
-    request = build_request(
-      method: "POST",
-      headers: { "X-Form-Token" => form_token },
-      body: { "name" => "Alice" },
-    )
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    browser = visitor
+    response = browser.post("/__csrf/public", json: { "name" => "Alice" },
+                                              headers: { "X-Form-Token" => form_token(browser) })
+    expect(response.status).to eq(200)
   end
 
   # ── 17. Wrong secret token returns 403 ────────────────────────
 
   it "rejects a token signed with a wrong secret" do
-    # Generate a token with a DIFFERENT key pair (separate tmp dir), then validate
-    # against the original -- a real cross-key rejection, no mocks.
+    # Mint with a DIFFERENT real key pair (its own directory), then switch back
+    # to this app's pair -- a real cross-key rejection.
+    browser = visitor
     wrong_dir = Dir.mktmpdir("tina4_csrf_wrong")
     begin
-      orig_priv = Tina4::Auth.instance_variable_get(:@private_key)
-      orig_pub  = Tina4::Auth.instance_variable_get(:@public_key)
-      orig_dir  = Tina4::Auth.instance_variable_get(:@keys_dir)
-
-      Tina4::Auth.instance_variable_set(:@private_key, nil)
-      Tina4::Auth.instance_variable_set(:@public_key, nil)
-      Tina4::Auth.instance_variable_set(:@keys_dir, nil)
+      Tina4::Auth.keys_root = wrong_dir
       Tina4::Auth.setup(wrong_dir)
-      wrong_token = Tina4::Auth.get_token({ "type" => "form" })
+      wrong_token = form_token(browser)
+      Tina4::Auth.keys_root = tmp_dir
+      expect(Tina4::Auth.valid_token(wrong_token)).to be_nil, "CONTROL: the two key pairs are the same"
 
-      Tina4::Auth.instance_variable_set(:@private_key, orig_priv)
-      Tina4::Auth.instance_variable_set(:@public_key, orig_pub)
-      Tina4::Auth.instance_variable_set(:@keys_dir, orig_dir)
-
-      request = build_request(method: "POST", body: { "formToken" => wrong_token })
-      response = new_response
-
-      Tina4::CsrfMiddleware.before_csrf(request, response)
-      expect(response.status_code).to eq(403)
+      expect(browser.post("/__csrf/public", json: { "formToken" => wrong_token }).status).to eq(403)
     ensure
+      Tina4::Auth.keys_root = tmp_dir
       FileUtils.rm_rf(wrong_dir)
     end
   end
@@ -405,136 +289,80 @@ RSpec.describe Tina4::CsrfMiddleware do
   # ── 18. Handler without noauth requires CSRF ──────────────────
 
   it "requires CSRF when handler has no_auth false" do
-    # A secured route (auth_required true) still requires a token.
-    request = build_request(method: "POST", route: secured_route)
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    # A secured route (auth_required true) still requires a token: the CSRF
+    # check runs before the auth gate, so this is 403, not 401.
+    expect(visitor.post("/__csrf/guarded", json: {}).status).to eq(403)
   end
 
   # ── 19. Invalid Bearer does not skip CSRF ─────────────────────
 
   it "does not skip CSRF for an invalid Bearer token" do
-    request = build_request(
-      method: "POST",
-      headers: { "authorization" => "Bearer invalid-token-here" },
-    )
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    response = visitor.post("/__csrf/public", json: {}, headers: { "Authorization" => "Bearer invalid-token-here" })
+    expect(response.status).to eq(403)
   end
 
   # ── 20. Token without session_id: binding cannot be skipped ───
 
   it "rejects a token without a session_id claim on a request that has a session" do
-    request = build_request(
-      method: "POST",
-      body: { "formToken" => unbound_form_token },
-      session: started_session("some-other-session"),
-    )
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-    expect(parsed_body(response)["code"]).to eq("CSRF_INVALID")
+    response = visitor.post("/__csrf/public", json: { "formToken" => unbound_form_token }, headers: json_headers)
+    expect(response.status).to eq(403)
+    expect(response.json["code"]).to eq("CSRF_INVALID")
   end
 
   it "accepts a token without a session_id claim on a request with no session" do
-    request = build_request(
-      method: "POST",
-      body: { "formToken" => unbound_form_token },
-      session: ended_session,
-    )
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    response = visitor.post("/__csrf/ended", json: { "formToken" => unbound_form_token })
+    expect(response.status).to eq(200)
   end
 
   it "rejects a bound token when the request session id cannot be resolved" do
-    request = build_request(
-      method: "POST",
-      body: { "formToken" => form_token },
-      session: ended_session,
-    )
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-    expect(parsed_body(response)["code"]).to eq("CSRF_INVALID")
+    browser = visitor
+    response = browser.post("/__csrf/ended", json: { "formToken" => form_token(browser) }, headers: json_headers)
+    expect(response.status).to eq(403)
+    expect(response.json["code"]).to eq("CSRF_INVALID")
   end
 
   # ── 21. CSRF disabled via env false ───────────────────────────
 
   it "skips CSRF when TINA4_CSRF=false" do
-    ENV["TINA4_CSRF"] = "false"
-    request = build_request(method: "POST")
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    set_real_env("TINA4_CSRF" => "false")
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(200)
   end
 
   # ── 22. CSRF default on without env ───────────────────────────
 
   it "enforces CSRF by default when TINA4_CSRF is not set" do
-    ENV.delete("TINA4_CSRF")
-    request = build_request(method: "POST")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    set_real_env("TINA4_CSRF" => nil)
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(403)
   end
 
   # ── 23. CSRF enabled via env true ─────────────────────────────
 
   it "enforces CSRF when TINA4_CSRF=true" do
-    ENV["TINA4_CSRF"] = "true"
-    request = build_request(method: "POST")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    set_real_env("TINA4_CSRF" => "true")
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(403)
   end
 
   # ── 24. CSRF disabled via env zero ────────────────────────────
 
   it "skips CSRF when TINA4_CSRF=0" do
-    ENV["TINA4_CSRF"] = "0"
-    request = build_request(method: "POST")
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    set_real_env("TINA4_CSRF" => "0")
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(200)
   end
 
   # ── 25. CSRF disabled via env no ──────────────────────────────
 
   it "skips CSRF when TINA4_CSRF=no" do
-    ENV["TINA4_CSRF"] = "no"
-    request = build_request(method: "POST")
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    set_real_env("TINA4_CSRF" => "no")
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(200)
   end
 
   # ── 26. 403 response has error envelope ───────────────────────
 
   it "returns error envelope with error and message fields on 403" do
-    request = build_request(method: "POST")
-    response = new_response
+    response = visitor.post("/__csrf/public", json: {}, headers: json_headers)
+    expect(response.status).to eq(403)
 
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-
-    body_json = parsed_body(response)
+    body_json = response.json
     expect(body_json["error"]).to eq(true)
     expect(body_json["code"]).to eq("CSRF_INVALID")
     expect(body_json).to have_key("message")
@@ -543,13 +371,11 @@ RSpec.describe Tina4::CsrfMiddleware do
   # ── 27. 403 query param rejection has specific message ────────
 
   it "returns query string rejection message in error envelope" do
-    request = build_request(method: "POST", query: { "formToken" => form_token })
-    response = new_response
+    browser = visitor
+    response = browser.post("/__csrf/public?formToken=#{form_token(browser)}", json: {}, headers: json_headers)
+    expect(response.status).to eq(403)
 
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-
-    body_json = parsed_body(response)
+    body_json = response.json
     expect(body_json["error"]).to eq(true)
     expect(body_json["code"]).to eq("CSRF_INVALID")
     expect(body_json["message"].downcase).to include("query string")
@@ -558,22 +384,14 @@ RSpec.describe Tina4::CsrfMiddleware do
   # ── 28. Missing token error has descriptive message ───────────
 
   it "returns descriptive message when no token provided" do
-    request = build_request(method: "POST")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    body_json = parsed_body(response)
-    expect(body_json["message"]).to include("form token")
+    response = visitor.post("/__csrf/public", json: {}, headers: json_headers)
+    expect(response.json["message"]).to include("form token")
   end
 
   # ── 29. PATCH without token returns 403 ───────────────────────
 
   it "blocks PATCH without token and returns 403" do
-    request = build_request(method: "PATCH")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.patch("/__csrf/public", json: {}).status).to eq(403)
   end
 
   # ────────────────────────────────────────────────────────────────
@@ -583,8 +401,8 @@ RSpec.describe Tina4::CsrfMiddleware do
   # tina4-documentation/plan/v3/fixtures/csrf_contract.json verbatim, so the
   # shared auditor (scripts/audit-contract-fixtures.py) credits this suite. The
   # SAME case names appear in the Python (reference), PHP and Node CSRF suites.
-  # Real HS256/RS256, real Request pipeline, real Frond generation, real
-  # sessions; NO mocks.
+  # Real RS256 (and hand-signed HS256 forgeries), real dispatch, real Frond
+  # rendering, real sessions.
   # ────────────────────────────────────────────────────────────────
 
   # csrf-no-default-secret (SEC-01). Assert the fail-closed MESSAGE, not merely
@@ -603,48 +421,33 @@ RSpec.describe Tina4::CsrfMiddleware do
   end
 
   it "forged default secret token is rejected" do
-    ENV.delete("TINA4_SECRET")
+    browser = visitor
+    set_real_env("TINA4_SECRET" => nil)
     forged = forge_hs256({ "type" => "form" }, "tina4-default-secret")
-    request = build_request(method: "POST", body: { "formToken" => forged })
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-    expect(parsed_body(response)["message"]).to include("TINA4_SECRET is not set")
+    response = browser.post("/__csrf/public", json: { "formToken" => forged }, headers: json_headers)
+    expect(response.status).to eq(403)
+    expect(response.json["message"]).to include("TINA4_SECRET is not set")
   end
 
   it "forged blank secret token is rejected" do
-    ENV.delete("TINA4_SECRET")
+    browser = visitor
+    set_real_env("TINA4_SECRET" => nil)
     forged = forge_hs256({ "type" => "form" }, "")
-    request = build_request(method: "POST", body: { "formToken" => forged })
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-    expect(parsed_body(response)["message"]).to include("TINA4_SECRET is not set")
+    response = browser.post("/__csrf/public", json: { "formToken" => forged }, headers: json_headers)
+    expect(response.status).to eq(403)
+    expect(response.json["message"]).to include("TINA4_SECRET is not set")
   end
 
   # csrf-frond-token-validates
   it "a frond emitted form token passes csrf" do
-    # TINA4_SECRET is set by the before hook; the Frond generator and the
-    # middleware resolve the SAME signing material, so a real token validates.
-    # Rendered the way a page renders it: during a request (a GET on the same
-    # session), so Frond binds it to that session's id.
-    page = build_request(method: "GET")
-    page.env["tina4.request"] = page
-    Tina4::Frond.request_env = page.env
-    token = begin
-      Tina4::Frond.generate_form_jwt("")
-    ensure
-      Tina4::Frond.request_env = nil
-    end
-    expect(Tina4::Auth.valid_token(token)["session_id"]).to eq(request_session.get_session_id)
-    request = build_request(method: "POST", body: { "formToken" => token })
-    response = new_response
+    # The page renders the token during its own request, so Frond binds it to
+    # that browser's session; the browser then posts it back.
+    browser = SpecBrowser.new(client)
+    token = browser.get("/__csrf/page").text.strip
+    expect(token).to match(/\A[\w-]+\.[\w-]+\.[\w-]+\z/)
+    expect(Tina4::Auth.valid_token(token)["session_id"]).to eq(browser.session_id)
 
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    expect(browser.post("/__csrf/public", json: { "formToken" => token }).status).to eq(200)
   end
 
   # csrf-type-must-be-form
@@ -652,131 +455,82 @@ RSpec.describe Tina4::CsrfMiddleware do
     # A validly-signed but non-form JWT (e.g. an auth token) must not be accepted
     # in the formToken slot.
     auth_jwt = Tina4::Auth.get_token({ "user_id" => 1 })
-    request = build_request(method: "POST", body: { "formToken" => auth_jwt })
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.post("/__csrf/public", json: { "formToken" => auth_jwt }).status).to eq(403)
   end
 
-  # csrf-session-binding. A REAL Tina4::Session (exposes get_session_id, NOT
-  # session_id) proves the binding fires in the live pipeline.
+  # csrf-session-binding: the token one browser's page rendered, posted by
+  # another browser with its own session.
   it "a token bound to a foreign session is rejected" do
-    token = form_token("session_id" => "session-A")
-    request = build_request(
-      method: "POST",
-      body: { "formToken" => token },
-      session: started_session("session-B"),
-    )
-    response = new_response
+    owner = SpecBrowser.new(client)
+    token = owner.get("/__csrf/page").text.strip
+    stranger = visitor
 
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(stranger.post("/__csrf/public", json: { "formToken" => token }).status).to eq(403)
+    expect(owner.post("/__csrf/public", json: { "formToken" => token }).status).to eq(200)
   end
 
   # csrf-safe-methods-skipped
   it "a safe get request skips csrf" do
-    request = build_request(method: "GET")
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    expect(visitor.get("/__csrf/safe").status).to eq(200)
   end
 
   # csrf-write-methods-gated
   it "a post without a token is rejected" do
-    request = build_request(method: "POST")
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(403)
   end
 
   # csrf-noauth-still-gated (CSRF-DEC-03, supersedes csrf-noauth-exempt)
   it "a noauth write route without a token is rejected" do
-    request = build_request(method: "POST", route: public_route)
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(403)
   end
 
   it "a noauth write route with a valid form token passes" do
-    request = build_request(method: "POST", route: public_route, body: { "formToken" => form_token })
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    browser = visitor
+    expect(browser.post("/__csrf/public", json: { "formToken" => form_token(browser) }).status).to eq(200)
   end
 
   # csrf-no-csrf-exempt (CSRF-DEC-03)
   it "a no csrf write route skips csrf" do
-    request = build_request(method: "POST", route: no_csrf_route)
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    expect(visitor.post("/__csrf/webhook", json: {}).status).to eq(200)
   end
 
   # csrf-bearer-exempt
   it "a valid bearer token skips csrf" do
     bearer = Tina4::Auth.get_token({ "user_id" => 1 })
-    request = build_request(method: "POST", headers: { "authorization" => "Bearer #{bearer}" })
-    response = new_response
-
-    result = Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(result).to eq([request, response])
-    expect(response.status_code).not_to eq(403)
+    response = visitor.post("/__csrf/public", json: {}, headers: { "Authorization" => "Bearer #{bearer}" })
+    expect(response.status).to eq(200)
   end
 
   # csrf-query-token-rejected
   it "a form token in the query string is rejected" do
-    request = build_request(method: "POST", query: { "formToken" => form_token })
-    response = new_response
-
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
+    browser = visitor
+    expect(browser.post("/__csrf/public?formToken=#{form_token(browser)}", json: {}).status).to eq(403)
   end
 
   # csrf-env-attach
   it "csrf is off by default" do
-    ENV.delete("TINA4_CSRF")
-    saved = Tina4::Middleware.global_middleware.dup
-    begin
-      Tina4::Middleware.clear!
-      expect(Tina4::CsrfMiddleware.attach_from_env).to eq(false)
-      expect(Tina4::Middleware.global_middleware).not_to include(Tina4::CsrfMiddleware)
-    ensure
-      Tina4::Middleware.clear!
-      saved.each { |m| Tina4::Middleware.use(m) }
-    end
+    set_real_env("TINA4_CSRF" => nil)
+    Tina4::Middleware.clear!
+    expect(Tina4::CsrfMiddleware.attach_from_env).to eq(false)
+    expect(Tina4::Middleware.global_middleware).not_to include(Tina4::CsrfMiddleware)
+    # Nothing attached, so a token-less write goes through.
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(200)
   end
 
   it "csrf true attaches the middleware" do
-    ENV["TINA4_CSRF"] = "true"
-    saved = Tina4::Middleware.global_middleware.dup
-    begin
-      Tina4::Middleware.clear!
-      expect(Tina4::CsrfMiddleware.attach_from_env).to eq(true)
-      expect(Tina4::Middleware.global_middleware).to include(Tina4::CsrfMiddleware)
-    ensure
-      Tina4::Middleware.clear!
-      saved.each { |m| Tina4::Middleware.use(m) }
-    end
+    set_real_env("TINA4_CSRF" => "true")
+    Tina4::Middleware.clear!
+    expect(Tina4::CsrfMiddleware.attach_from_env).to eq(true)
+    expect(Tina4::Middleware.global_middleware).to include(Tina4::CsrfMiddleware)
+    expect(visitor.post("/__csrf/public", json: {}).status).to eq(403)
   end
 
   # csrf-403-envelope
   it "the rejection body is the csrf invalid envelope" do
-    request = build_request(method: "POST")
-    response = new_response
+    response = visitor.post("/__csrf/public", json: {}, headers: json_headers)
+    expect(response.status).to eq(403)
 
-    Tina4::CsrfMiddleware.before_csrf(request, response)
-    expect(response.status_code).to eq(403)
-
-    body_json = parsed_body(response)
+    body_json = response.json
     expect(body_json["error"]).to eq(true)
     expect(body_json["code"]).to eq("CSRF_INVALID")
     expect(body_json["status"]).to eq(403)
@@ -784,21 +538,17 @@ RSpec.describe Tina4::CsrfMiddleware do
 
   # ────────────────────────────────────────────────────────────────
   # Real dispatch pipeline: proves prepare_route_request attaches the matched
-  # Route to the request so the no_csrf skip is NOT dead code. Drives the REAL
-  # Tina4::RackApp through the in-process TestClient -- the same front controller
-  # a live HTTP request goes through. No mocks.
+  # Route to the request so the no_csrf skip is NOT dead code.
   # ────────────────────────────────────────────────────────────────
 
   describe "real dispatch pipeline (no_csrf route wiring)" do
     it "a no_csrf write route passes the real CSRF middleware while a guarded one is blocked" do
-      ENV["TINA4_CSRF"] = "true"
+      set_real_env("TINA4_CSRF" => "true")
       # .no_auth opts out of the write-auth gate; .no_csrf opts out of CSRF so the
       # webhook POST reaches the handler. #265: .no_auth alone would NOT skip CSRF.
       Tina4::Router.post("/__csrf_e2e_webhook") { |_req, res| res.json({ ok: true }) }.no_auth.no_csrf
       Tina4::Router.post("/__csrf_e2e_guarded") { |_req, res| res.json({ ok: true }) }
-      Tina4::Middleware.use(Tina4::CsrfMiddleware)
 
-      client = Tina4::TestClient.new
       webhook_res = client.post("/__csrf_e2e_webhook", json: {})
       guarded_res = client.post("/__csrf_e2e_guarded", json: {})
 

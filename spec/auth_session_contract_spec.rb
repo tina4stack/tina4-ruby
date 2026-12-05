@@ -37,14 +37,13 @@ RSpec.describe "Auth + session contract" do
   before(:each) do
     @previous_secret  = ENV["TINA4_SECRET"]
     @previous_api_key = ENV["TINA4_API_KEY"]
-    @previous_keys_dir = Tina4::Auth.instance_variable_get(:@keys_dir)
     ENV["TINA4_SECRET"] = secret
     ENV.delete("TINA4_API_KEY")
-    Tina4::Auth.instance_variable_set(:@keys_dir, File.join(tmp_dir, ".keys"))
+    Tina4::Auth.keys_root = tmp_dir # tmp_dir/.keys holds no RS256 pair
   end
 
   after(:each) do
-    Tina4::Auth.instance_variable_set(:@keys_dir, @previous_keys_dir)
+    Tina4::Auth.keys_root = Dir.pwd # the boot default
     if @previous_secret.nil? then ENV.delete("TINA4_SECRET") else ENV["TINA4_SECRET"] = @previous_secret end
     if @previous_api_key.nil? then ENV.delete("TINA4_API_KEY") else ENV["TINA4_API_KEY"] = @previous_api_key end
     FileUtils.rm_rf(tmp_dir)
@@ -475,36 +474,31 @@ RSpec.describe "Auth + session contract" do
     expect(gate_code).not_to include("token == api_key"),
       "enforce_route_auth still compares the API key with a timing-unsafe =="
 
-    # Behavioural half, through the REAL gate over a REAL write route.
+    # Behavioural half, through the REAL gate: a REAL write route, dispatched.
     ENV["TINA4_API_KEY"] = "gate-key-contract-value"
-    route = Tina4::Route.new("POST", "/contract/gate", ->(_request, _response) { nil })
-    expect(route.auth_required).to be(true), "a POST route is not secure by default"
-
-    gate_env = lambda do |token|
-      {
-        "REQUEST_METHOD" => "POST",
-        "PATH_INFO" => "/contract/gate",
-        "HTTP_AUTHORIZATION" => "Bearer #{token}",
-        "rack.input" => StringIO.new("")
-      }
+    Tina4::Router.clear!
+    route = Tina4::Router.post("/contract/gate") do |request, response|
+      response.json({ "api_key" => request.env["tina4.auth_api_key"] == true, "user" => request.user })
     end
+    expect(route.auth_required).to be(true), "a POST route is not secure by default"
+    client = Tina4::TestClient.new(Tina4::RackApp.new(root_dir: tmp_dir))
+    send_key = ->(token) { client.post("/contract/gate", headers: { "Authorization" => "Bearer #{token}" }) }
 
-    allowed = gate_env.call("gate-key-contract-value")
-    expect(Tina4::RackApp.enforce_route_auth(allowed, route)).to be_nil,
-      "the correct API key did not pass the write-route gate"
-    # The API key attaches no user (request.user stays nil, so role and
-    # permission guards refuse it); the gate records how it authenticated.
-    expect(allowed["tina4.auth_api_key"]).to be(true)
-    expect(allowed["tina4.auth_payload"]).to be_nil,
-      "the API key attached a user: #{allowed['tina4.auth_payload'].inspect}"
+    begin
+      allowed = send_key.call("gate-key-contract-value")
+      expect(allowed.status).to eq(200), "the correct API key did not pass the write-route gate"
+      # The API key attaches no user (request.user stays nil, so role and
+      # permission guards refuse it); the gate records how it authenticated.
+      expect(allowed.json["api_key"]).to be(true)
+      expect(allowed.json["user"]).to be_nil, "the API key attached a user: #{allowed.json['user'].inspect}"
 
-    # Negative half: a wrong key of the SAME length, and of a different length,
-    # are both refused with a 401 (a different length must not raise, either).
-    ["gate-key-contract-valuE", "gate-key-contract-value-longer", ""].each do |wrong|
-      refused = gate_env.call(wrong)
-      status, _headers, _body = Tina4::RackApp.enforce_route_auth(refused, route)
-      expect(status).to eq(401), "the gate accepted a wrong API key: #{wrong.inspect}"
-      expect(refused["tina4.auth_payload"]).to be_nil
+      # Negative half: a wrong key of the SAME length, and of a different length,
+      # are both refused with a 401 (a different length must not raise, either).
+      ["gate-key-contract-valuE", "gate-key-contract-value-longer", ""].each do |wrong|
+        expect(send_key.call(wrong).status).to eq(401), "the gate accepted a wrong API key: #{wrong.inspect}"
+      end
+    ensure
+      Tina4::Router.clear!
     end
 
     # ...on the real timing-safe helper the gate now calls.

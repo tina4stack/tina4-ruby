@@ -41,20 +41,19 @@ RSpec.describe "Tina4::Auth JWT algorithm + nbf contract" do
       "TINA4_SECRET" => ENV["TINA4_SECRET"],
       "TINA4_JWT_ALGORITHM" => ENV["TINA4_JWT_ALGORITHM"]
     }
-    @previous_keys_dir = Tina4::Auth.instance_variable_get(:@keys_dir)
-
     ENV["TINA4_SECRET"] = secret
     ENV.delete("TINA4_JWT_ALGORITHM")
     # Point at an EMPTY keys dir so no RSA pems exist and use_hmac? is true —
     # the public get_token/valid_token then deterministically exercise the HMAC
     # path (a dev checkout can carry a real .keys/ in the repo root, which would
-    # otherwise route these through the legacy RS256 branch).
-    Tina4::Auth.instance_variable_set(:@keys_dir, keys_dir)
+    # otherwise route these through the legacy RS256 branch). keys_root= is
+    # the public setter boot uses; it creates nothing.
+    Tina4::Auth.keys_root = keys_dir
   end
 
   after(:each) do
     @previous_env.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
-    Tina4::Auth.instance_variable_set(:@keys_dir, @previous_keys_dir)
+    Tina4::Auth.keys_root = Dir.pwd # the boot default
     FileUtils.rm_rf(keys_dir)
   end
 
