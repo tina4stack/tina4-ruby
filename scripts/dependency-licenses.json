@@ -112,6 +112,15 @@
     },
     {
       "ecosystem": "gem",
+      "name": "commonmarker",
+      "version": "2.10.0",
+      "platform": "x64-mingw-ucrt",
+      "lock_license": "NOASSERTION",
+      "upstream_declaration": "MIT",
+      "evidence": "https://rubygems.org/api/v2/rubygems/commonmarker/versions/2.10.0.json"
+    },
+    {
+      "ecosystem": "gem",
       "name": "concurrent-ruby",
       "version": "1.3.8",
       "platform": "",
@@ -214,6 +223,15 @@
       "name": "ffi",
       "version": "1.17.4",
       "platform": "x86_64-linux-musl",
+      "lock_license": "NOASSERTION",
+      "upstream_declaration": "BSD-3-Clause",
+      "evidence": "https://rubygems.org/api/v2/rubygems/ffi/versions/1.17.4.json"
+    },
+    {
+      "ecosystem": "gem",
+      "name": "ffi",
+      "version": "1.17.4",
+      "platform": "x64-mingw-ucrt",
       "lock_license": "NOASSERTION",
       "upstream_declaration": "BSD-3-Clause",
       "evidence": "https://rubygems.org/api/v2/rubygems/ffi/versions/1.17.4.json"
@@ -367,6 +385,15 @@
       "name": "pg",
       "version": "1.6.3",
       "platform": "x86_64-linux-musl",
+      "lock_license": "NOASSERTION",
+      "upstream_declaration": "BSD-2-Clause",
+      "evidence": "https://rubygems.org/api/v2/rubygems/pg/versions/1.6.3.json"
+    },
+    {
+      "ecosystem": "gem",
+      "name": "pg",
+      "version": "1.6.3",
+      "platform": "x64-mingw-ucrt",
       "lock_license": "NOASSERTION",
       "upstream_declaration": "BSD-2-Clause",
       "evidence": "https://rubygems.org/api/v2/rubygems/pg/versions/1.6.3.json"
@@ -625,6 +652,15 @@
     },
     {
       "ecosystem": "gem",
+      "name": "sqlite3",
+      "version": "2.10.2",
+      "platform": "x64-mingw-ucrt",
+      "lock_license": "NOASSERTION",
+      "upstream_declaration": "BSD-3-Clause",
+      "evidence": "https://rubygems.org/api/v2/rubygems/sqlite3/versions/2.10.2.json"
+    },
+    {
+      "ecosystem": "gem",
       "name": "tina4-ultipa",
       "version": "0.2.1",
       "platform": "",
@@ -682,6 +718,15 @@
       "name": "tiny_tds",
       "version": "3.4.0",
       "platform": "x86_64-linux-musl",
+      "lock_license": "NOASSERTION",
+      "upstream_declaration": "MIT",
+      "evidence": "https://rubygems.org/api/v2/rubygems/tiny_tds/versions/3.4.0.json"
+    },
+    {
+      "ecosystem": "gem",
+      "name": "tiny_tds",
+      "version": "3.4.0",
+      "platform": "x64-mingw-ucrt",
       "lock_license": "NOASSERTION",
       "upstream_declaration": "MIT",
       "evidence": "https://rubygems.org/api/v2/rubygems/tiny_tds/versions/3.4.0.json"
