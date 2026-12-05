@@ -64,9 +64,25 @@ module Tina4
     # module-level session_cookie_name() (tina4_python/session/__init__.py).
     #
     #   TINA4_SESSION_NAME   Cookie name (default: tina4_session)
+    #
+    # A value that is not an HTTP token (an "=", ";", space, line break or any
+    # other separator) could never be read back, so it is ignored: the error is
+    # logged once and "tina4_session" is used instead (ADR-0068's cookie rule).
+    COOKIE_NAME_PATTERN = /\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/
+    @logged_cookie_names = {}
+
     def self.cookie_name
       name = ENV["TINA4_SESSION_NAME"]
-      name.nil? || name.empty? ? "tina4_session" : name
+      return "tina4_session" if name.nil? || name.empty?
+      return name if COOKIE_NAME_PATTERN.match?(name)
+
+      unless @logged_cookie_names.key?(name)
+        @logged_cookie_names[name] = true
+        Tina4::Log.error(
+          "Cookie name must be a valid HTTP token [#{JSON.generate(name, ascii_only: true)}]: "           "TINA4_SESSION_NAME is ignored and the session cookie is named tina4_session"
+        )
+      end
+      "tina4_session"
     end
 
     DEFAULT_TTL = 3600
