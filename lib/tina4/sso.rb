@@ -19,10 +19,22 @@ require_relative "sso_jwks"
 module Tina4
   class SsoError < StandardError; end
 
+  # The provider's discovery document could not be fetched (network, HTTP or a
+  # body that is not a JSON object). Not a configuration error: the SSO routes
+  # answer 503 SSO_PROVIDER_UNAVAILABLE and the fetch is retried later.
+  class SsoProviderUnavailable < SsoError; end
+
   # Provider-neutral, configuration-first OpenID Connect SSO.
   class Sso
     PENDING_KEY = "_tina4_sso_pending"
     SESSION_KEY = "_tina4_sso"
+    # Ceilings for the two time settings: a larger leeway would switch the ID
+    # token's expiry check off, and keys trusted longer than a day would keep a
+    # key the provider removed working long after it was withdrawn.
+    MAX_CLOCK_SKEW = 300
+    MAX_JWKS_MAX_AGE = 86_400
+    # After a failed discovery fetch the next one waits this long.
+    DISCOVERY_RETRY_SECONDS = 60
 
     # The stored SSO identity, only while it is live (ADR-0079 s5). +stored+ is
     # the reserved _tina4_sso session value. The identity needs an issuer and a
@@ -51,14 +63,16 @@ module Tina4
                 :verify, :post_logout_redirect_uri, :claim_map, :clock_skew, :jwks_max_age
     @mounted = false
 
-    # TINA4_SSO_CLOCK_SKEW: seconds of leeway on ID-token exp/iat/nbf, a non-negative integer (default 60).
-    # A non-negative integer number of seconds: option, else env, else default.
-    # TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/iat/nbf;
-    # TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
-    def self.parse_seconds(options, key, name, default)
+    # A whole number of seconds from 0 to the ceiling: option, else env, else default.
+    # TINA4_SSO_CLOCK_SKEW (default 60, at most 300) is the leeway on ID-token exp/iat/nbf;
+    # TINA4_SSO_JWKS_MAX_AGE (default 3600, at most 86400) is how long fetched signing
+    # keys are trusted. Text must be plain ASCII digits.
+    def self.parse_seconds(options, key, name, default, ceiling)
       raw = options.key?(key) ? options[key] : (ENV[name] || default)
-      raw = raw.strip.to_i if raw.is_a?(String) && raw.strip.match?(/\A\d+\z/)
-      raise SsoError, "#{name} must be a non-negative integer" unless raw.is_a?(Integer) && raw >= 0
+      raw = raw.strip.match?(/\A[0-9]+\z/) ? raw.strip.to_i : nil if raw.is_a?(String)
+      unless raw.is_a?(Integer) && raw.between?(0, ceiling)
+        raise SsoError, "#{name} must be a whole number of seconds from 0 to #{ceiling}"
+      end
 
       raw
     end
@@ -72,9 +86,10 @@ module Tina4
       @verify = (options[:verify] || ENV["TINA4_SSO_VERIFY"] || "introspection").downcase
       @post_logout_redirect_uri = options[:post_logout_redirect_uri] || ENV["TINA4_SSO_POST_LOGOUT_REDIRECT_URI"]
       @claim_map = options[:claim_map] || json_env("TINA4_SSO_CLAIM_MAP", {})
-      @clock_skew = self.class.parse_seconds(options, :clock_skew, "TINA4_SSO_CLOCK_SKEW", 60)
-      @jwks_max_age = self.class.parse_seconds(options, :jwks_max_age, "TINA4_SSO_JWKS_MAX_AGE", 3600)
+      @clock_skew = self.class.parse_seconds(options, :clock_skew, "TINA4_SSO_CLOCK_SKEW", 60, MAX_CLOCK_SKEW)
+      @jwks_max_age = self.class.parse_seconds(options, :jwks_max_age, "TINA4_SSO_JWKS_MAX_AGE", 3600, MAX_JWKS_MAX_AGE)
       @metadata = {}
+      @discovery_failure = nil # [monotonic time, error] of the last failed discovery
       @jwks_verifier = nil
       validate_config!
     end
@@ -132,13 +147,46 @@ module Tina4
       result = Tina4.parse_json(response.body)
       raise SsoError, "OIDC provider returned a non-object response" unless result.is_a?(Hash)
       result
-    rescue JSON::ParserError, IOError, SystemCallError, Timeout::Error => e
+    rescue JSON::ParserError, IOError, SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError => e
       raise SsoError, "OIDC provider request failed", cause: e
     end
 
+    # The provider's validated discovery document, fetched on first use and cached.
+    # A fetch that fails raises SsoProviderUnavailable; a document that is wrong
+    # (another issuer, a missing or insecure endpoint) raises SsoError. Either way
+    # the next fetch waits DISCOVERY_RETRY_SECONDS (force skips the wait).
     def discover(force = false)
       return @metadata.dup unless @metadata.empty? || force
-      result = request_json("#{@issuer}/.well-known/openid-configuration")
+      failure = @discovery_failure
+      if failure && !force && monotonic - failure[0] < DISCOVERY_RETRY_SECONDS
+        raise failure[1].class, failure[1].message
+      end
+      begin
+        result = discover_document
+      rescue SsoError => e
+        @discovery_failure = [monotonic, e]
+        raise
+      end
+      @discovery_failure = nil
+      @metadata = result
+      result.dup
+    end
+
+    # Forget a failed discovery, so the next use fetches at once.
+    def clear_discovery_failure
+      @discovery_failure = nil
+    end
+
+    private def monotonic
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    private def discover_document
+      begin
+        result = request_json("#{@issuer}/.well-known/openid-configuration")
+      rescue SsoError => e
+        raise SsoProviderUnavailable, "OIDC provider is unavailable", cause: e
+      end
       raise SsoError, "OIDC discovery issuer does not exactly match configuration" unless result["issuer"] == @issuer
       required = %w[authorization_endpoint token_endpoint]
       required << (@verify == "introspection" ? "introspection_endpoint" : "jwks_uri")
@@ -146,8 +194,7 @@ module Tina4
         raise SsoError, "OIDC discovery is missing #{key}" if result[key].to_s.empty?
         self.class.secure_url!(result[key], key)
       end
-      @metadata = result
-      result.dup
+      result
     end
 
     def self.safe_return(value)
@@ -376,13 +423,32 @@ module Tina4
       unless collisions.empty?
         raise SsoError, "SSO route collision: #{collisions.map { |route| "#{route.method} #{route.path}" }.join(', ')}"
       end
-      sso = from_issuer
+      # Configuration errors fail here. Discovery is tried once: a wrong document
+      # stops the start-up, but a provider that cannot be reached only logs a
+      # warning - the application serves, ordinary routes never need the
+      # provider, and the SSO routes fetch discovery when they are first used.
+      sso = new
+      begin
+        sso.discover
+      rescue SsoProviderUnavailable
+        sso.clear_discovery_failure
+        Tina4::Log.warning("SSO: the identity provider could not be reached at start-up; serving anyway, "                            "and the SSO routes will fetch its discovery document when first used")
+      end
+      unavailable = lambda do |response|
+        response.error("SSO_PROVIDER_UNAVAILABLE", "The identity provider could not be reached", 503)
+      end
       Tina4::Router.get("/auth/login") do |request, response|
-        response.redirect(sso.login(request, query_of(request)["return_to"] || "/"))
+        begin
+          response.redirect(sso.login(request, query_of(request)["return_to"] || "/"))
+        rescue SsoProviderUnavailable
+          unavailable.call(response)
+        end
       end
       Tina4::Router.get("/auth/callback") do |request, response|
         begin
           response.redirect(sso.callback(request)["return_to"])
+        rescue SsoProviderUnavailable
+          unavailable.call(response)
         rescue SsoError => e
           response.json({ error: "SSO_CALLBACK_FAILED", message: e.message }, 400)
         end
