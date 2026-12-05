@@ -101,16 +101,19 @@ RSpec.describe "Every session backend ships a zero-dependency transport" do
   # spec files in this repo. Everything below is a local, a let, or a method.
 
   let(:repository_root) { File.expand_path("..", __dir__) }
-  let(:mongo_host) { ENV["TINA4_TEST_MONGO_HOST"] || "127.0.0.1" }
-  let(:mongo_port) { (ENV["TINA4_TEST_MONGO_PORT"] || 27_017).to_i }
+  # Coordinates from the canonical TINA4_TEST_* names (ADR-0038), CI's default
+  # ports as the fallback only; the children get them through their runtime
+  # TINA4_SESSION_* names.
+  let(:mongo_host) { TestServices.endpoint("MONGO", 27_017)[0] }
+  let(:mongo_port) { TestServices.endpoint("MONGO", 27_017)[1] }
   let(:mongo_uri) { "mongodb://#{mongo_host}:#{mongo_port}" }
   let(:mongo_database) { "tina4_zero_dependency" }
-  let(:redis_host) { ENV["TINA4_SESSION_REDIS_HOST"] || "127.0.0.1" }
-  let(:redis_port) { (ENV["TINA4_SESSION_REDIS_PORT"] || 6379).to_i }
-  let(:valkey_host) { ENV["TINA4_SESSION_VALKEY_HOST"] || "127.0.0.1" }
-  let(:valkey_port) { (ENV["TINA4_SESSION_VALKEY_PORT"] || 6380).to_i }
-  let(:memcached_host) { ENV["TINA4_TEST_MEMCACHED_HOST"] || "127.0.0.1" }
-  let(:memcached_port) { (ENV["TINA4_TEST_MEMCACHED_PORT"] || 11_211).to_i }
+  let(:redis_host) { TestServices.endpoint("REDIS", 6379)[0] }
+  let(:redis_port) { TestServices.endpoint("REDIS", 6379)[1] }
+  let(:valkey_host) { TestServices.endpoint("VALKEY", 6380)[0] }
+  let(:valkey_port) { TestServices.endpoint("VALKEY", 6380)[1] }
+  let(:memcached_host) { TestServices.endpoint("MEMCACHED", 11_211)[0] }
+  let(:memcached_port) { TestServices.endpoint("MEMCACHED", 11_211)[1] }
 
   # A collection nobody else is using, so an index or a document left by an
   # earlier run can never make an assertion true for the wrong reason.
@@ -214,15 +217,15 @@ RSpec.describe "Every session backend ships a zero-dependency transport" do
   # which is exactly right on any machine that provisions the services. The
   # messages carry the gate's own keywords on purpose.
   def require_mongo!
-    skip "mongo not reachable at #{mongo_host}:#{mongo_port}" unless service_reachable?(mongo_host, mongo_port)
+    skip "[needs:mongo] mongo not reachable at #{mongo_host}:#{mongo_port}" unless service_reachable?(mongo_host, mongo_port)
   end
 
   def require_all_services!
     require_mongo!
-    skip "redis not reachable at #{redis_host}:#{redis_port}" unless service_reachable?(redis_host, redis_port)
-    skip "valkey not reachable at #{valkey_host}:#{valkey_port}" unless service_reachable?(valkey_host, valkey_port)
+    skip "[needs:redis] redis not reachable at #{redis_host}:#{redis_port}" unless service_reachable?(redis_host, redis_port)
+    skip "[needs:valkey] valkey not reachable at #{valkey_host}:#{valkey_port}" unless service_reachable?(valkey_host, valkey_port)
     unless service_reachable?(memcached_host, memcached_port)
-      skip "memcached not reachable at #{memcached_host}:#{memcached_port}"
+      skip "[needs:memcached] memcached not reachable at #{memcached_host}:#{memcached_port}"
     end
   end
 

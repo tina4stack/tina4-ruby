@@ -620,7 +620,10 @@ module Tina4
       fixed_header = String.new(capacity: 5, encoding: Encoding::BINARY)
       fixed_header << header << self.class.encode_remaining_length(body.bytesize)
       @write_mutex.synchronize do
-        @socket.write(fixed_header, body)
+        # Never pass an EMPTY body as a second argument: on Windows (Ruby 3.3,
+        # measured) IO#write(header, "") sends nothing at all, so a PINGREQ or
+        # DISCONNECT (no body) never left the client and its answer timed out.
+        body.empty? ? @socket.write(fixed_header) : @socket.write(fixed_header, body)
         @last_write_at = monotonic
       end
       true

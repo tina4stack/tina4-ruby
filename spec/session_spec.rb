@@ -224,8 +224,21 @@ RSpec.describe Tina4::Session do
     # stores where it says. Skipped when Redis is not running; CI provisions it
     # and TINA4_REQUIRE_SERVICES turns this skip into a hard failure.
     describe "against a live Redis" do
+      # Coordinate from the canonical TINA4_TEST_REDIS_* names (ADR-0038), CI's
+      # default as the fallback only; the handler reads its runtime
+      # TINA4_SESSION_REDIS_* names, so they are set from it for the example.
+      redis_host, redis_port = TestServices.endpoint("REDIS", 6379, "localhost")
+
       before do
-        skip "redis not running" unless self.class.service_reachable?("localhost", 6379)
+        unless self.class.service_reachable?(redis_host, redis_port)
+          skip "[needs:redis] redis not running at #{redis_host}:#{redis_port}"
+        end
+      end
+
+      around do |example|
+        with_env("TINA4_SESSION_REDIS_HOST" => redis_host, "TINA4_SESSION_REDIS_PORT" => redis_port.to_s) do
+          example.run
+        end
       end
 
       it "round-trips session data through the env-selected Redis" do

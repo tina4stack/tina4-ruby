@@ -34,6 +34,7 @@
 # against EVERY framework's file.
 
 require "spec_helper"
+require_relative "support/kafka_live"
 require "socket"
 require "securerandom"
 
@@ -147,7 +148,10 @@ RSpec.describe "Queue surface invariant" do
 
     backends = %w[lite mongodb]
     backends << "rabbitmq" if broker_ready?("rabbitmq", 5672)
-    backends << "kafka" if broker_ready?("kafka", 9092)
+    # Windows: the rdkafka client cannot load, so Kafka is checked last and the
+    # example ends [needs:posix-rdkafka] after every other backend is proven.
+    kafka_unloadable = Gem.win_platform? && !KafkaLive.client_loadable?
+    backends << "kafka" if !kafka_unloadable && broker_ready?("kafka", 9092)
 
     # Each method is exercised TWICE. FRESH catches a method that never
     # initialises what it uses (Python's clear() reached an unconnected
@@ -172,6 +176,7 @@ RSpec.describe "Queue surface invariant" do
     end
 
     expect(unresolved).to eq([]), "methods that do not resolve:\n#{unresolved.join("\n")}"
+    skip(KafkaLive.skip_reason) if kafka_unloadable
   end
 
   # kafka has no queue depth to report, so it answers 0 (ADR-0022 decision 5)
@@ -180,7 +185,8 @@ RSpec.describe "Queue surface invariant" do
     # `return` is illegal inside an RSpec block (LocalJumpError) - skip instead.
     # broker_ready? already RAISES under TINA4_REQUIRE_SERVICES, so this skip
     # only happens on a developer machine with no broker.
-    skip "kafka is not reachable" unless broker_ready?("kafka", 9092)
+    skip(KafkaLive.skip_reason) if Gem.win_platform? && !KafkaLive.client_loadable?
+    skip "[needs:kafka] kafka is not reachable" unless broker_ready?("kafka", 9092)
 
     q = queue("kafka")
     expect(q).to respond_to(:size)

@@ -21,8 +21,8 @@ require "fileutils"
 # preserved in an X-Tina4-Original-To header. Capture (TINA4_MAIL_CAPTURE / no
 # SMTP host) always wins -- redirect never applies on the capture path.
 #
-# Real GreenMail SMTP :3025 / IMAP :3143 (TINA4_MAIL_HOST / TINA4_MAIL_PORT /
-# TINA4_MAIL_IMAP_PORT to relocate -- the SAME coordinates and the SAME live
+# Real GreenMail SMTP :3025 / IMAP :3143 (TINA4_TEST_SMTP_HOST / _PORT and
+# TINA4_TEST_IMAP_PORT to relocate -- the SAME coordinates and the SAME live
 # server messenger_spec.rb and messenger_contract_spec.rb use). NO MOCKS: every
 # example sends real SMTP and proves delivery/non-delivery with a real IMAP
 # fetch.
@@ -32,9 +32,11 @@ require "fileutils"
 # spec_helper.rb). GreenMail coordinates are `let`s; helpers are instance
 # methods.
 RSpec.describe "Mail redirect contract" do
-  let(:greenmail_host) { ENV.fetch("TINA4_MAIL_HOST", "127.0.0.1") }
-  let(:greenmail_smtp_port) { ENV.fetch("TINA4_MAIL_PORT", "3025").to_i }
-  let(:greenmail_imap_port) { ENV.fetch("TINA4_MAIL_IMAP_PORT", "3143").to_i }
+  # Coordinates from the canonical TINA4_TEST_SMTP_* / TINA4_TEST_IMAP_* names
+  # (ADR-0038), CI's GreenMail ports as the fallback only.
+  let(:greenmail_host) { TestServices.endpoint("SMTP", 3025)[0] }
+  let(:greenmail_smtp_port) { TestServices.endpoint("SMTP", 3025)[1] }
+  let(:greenmail_imap_port) { TestServices.endpoint("IMAP", 3143)[1] }
 
   # A real TCP connect that either succeeds or is genuinely refused — never a stub.
   def service_reachable?(host, port)
@@ -52,7 +54,7 @@ RSpec.describe "Mail redirect contract" do
     return if service_reachable?(greenmail_host, greenmail_imap_port) &&
               service_reachable?(greenmail_host, greenmail_smtp_port)
 
-    skip "GreenMail mail server not reachable at #{greenmail_host} " \
+    skip "[needs:smtp] [needs:imap] GreenMail mail server not reachable at #{greenmail_host} " \
          "(SMTP #{greenmail_smtp_port} / IMAP #{greenmail_imap_port})"
   end
 

@@ -49,7 +49,11 @@ RSpec.describe "Feature 19 - input and request validation" do
     )
   end
 
-  after(:each) { FileUtils.remove_entry(tmp_dir) if File.exist?(tmp_dir) }
+  after(:each) do
+    # Close BEFORE removing: Windows cannot delete a file that is still open.
+    db.close
+    FileUtils.remove_entry(tmp_dir) if File.exist?(tmp_dir)
+  end
 
   def row_count
     # fetch_one returns a Hash keyed by the column alias (symbol on SQLite);

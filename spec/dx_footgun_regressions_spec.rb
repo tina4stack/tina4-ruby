@@ -117,6 +117,8 @@ RSpec.describe "DX footgun regressions" do
     Tina4::Migration.new(db, migrations_dir: mdir).migrate
     cols = db.get_columns("widget").map { |c| c["name"] || c[:name] }
     expect(cols).to include("note")
+  ensure
+    db&.close # Windows cannot remove the project dir while app.db is open
   end
 
   it "still applies a scaffolded CREATE TABLE migration (#288 does not over-skip)" do
@@ -130,5 +132,7 @@ RSpec.describe "DX footgun regressions" do
                "  -- tina4:edit  add columns beyond id + created_at\n);\n")
     Tina4::Migration.new(db, migrations_dir: mdir).migrate
     expect(db.table_exists?("gizmo")).to be(true)
+  ensure
+    db&.close # Windows cannot remove the project dir while app2.db is open
   end
 end

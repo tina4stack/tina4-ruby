@@ -96,11 +96,9 @@ Gem::Specification.new do |spec|
   # A real-service test that cannot load its client is not verification.
   spec.add_development_dependency "bigdecimal", "~> 4.0"
   spec.add_development_dependency "pg", "~> 1.5"
-  # rdkafka (librdkafka binding) — optional, for the live Kafka queue backend +
-  # its integration spec. Like mongo/pg it is a dev-only dependency so it is
-  # never force-installed; the backend requires it lazily and the spec skips
-  # when it is absent. Lets CI exercise the real Kafka enqueue/dequeue cycle.
-  spec.add_development_dependency "rdkafka", "~> 0.20"
+  # rdkafka (librdkafka binding) is NOT declared here: it lives in the Gemfile's
+  # :kafka group so a machine where librdkafka cannot be compiled (Windows)
+  # can skip it with BUNDLE_WITHOUT=kafka. See the Gemfile for the reason.
   # bunny — optional, for the live RabbitMQ queue backend + its integration spec.
   # Dev-only (like mongo/pg/rdkafka) so production installs stay lean; the backend
   # requires it lazily and the live RabbitMQ spec skips when it is absent (without

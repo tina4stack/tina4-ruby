@@ -78,7 +78,7 @@ module RoutePathDecodingProbe
       { "TINA4_OVERRIDE_CLIENT" => "true", "PROBE_PORT" => port.to_s, "TINA4_SUPPRESS" => "true" }
     )
     # Windows has no process groups to join; the child gets its own instead.
-    group = Gem.win_platform? ? { new_pgroup: true } : { pgroup: true }
+    group = ProcessGroup.spawn_options
     pid = spawn(child_env, RbConfig.ruby, app_path,
                 chdir: dir, out: log_path, err: log_path, **group)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")

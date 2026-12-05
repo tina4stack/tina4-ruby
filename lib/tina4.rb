@@ -12,6 +12,7 @@ require_relative "tina4/constants"
 require_relative "tina4/log"
 require_relative "tina4/debug"  # backward compat alias
 require_relative "tina4/env"
+require_relative "tina4/port_probe" # bind-only free-port probe (find_available_port)
 require_relative "tina4/csp"  # per-response CSP nonce (ADR-0088) — before response
 require_relative "tina4/sqlite_path_resolver"
 require_relative "tina4/row_symbolizer"
@@ -572,13 +573,7 @@ module Tina4
       require "socket"
       max_tries.times do |offset|
         port = start + offset
-        begin
-          server = TCPServer.new("127.0.0.1", port)
-          server.close
-          return port
-        rescue Errno::EADDRINUSE, Errno::EACCES
-          next
-        end
+        return port if Tina4::PortProbe.free?("127.0.0.1", port) # bind-only, never listens
       end
       start
     end

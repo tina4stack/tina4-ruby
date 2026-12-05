@@ -82,7 +82,7 @@ RSpec.describe "Live MySQL round-trips (#262)" do
   before(:all) do
     @skip_reason =
       if !mysql2_gem_available?
-        "mysql2 gem not installed (MySQL driver unavailable) — install the :databases bundle group"
+        "mysql2 gem not installed (MySQL driver unavailable) — install the :mysql bundle group"
       elsif !mysql_live_reachable?
         "MySQL not reachable at #{MYSQL_LIVE_HOST}:#{MYSQL_LIVE_PORT}"
       end

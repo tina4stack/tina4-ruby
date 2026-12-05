@@ -132,7 +132,7 @@ module SingleConnectionProbe
       "TINA4_OVERRIDE_CLIENT" => "true", "PROBE_PORT" => port.to_s, "TINA4_SUPPRESS" => "true",
       "TINA4_DB_POOL" => "0", "TINA4_DB_POOL_TIMEOUT" => "4", "TINA4_DATABASE_URL" => nil, "SC_URL" => url
     )
-    pid = spawn(env, RbConfig.ruby, write_app(dir), chdir: dir, out: log_path, err: log_path, pgroup: true)
+    pid = spawn(env, RbConfig.ruby, write_app(dir), chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")
   end
 

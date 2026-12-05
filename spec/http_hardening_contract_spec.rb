@@ -81,7 +81,7 @@ module HardeningProbe
       "TINA4_REQUEST_TIMEOUT" => "2", "TINA4_CSP" => "default-src 'self'"
     )
     pid = spawn(child_env, RbConfig.ruby, write_app(dir),
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping")
   end
 
@@ -124,8 +124,14 @@ module HardeningProbe
     response[:headers].find { |key, _| key.casecmp?(name) }&.last
   end
 
+  # Resident memory of *pid* in KiB. POSIX: ps. Windows has no ps (a backtick
+  # runs cmd.exe), so read the working set from tasklist's CSV, whose last
+  # field is the size in K with a locale thousands separator.
   def rss_kb(pid)
-    Integer(`ps -o rss= -p #{pid}`.strip)
+    return Integer(`ps -o rss= -p #{pid}`.strip) unless Gem.win_platform?
+
+    row = IO.popen(["tasklist", "/FI", "PID eq #{pid}", "/FO", "CSV", "/NH"], &:read).b
+    Integer(row.split('","').last.to_s.delete("^0-9"))
   end
 end
 

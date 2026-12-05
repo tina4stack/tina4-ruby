@@ -168,15 +168,17 @@ module GracefulShutdownProbe
       "LANG" => "en_US.UTF-8", "LC_ALL" => "en_US.UTF-8"
     }.merge(extra_env)
 
-    # pgroup: true → the child leads its own process group, so cleanup can kill
+    # **ProcessGroup.spawn_options → the child leads its own process group, so cleanup can kill
     # the GROUP and never orphan anything it spawned.
     pid = spawn(child_env, RbConfig.ruby, app_path,
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     Server.new(pid, port, dir, log_path).wait_until_serving!
   end
 end
 
 RSpec.describe "Graceful shutdown", :slow do
+  # Every example here asserts on a real TERM/INT/HUP delivered to the server.
+  before(:all) { skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable? }
   # ── SIGTERM ────────────────────────────────────────────────────────────
   #
   # One real signal drives all four SIGTERM assertions: boot, start a 2s

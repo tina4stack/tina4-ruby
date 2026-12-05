@@ -61,7 +61,7 @@ module BannerProbe
     )
 
     pid = spawn(child_env, RbConfig.ruby, "app.rb",
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/health")
   end
 

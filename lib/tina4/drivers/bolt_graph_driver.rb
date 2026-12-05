@@ -110,10 +110,12 @@ module Tina4
 
       def connect
         @socket = open_socket
-        # Bolt handshake: magic preamble + four offered versions, MSB first.
-        # We offer plain 4.4 only (both Neo4j and Memgraph accept it); the three
-        # zero slots are "no further offer".
-        @socket.write(["6060B017".to_i(16), 0x00000404, 0, 0, 0].pack("N5"))
+        # Bolt handshake: magic preamble + four offered versions, MSB first,
+        # most preferred first. All four are Bolt 4.x, whose HELLO / RUN / PULL
+        # framing is what this driver speaks. 4.4 alone was not enough: Memgraph
+        # 2.21 does not implement 4.4 (it answered the handshake with a FAILURE
+        # instead of a version), while it accepts 4.3 / 4.1. Neo4j 5 still picks 4.4.
+        @socket.write(["6060B017".to_i(16), 0x00000404, 0x00000304, 0x00000104, 0x00000004].pack("N5"))
         negotiated = @socket.read(4)&.unpack1("N")
         if negotiated.nil? || negotiated.zero?
           raise BoltConnectError, "server offered no compatible Bolt version"

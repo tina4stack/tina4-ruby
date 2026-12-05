@@ -36,9 +36,7 @@ RSpec.describe "identity-checked port takeover" do
   let(:lib_dir) { File.expand_path("../lib", __dir__) }
 
   before(:each) do
-    # POSIX lsof/SIGTERM takeover; the lab + dev are POSIX. A per-example skip
-    # (never hit there) counts rather than DROPS the examples on Windows.
-    skip "[needs:os=posix] POSIX-only takeover mechanism" if RUBY_PLATFORM =~ /mswin|mingw|cygwin/
+    # Runs on every platform: lsof + TERM on POSIX, netstat + KILL on Windows.
     @base_dir = Dir.mktmpdir("tina4-takeover")
     @spawned = []
   end
@@ -118,6 +116,38 @@ RSpec.describe "identity-checked port takeover" do
     false
   end
 
+  # A port P whose ten decimal neighbours P0..P9 (10P..10P+9) are all free too.
+  def port_with_free_neighbours
+    200.times do
+      port = rand(1100..6550)
+      candidates = [port] + (0..9).map { |digit| (port * 10) + digit }
+      return port if candidates.all? { |candidate| Tina4::PortTakeover.bindable?("127.0.0.1", candidate) }
+    end
+    raise "no port with ten free neighbours found"
+  end
+
+  # A real child holding a listener on every port in *ports*. It reports its
+  # OWN pid (the pid that holds the sockets) through a file, and nothing ever
+  # connects to these listeners, so no backlog fills up.
+  def spawn_multi_holder(ports)
+    script = File.join(@base_dir, "multi-holder.rb")
+    pid_file = File.join(@base_dir, "multi-holder.pid")
+    File.write(script, <<~RUBY)
+      require "socket"
+      servers = ARGV.map { |port| TCPServer.new("127.0.0.1", Integer(port)) }
+      File.write(#{pid_file.inspect}, Process.pid.to_s)
+      sleep 60
+    RUBY
+    @spawned << spawn(RbConfig.ruby, script, *ports.map(&:to_s), out: File::NULL, err: File::NULL)
+    deadline = Time.now + 10.0
+    until File.exist?(pid_file) && !File.read(pid_file).empty?
+      raise "the holder never bound #{ports.inspect}" if Time.now > deadline
+
+      sleep 0.05
+    end
+    File.read(pid_file).to_i
+  end
+
   # ── the four conformance cases (all real processes, asserted by PID) ────────
 
   it "a foreign holder is not killed and takeover refuses" do
@@ -165,6 +195,21 @@ RSpec.describe "identity-checked port takeover" do
     expect(result.status).to eq(Tina4::PortTakeover::REFUSED_PROD)
     expect(result.killed).to eq([])
     expect(child_alive?(pid)).to be(true), "production bind killed a port holder"
+  end
+
+  # Regression (Windows netstat lookup): a substring match on ":P" read the
+  # listeners on P0..P9 as holders of the free port P and refused it as "held
+  # by a non-Tina4 process". Only the LOCAL port, compared exactly, may count.
+  it "a free port is not reported as held when its ten decimal neighbours are" do
+    port = port_with_free_neighbours
+    holder = spawn_multi_holder((0..9).map { |digit| (port * 10) + digit })
+
+    result = Tina4::PortTakeover.take_over_port(port, dev: true, no_takeover: false, base_dir: @base_dir)
+
+    expect(Tina4::PortTakeover.port_holders(port)).to eq([])
+    expect(result.status).to eq(Tina4::PortTakeover::NOTHING), result.message
+    expect(result.killed).to eq([])
+    expect(child_alive?(@spawned.last)).to be(true), "takeover touched the neighbour holder (pid #{holder})"
   end
 
   it "the runtime path also spares a foreign holder" do

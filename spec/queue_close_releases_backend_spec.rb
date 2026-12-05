@@ -59,6 +59,7 @@
 # HANDLE_IVARS here would silently overwrite another spec file's.
 
 require "spec_helper"
+require_relative "support/kafka_live"
 require "socket"
 
 QCLOSE_MONGO_HOST = ENV.fetch("TINA4_TEST_MONGO_HOST", "127.0.0.1")
@@ -107,6 +108,7 @@ RSpec.describe "Queue#close releases the backend (live, no mocks)" do
   # Skip, or FAIL under TINA4_REQUIRE_SERVICES. A silent skip is not proof.
   def qclose_require_service(backend)
     name, host, port, gem_name = QCLOSE_SERVICES.fetch(backend)
+    skip(KafkaLive.skip_reason) if backend == "kafka" && Gem.win_platform? && !KafkaLive.client_loadable?
     missing =
       if !qclose_gem_loadable?(gem_name)
         "the '#{gem_name}' gem is not installed"

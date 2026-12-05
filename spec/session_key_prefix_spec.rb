@@ -54,19 +54,23 @@ RSpec.describe "Session key prefix" do
     "tina4:session:"
   end
 
+  # Coordinates from the canonical TINA4_TEST_* names (ADR-0038), CI's default
+  # ports as the fallback only.
   def backends
+    redis_host, redis_port = TestServices.endpoint("REDIS", 6379)
+    valkey_host, valkey_port = TestServices.endpoint("VALKEY", 6380)
     {
       "redis" => {
         klass: Tina4::SessionHandlers::RedisHandler,
-        host: ENV["TINA4_SESSION_REDIS_HOST"] || "127.0.0.1",
-        port: (ENV["TINA4_SESSION_REDIS_PORT"] || 6379).to_i,
+        host: redis_host,
+        port: redis_port,
         db: (ENV["TINA4_SESSION_REDIS_DB"] || 0).to_i,
         env: "TINA4_SESSION_REDIS_PREFIX"
       },
       "valkey" => {
         klass: Tina4::SessionHandlers::ValkeyHandler,
-        host: ENV["TINA4_SESSION_VALKEY_HOST"] || "127.0.0.1",
-        port: (ENV["TINA4_SESSION_VALKEY_PORT"] || 6380).to_i,
+        host: valkey_host,
+        port: valkey_port,
         db: (ENV["TINA4_SESSION_VALKEY_DB"] || 0).to_i,
         env: "TINA4_SESSION_VALKEY_PREFIX"
       }
@@ -101,7 +105,7 @@ RSpec.describe "Session key prefix" do
 
   it "session_key_prefix_env_var_names_the_key_on_the_server" do
     backends.each do |name, cfg|
-      next skip("#{name} not reachable at #{cfg[:host]}:#{cfg[:port]}") unless reachable?(cfg[:host], cfg[:port])
+      next skip("[needs:#{name}] #{name} not reachable at #{cfg[:host]}:#{cfg[:port]}") unless reachable?(cfg[:host], cfg[:port])
 
       configured = "itest#{SecureRandom.hex(4)}:"
       ENV[cfg[:env]] = configured
@@ -126,7 +130,7 @@ RSpec.describe "Session key prefix" do
 
   it "session_key_prefix_option_wins_over_the_env_var" do
     backends.each do |name, cfg|
-      next skip("#{name} not reachable at #{cfg[:host]}:#{cfg[:port]}") unless reachable?(cfg[:host], cfg[:port])
+      next skip("[needs:#{name}] #{name} not reachable at #{cfg[:host]}:#{cfg[:port]}") unless reachable?(cfg[:host], cfg[:port])
 
       ENV[cfg[:env]] = "fromenv:"
       explicit = "explicit#{SecureRandom.hex(4)}:"
@@ -149,7 +153,7 @@ RSpec.describe "Session key prefix" do
 
   it "session_key_prefix_defaults_when_nothing_is_set" do
     backends.each do |name, cfg|
-      next skip("#{name} not reachable at #{cfg[:host]}:#{cfg[:port]}") unless reachable?(cfg[:host], cfg[:port])
+      next skip("[needs:#{name}] #{name} not reachable at #{cfg[:host]}:#{cfg[:port]}") unless reachable?(cfg[:host], cfg[:port])
 
       ENV.delete(cfg[:env])
 

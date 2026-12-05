@@ -8,6 +8,7 @@
 
 require "uri"
 require "tmpdir"
+require "rbconfig"
 
 # ── Firebird watchdog: a leaked transaction FAILS a spec instead of hanging it ─
 #
@@ -33,8 +34,9 @@ require "tmpdir"
 module FirebirdWatchdog
   DEFAULT_SECONDS = 20
 
-  def self.with_watchdog(url, seconds: DEFAULT_SECONDS)
+  def self.with_watchdog(url, seconds: DEFAULT_SECONDS, &block)
     return yield if url.to_s.empty?
+    return with_spawned_watchdog(url, seconds, &block) unless Process.respond_to?(:fork) && !Gem.win_platform?
 
     owner = Process.pid
     marker = File.join(Dir.tmpdir, "tina4-fb-watchdog-#{owner}-#{rand(1 << 32)}")
@@ -63,6 +65,36 @@ module FirebirdWatchdog
     File.delete(marker) if marker && File.exist?(marker)
   end
 
+  # Windows has no fork, so the same guard runs as a SPAWNED child (still a
+  # separate process, which is the point: the fb gem never releases the GVL).
+  # The child waits for EOF on its stdin; closing the pipe when the example
+  # finishes is the "done in time" signal, exactly like the forked version.
+  def self.with_spawned_watchdog(url, seconds)
+    owner = Process.pid
+    marker = File.join(Dir.tmpdir, "tina4-fb-watchdog-#{owner}-#{rand(1 << 32)}")
+    script = <<~RUBY
+      require #{__FILE__.inspect}
+      url, owner, seconds, marker = ARGV
+      done = Thread.new { $stdin.read }
+      if done.join(Float(seconds)).nil?
+        File.write(marker, "fired")
+        FirebirdWatchdog.cancel_attachments(url, Integer(owner), Float(seconds))
+      end
+    RUBY
+    child = IO.popen([RbConfig.ruby, "-e", script, url, owner.to_s, seconds.to_s, marker], "w")
+    result = yield
+    child.close # EOF for the child; waits for it to exit
+    child = nil
+    if File.exist?(marker)
+      raise "FirebirdWatchdog: a Firebird call was still blocked after #{seconds}s (a leaked " \
+            "transaction or statement); its attachments were cancelled"
+    end
+    result
+  ensure
+    child&.close
+    File.delete(marker) if marker && File.exist?(marker)
+  end
+
   # Runs in the watchdog child only.
   def self.cancel_attachments(url, owner, seconds)
     require "fb"
@@ -81,8 +113,11 @@ module FirebirdWatchdog
 end
 
 # Tag an example group `firebird_watchdog: true` to guard every example in it.
-RSpec.configure do |config|
-  config.around(:each, :firebird_watchdog) do |example|
-    FirebirdWatchdog.with_watchdog(ENV["TINA4_TEST_FIREBIRD_URL"]) { example.run }
+# (Guarded: the spawned watchdog child loads this file without RSpec.)
+if defined?(RSpec)
+  RSpec.configure do |config|
+    config.around(:each, :firebird_watchdog) do |example|
+      FirebirdWatchdog.with_watchdog(ENV["TINA4_TEST_FIREBIRD_URL"]) { example.run }
+    end
   end
 end

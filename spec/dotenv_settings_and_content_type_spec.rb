@@ -92,7 +92,7 @@ RSpec.describe "Dotenv settings and header Content-Type (ADR-0072)" do
       command = ["bundle", "exec", RbConfig.ruby, "app.rb"]
     end
     log_path = File.join(dir, "server.log")
-    pid = unbundled { spawn(child_env, *command, chdir: dir, out: log_path, err: log_path, pgroup: true) }
+    pid = unbundled { spawn(child_env, *command, chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options) }
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/content-type/detected", timeout: 60)
   end
 

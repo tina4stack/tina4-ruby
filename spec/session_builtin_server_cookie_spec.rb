@@ -73,7 +73,7 @@ module SessionBuiltinServerCookieProbe
 
     child_env = ShutdownProbe.base_env("TINA4_OVERRIDE_CLIENT" => "true", "PROBE_PORT" => port.to_s)
     pid = spawn(child_env, RbConfig.ruby, app_path,
-                chdir: dir, out: log_path, err: log_path, pgroup: true)
+                chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/whoami")
   end
 

@@ -28,15 +28,15 @@ RSpec.describe "Session Handlers" do
   # present. The only gate left is reachability — a provisioned service that is
   # unreachable becomes a hard failure under TINA4_REQUIRE_SERVICES.
 
-  REDIS_HOST  = ENV.fetch("TINA4_REDIS_HOST", "localhost")
-  REDIS_PORT  = ENV.fetch("TINA4_REDIS_PORT", "6379").to_i
-  VALKEY_HOST = ENV.fetch("TINA4_SESSION_VALKEY_HOST", "localhost")
-  VALKEY_PORT = ENV.fetch("TINA4_SESSION_VALKEY_PORT", "6380").to_i
+  # Coordinates from the canonical TINA4_TEST_* names (ADR-0038), CI's default
+  # ports as the fallback only.
+  REDIS_HOST, REDIS_PORT = TestServices.endpoint("REDIS", 6379, "localhost")
+  VALKEY_HOST, VALKEY_PORT = TestServices.endpoint("VALKEY", 6380, "localhost")
   # PREFIXED: a constant inside RSpec.describe is defined on Object (GLOBAL).
   # Bare SESSION_MONGO_URI/HOST/PORT collided with docstore_substitutability_spec and
   # queue_backends_spec, which use DIFFERENT env vars and defaults - so whichever
   # file loaded last silently decided which Mongo all three talked to.
-  SESSION_MONGO_URI  = ENV.fetch("TINA4_MONGO_URI", "mongodb://localhost:27017")
+  SESSION_MONGO_URI  = ENV["TINA4_TEST_MONGO_URI"] || ENV["TINA4_MONGO_URI"] || "mongodb://localhost:27017"
   SESSION_MONGO_HOST = SESSION_MONGO_URI[%r{//([^:/]+)}, 1] || "localhost"
   SESSION_MONGO_PORT = (SESSION_MONGO_URI[%r{//[^:/]+:(\d+)}, 1] || "27017").to_i
 
@@ -203,7 +203,7 @@ RSpec.describe "Session Handlers" do
 
   describe Tina4::SessionHandlers::RedisHandler do
     before(:each) do
-      skip "redis not running" unless self.class.service_reachable?(REDIS_HOST, REDIS_PORT)
+      skip "[needs:redis] redis not running" unless self.class.service_reachable?(REDIS_HOST, REDIS_PORT)
     end
 
     let(:handler) { Tina4::SessionHandlers::RedisHandler.new(host: REDIS_HOST, port: REDIS_PORT) }
@@ -227,7 +227,7 @@ RSpec.describe "Session Handlers" do
 
   describe Tina4::SessionHandlers::MongoHandler do
     before(:each) do
-      skip "mongo not running" unless self.class.service_reachable?(SESSION_MONGO_HOST, SESSION_MONGO_PORT)
+      skip "[needs:mongo] mongo not running" unless self.class.service_reachable?(SESSION_MONGO_HOST, SESSION_MONGO_PORT)
     end
 
     let(:handler) do
@@ -263,7 +263,7 @@ RSpec.describe "Session Handlers" do
 
   describe Tina4::SessionHandlers::ValkeyHandler do
     before(:each) do
-      skip "valkey not running" unless self.class.service_reachable?(VALKEY_HOST, VALKEY_PORT)
+      skip "[needs:valkey] valkey not running" unless self.class.service_reachable?(VALKEY_HOST, VALKEY_PORT)
     end
 
     let(:handler) { Tina4::SessionHandlers::ValkeyHandler.new(host: VALKEY_HOST, port: VALKEY_PORT) }

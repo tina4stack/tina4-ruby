@@ -45,6 +45,7 @@
 # against EVERY framework's file.
 
 require "spec_helper"
+require_relative "support/kafka_live"
 require "socket"
 require "securerandom"
 
@@ -172,6 +173,12 @@ RSpec.describe "Queue priority invariant" do
       # STILL runs the ensure, so assigning this after the guard left `saved`
       # nil and the ensure died with NoMethodError on a machine with no broker.
       saved = ENV.slice("TINA4_RABBITMQ_HOST", "TINA4_RABBITMQ_PORT", "TINA4_KAFKA_BROKERS")
+
+      # Kafka is LAST, so the RabbitMQ refusal above is already proven when this
+      # skips: on Windows the rdkafka client cannot load at all.
+      if backend == "kafka" && Gem.win_platform? && !KafkaLive.client_loadable?
+        skip(KafkaLive.skip_reason)
+      end
 
       unless self.class.reachable?(host, port)
         why = "#{backend} is not reachable at #{host}:#{port}"

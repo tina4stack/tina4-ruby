@@ -60,7 +60,7 @@ RSpec.describe "tina4css served", :slow do
         # child its own, so the spec doesn't depend on what an earlier spec left in ENV.
         "TINA4_SECRET" => "tina4css-served-spec-secret-0123456789abcdef" },
       "bundle", "exec", "ruby", "app.rb",
-      chdir: root, out: log, err: log, pgroup: true
+      chdir: root, out: log, err: log, **ProcessGroup.spawn_options
     )
     deadline = Time.now + 90
     while Time.now < deadline

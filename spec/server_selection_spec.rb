@@ -74,7 +74,7 @@ RSpec.describe "Production server selection", :slow do
       spawn(bundle_env(dir), "bundle", "exec", "ruby", File.expand_path("../exe/tina4ruby", __dir__),
             "serve", "--production",
             "--host", "127.0.0.1", "--port", port.to_s, "--no-browser",
-            chdir: dir, out: log_path, err: log_path, pgroup: true)
+            chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     end
     server = ShutdownProbe::Server.new(pid, port, dir, log_path)
     begin
@@ -82,6 +82,8 @@ RSpec.describe "Production server selection", :slow do
       expect(server.log).to include("(tina4-server)")
       expect(server.log).not_to include("Production server: puma")
 
+      # The selection above is proven everywhere; the graceful exit needs a real TERM.
+      skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable?
       server.signal("TERM")
       expect(server.wait_for_exit(25)&.exitstatus).to eq(0), server.log
     ensure

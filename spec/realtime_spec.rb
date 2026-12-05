@@ -100,12 +100,14 @@ RSpec.describe Tina4::Realtime do
 
     # ── S3Storage against a real S3 server (skipped if unreachable) ──
     #
-    # CI provisions MinIO on localhost:9100 (minioadmin). The zero-dependency
-    # SigV4 client is also proven against Garage and AWS; only a reachable
-    # endpoint is needed, no gem, and nothing is ever mocked.
+    # The endpoint comes from the canonical TINA4_TEST_S3_URL (ADR-0038); CI
+    # provisions MinIO on http://localhost:9100 (minioadmin), the fallback. The
+    # zero-dependency SigV4 client is also proven against Garage and AWS; only a
+    # reachable endpoint is needed, no gem, and nothing is ever mocked.
     context "against a real S3 server" do
-      s3_host = "localhost"
-      s3_port = 9100
+      s3_uri = URI(ENV.fetch("TINA4_TEST_S3_URL", "").strip.then { |v| v.empty? ? "http://localhost:9100" : v })
+      s3_host = s3_uri.host
+      s3_port = s3_uri.port
       s3_bucket = "tina4-rt-test"
 
       reachable = begin
@@ -117,7 +119,7 @@ RSpec.describe Tina4::Realtime do
       end
 
       before do
-        skip "MinIO not reachable at #{s3_host}:#{s3_port} (real S3, never mocked)" unless reachable
+        skip "[needs:s3] MinIO not reachable at #{s3_host}:#{s3_port} (real S3, never mocked)" unless reachable
         ENV["TINA4_STORAGE_BACKEND"] = "s3"
         ENV["TINA4_STORAGE_URL"] = "http://#{s3_host}:#{s3_port}"
         ENV["TINA4_STORAGE_KEY"] = "minioadmin"

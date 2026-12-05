@@ -7,6 +7,7 @@
 
 require "spec_helper"
 require "socket"
+require_relative "support/kafka_live"
 require "json"
 require "timeout"
 
@@ -27,21 +28,8 @@ require "timeout"
 #
 # Mutation proof: remove the `return nil if msg.payload.nil?` guard in
 # KafkaBackend#dequeue and the first example raises TypeError instead of passing.
-def _tombstone_rdkafka_available?
-  require "rdkafka"
-  true
-rescue LoadError
-  false
-end
-
-def _tombstone_kafka_reachable?(host = "localhost", port = 9092)
-  Socket.tcp(host, port, connect_timeout: 1) { true }
-rescue StandardError
-  false
-end
-
 def _tombstone_brokers
-  ENV["TINA4_KAFKA_BROKERS"].to_s.empty? ? "localhost:9092" : ENV["TINA4_KAFKA_BROKERS"]
+  KafkaLive.brokers
 end
 
 # Produce (key, value) pairs with a plain librdkafka producer. value == nil is a
@@ -74,15 +62,7 @@ def _tombstone_mono
 end
 
 RSpec.describe "Kafka tombstone (null-value) record", :kafka do
-  before(:all) do
-    @skip_reason = if !_tombstone_rdkafka_available?
-                     "rdkafka gem not installed"
-                   elsif ENV["TINA4_TEST_KAFKA_URL"].to_s.empty?
-                     "TINA4_TEST_KAFKA_URL not set"
-                   elsif !_tombstone_kafka_reachable?
-                     "Kafka not reachable on localhost:9092"
-                   end
-  end
+  before(:all) { @skip_reason = KafkaLive.skip_reason }
 
   before(:each) do
     skip(@skip_reason) if @skip_reason
@@ -98,7 +78,7 @@ RSpec.describe "Kafka tombstone (null-value) record", :kafka do
       ["live-key", { "event" => "after_tombstone", "n" => 1 }]
     ])
 
-    backend = Tina4::QueueBackends::KafkaBackend.new(group_id: "tina4_rb_tomb_#{suffix}")
+    backend = Tina4::QueueBackends::KafkaBackend.new(brokers: _tombstone_brokers, group_id: "tina4_rb_tomb_#{suffix}")
     delivered = nil
     begin
       # Without the guard this raises TypeError on the tombstone. With it, the
@@ -124,7 +104,7 @@ RSpec.describe "Kafka tombstone (null-value) record", :kafka do
 
     _produce_tombstone_records(topic, [["deleted-key", nil]])
 
-    backend = Tina4::QueueBackends::KafkaBackend.new(group_id: "tina4_rb_tomb_only_#{suffix}")
+    backend = Tina4::QueueBackends::KafkaBackend.new(brokers: _tombstone_brokers, group_id: "tina4_rb_tomb_only_#{suffix}")
     begin
       # One dequeue consumes the tombstone and must return nil, not raise.
       expect(backend.dequeue(topic)).to be_nil

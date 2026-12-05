@@ -3,19 +3,42 @@ source "https://rubygems.org"
 gemspec name: "tina4ruby"
 
 # Optional service-client gems for the live cross-engine / cross-service test
-# suite (#262). mysql2 + tiny_tds compile native extensions against system
-# client libraries (libmysqlclient, FreeTDS); redis is the RESP client the
-# Valkey/Redis SESSION handler hard-requires (`require "redis"`). They live in
-# an OPTIONAL group so a plain `bundle install` on a machine without those libs
-# stays green and the SQLite/PostgreSQL suite still runs. Opt in where the libs
-# exist: CI sets BUNDLE_WITH=databases (and apt-installs the native libs); local
-# dev runs `bundle config set --local with databases`. The specs gate on the
+# suite (#262). tiny_tds compiles against FreeTDS (or ships it precompiled);
+# redis is the RESP client the Valkey/Redis SESSION handler hard-requires
+# (`require "redis"`). They live in an OPTIONAL group so a plain `bundle install`
+# on a machine without those libs stays green and the SQLite/PostgreSQL suite
+# still runs. Opt in where the libs exist: CI sets BUNDLE_WITH=databases:mysql
+# (and apt-installs the native libs); local dev runs
+# `bundle config set --local with "databases:mysql"`. The specs gate on the
 # client being loadable AND the service reachable — they exercise the REAL
-# engine/service when enabled and skip cleanly when the group is absent.
+# engine/service when enabled; under TINA4_REQUIRE_SERVICES a missing client
+# for a promised engine FAILS the run.
 group :databases, optional: true do
-  gem "mysql2", "~> 0.5"
   gem "tiny_tds", "~> 3.4"
   gem "redis", "~> 5.0"
+end
+
+# mysql2 in its OWN optional group, SEPARATE from :databases like :firebird and
+# :odbc: its C extension links against libmysqlclient / MariaDB Connector/C,
+# which Windows (RubyInstaller) does not ship, so in :databases it made the
+# whole group - tiny_tds and redis with it - impossible to install there.
+group :mysql, optional: true do
+  gem "mysql2", "~> 0.5"
+end
+
+# rdkafka (librdkafka binding) for the live Kafka queue backend specs. A
+# DEFAULT group (installed by a plain `bundle install`, so Linux/macOS dev and
+# CI exercise the real Kafka cycle) but a SKIPPABLE one: rdkafka compiles
+# librdkafka from source with mklove, which does not run under RubyInstaller's
+# MSYS2 on Windows, so `bundle install` failed outright there and nothing ran.
+# On such a machine: `bundle config set --local without kafka` (or
+# BUNDLE_WITHOUT=kafka), or point RDKAFKA_EXT_PATH at a prebuilt librdkafka
+# (see plan/windows-test-suite.md). The Kafka specs never vanish when the gem
+# is absent: under TINA4_REQUIRE_SERVICES=1 their [needs:kafka] skip FAILS the
+# run, because kafka is an always-provisioned service. The framework itself
+# requires rdkafka lazily, only for TINA4_QUEUE_BACKEND=kafka (ADR-0067).
+group :kafka do
+  gem "rdkafka", "~> 0.20"
 end
 
 # The Ultipa graph driver (tina4-ultipa, needs the native grpc gem) for the live
