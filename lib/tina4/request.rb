@@ -161,27 +161,36 @@ module Tina4
       TINA4_MAX_UPLOAD_SIZE
     end
 
+    GLOBAL_LIMIT_NAME = "TINA4_MAX_UPLOAD_SIZE"
+    ROUTE_LIMIT_NAME = "the route's max_body_size"
+
+    # [cap, name] for a request's body (ADR-0121): the max_body_size of the
+    # route the dispatcher will reach for +method+ + +path+ (Rack PATH_INFO,
+    # the path it routes on), else TINA4_MAX_UPLOAD_SIZE. The name is what the
+    # 413 says refused it.
+    def self.body_limit_for(method, path)
+      route_limit = Tina4::Router.body_limit(method, path || "/")
+      route_limit.nil? ? [max_upload_size, GLOBAL_LIMIT_NAME] : [route_limit, ROUTE_LIMIT_NAME]
+    end
+
     # Read an IO in bounded chunks, raising PayloadTooLarge the MOMENT the
     # running total exceeds the upload cap, so an over-limit body is refused as
     # it arrives instead of after the whole thing is buffered. Rewinds the input
     # before and after so a later reader (the form parser, form-token extraction)
     # sees the same stream. Parity with the Python/Node per-chunk body readers.
-    def self.read_stream_capped(input, limit = nil)
+    # +limit+ 0 means no body at all (a route's max_body_size may be 0).
+    def self.read_stream_capped(input, limit = nil, limit_name = GLOBAL_LIMIT_NAME)
       return "" unless input
 
       limit = max_upload_size if limit.nil?
       input.rewind if input.respond_to?(:rewind)
       buffer = +""
-      if limit&.positive?
-        while (chunk = input.read(65_536))
-          buffer << chunk
-          if buffer.bytesize > limit
-            raise PayloadTooLarge,
-                  "Request body (#{buffer.bytesize}+ bytes) exceeds TINA4_MAX_UPLOAD_SIZE (#{limit} bytes)"
-          end
+      while (chunk = input.read(65_536))
+        buffer << chunk
+        if buffer.bytesize > limit
+          raise PayloadTooLarge,
+                "Request body (#{buffer.bytesize}+ bytes) exceeds #{limit_name} (#{limit} bytes)"
         end
-      else
-        buffer = input.read || ""
       end
       input.rewind if input.respond_to?(:rewind)
       buffer
@@ -258,14 +267,19 @@ module Tina4
       @content_type = env["CONTENT_TYPE"] || ""
       @path_params = path_params
 
-      # Check upload size limit (DECLARED Content-Length). The running per-chunk
-      # counter in read_stream_capped catches the chunked / under-declared case
-      # this check cannot see.
+      # Check upload size limit (DECLARED Content-Length) against the route's
+      # own max_body_size, else TINA4_MAX_UPLOAD_SIZE (ADR-0121). The running
+      # per-chunk counter in read_stream_capped catches the chunked /
+      # under-declared case this check cannot see. Under a Rack server that
+      # reads the body before the app (Puma) this runs on what it received, and
+      # that server's own limit still applies first (ADR-0121 s4).
       content_length = (env["CONTENT_LENGTH"] || 0).to_i
-      upload_limit = Tina4::Request.max_upload_size
-      if content_length > upload_limit
-        raise PayloadTooLarge,
-          "Request body (#{content_length} bytes) exceeds TINA4_MAX_UPLOAD_SIZE (#{upload_limit} bytes)"
+      if content_length.positive?
+        upload_limit, limit_name = body_limit
+        if content_length > upload_limit
+          raise PayloadTooLarge,
+            "Request body (#{content_length} bytes) exceeds #{limit_name} (#{upload_limit} bytes)"
+        end
       end
 
       # Raw socket peer — NEVER honours X-Forwarded-For, so it can be trusted
@@ -535,13 +549,24 @@ module Tina4
       result
     end
 
+    # [cap, name] for this request's body: the route's max_body_size, else
+    # TINA4_MAX_UPLOAD_SIZE. Looked up once per request.
+    def body_limit
+      @body_limit ||= Tina4::Request.body_limit_for(@method, @raw_path)
+    end
+
+    # Through the capped reader, so a body the declared length did not give
+    # away (chunked under a Rack server that leaves CONTENT_LENGTH unset) still
+    # stops at the cap instead of being read whole. The bytes keep the
+    # encoding a plain input.read gave them (chunked reads come back
+    # ASCII-8BIT).
     def read_body
       input = @env["rack.input"]
       return "" unless input
-      input.rewind if input.respond_to?(:rewind)
-      data = input.read || ""
-      input.rewind if input.respond_to?(:rewind)
-      data
+
+      data = Tina4::Request.read_stream_capped(input, *body_limit)
+      encoding = input.respond_to?(:external_encoding) ? input.external_encoding : nil
+      data.force_encoding(encoding || Encoding.default_external)
     end
 
     # The parsed multipart body, memoised: { fields:, files:, error: } from
@@ -554,7 +579,7 @@ module Tina4
     def multipart_parsed
       return @multipart_parsed if defined?(@multipart_parsed)
 
-      body = Tina4::Request.read_stream_capped(@env["rack.input"])
+      body = Tina4::Request.read_stream_capped(@env["rack.input"], *body_limit)
       @multipart_parsed =
         if body.nil? || body.empty?
           nil

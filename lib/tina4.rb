@@ -776,35 +776,45 @@ module Tina4
     # DSL methods for route registration
     # GET is public by default (matching tina4_python behavior)
     # POST/PUT/PATCH/DELETE are secured by default — use auth: false to make public
-    def get(path, auth: nil, swagger_meta: {}, &block)
+    # max_body_size: caps the route's request body in bytes, in place of
+    # TINA4_MAX_UPLOAD_SIZE (ADR-0121); the same as chaining .max_body_size(n).
+    def get(path, auth: nil, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = auth == false ? nil : auth
-      Tina4::Router.add("GET", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("GET", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                            max_body_size: max_body_size)
     end
 
-    def post(path, auth: :default, swagger_meta: {}, &block)
+    def post(path, auth: :default, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = resolve_auth(auth)
-      Tina4::Router.add("POST", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("POST", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                             max_body_size: max_body_size)
     end
 
-    def put(path, auth: :default, swagger_meta: {}, &block)
+    def put(path, auth: :default, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = resolve_auth(auth)
-      Tina4::Router.add("PUT", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("PUT", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                            max_body_size: max_body_size)
     end
 
-    def patch(path, auth: :default, swagger_meta: {}, &block)
+    def patch(path, auth: :default, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = resolve_auth(auth)
-      Tina4::Router.add("PATCH", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("PATCH", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                              max_body_size: max_body_size)
     end
 
-    def delete(path, auth: :default, swagger_meta: {}, &block)
+    def delete(path, auth: :default, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = resolve_auth(auth)
-      Tina4::Router.add("DELETE", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("DELETE", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                               max_body_size: max_body_size)
     end
 
-    def any(path, auth: false, swagger_meta: {}, &block)
+    def any(path, auth: false, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = resolve_auth(auth)
+      # Checked once up front, so a bad value registers none of the five.
+      Tina4::Route.valid_body_limit(max_body_size) unless max_body_size.equal?(Tina4::Route::NO_BODY_LIMIT)
       %w[GET POST PUT PATCH DELETE].each do |method|
-        Tina4::Router.add(method, path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+        Tina4::Router.add(method, path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                               max_body_size: max_body_size)
       end
     end
 
@@ -813,29 +823,34 @@ module Tina4
     end
 
     # Explicit secure variants (always secured, regardless of HTTP method)
-    def secure_get(path, auth: nil, swagger_meta: {}, &block)
+    def secure_get(path, auth: nil, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = auth || Tina4::Auth.default_secure_auth
-      Tina4::Router.add("GET", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("GET", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                            max_body_size: max_body_size)
     end
 
-    def secure_post(path, auth: nil, swagger_meta: {}, &block)
+    def secure_post(path, auth: nil, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = auth || Tina4::Auth.default_secure_auth
-      Tina4::Router.add("POST", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("POST", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                             max_body_size: max_body_size)
     end
 
-    def secure_put(path, auth: nil, swagger_meta: {}, &block)
+    def secure_put(path, auth: nil, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = auth || Tina4::Auth.default_secure_auth
-      Tina4::Router.add("PUT", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("PUT", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                            max_body_size: max_body_size)
     end
 
-    def secure_patch(path, auth: nil, swagger_meta: {}, &block)
+    def secure_patch(path, auth: nil, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = auth || Tina4::Auth.default_secure_auth
-      Tina4::Router.add("PATCH", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("PATCH", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                              max_body_size: max_body_size)
     end
 
-    def secure_delete(path, auth: nil, swagger_meta: {}, &block)
+    def secure_delete(path, auth: nil, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = auth || Tina4::Auth.default_secure_auth
-      Tina4::Router.add("DELETE", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta)
+      Tina4::Router.add("DELETE", path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
+                                               max_body_size: max_body_size)
     end
 
     # Route groups

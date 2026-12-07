@@ -21,6 +21,7 @@ end
 Gotchas an agent most needs:
 
 - GET routes are public; POST, PUT, PATCH and DELETE require a bearer token (or form token) by default. Chain `.no_auth` to open a write route and `.secure` to protect a GET.
+- `TINA4_MAX_UPLOAD_SIZE` caps every request body; chain `.max_body_size(n)` (or pass `max_body_size: n`) to give one route its own cap in bytes, up or down. It is applied before the auth gate.
 - Path placeholders use `{id}` (not `:id`); a typed placeholder such as `{id:int}` converts the value. `request.params` accepts string or symbol keys.
 - `response.json(data, status)` and `response.render("page.twig", data)` are the usual returns.
 - The entry point is `app.rb`: `require "tina4ruby"` then `Tina4.run!(__dir__)`. The gem was renamed from `tina4` to `tina4ruby`; the namespace is still `Tina4::`.
