@@ -592,56 +592,28 @@ module Tina4
         end
         route
       end
-      # Convenience registration methods
-      def get(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("GET", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
-      end
-
-      def post(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("POST", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
-      end
-
-      def put(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("PUT", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
-      end
-
-      def patch(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("PATCH", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
-      end
-
-      def delete(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("DELETE", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
-      end
-
-      def any(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("ANY", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
-      end
-
-      # Register an explicit HEAD route. By default the framework auto-handles
+      # Convenience registration methods: get, post, put, patch, delete, any,
+      # head and options, each `verb(path, middleware: [], swagger_meta: {},
+      # template: nil, max_body_size: n, &block)` -> the registered Route.
+      #
+      # head: an explicit HEAD route. By default the framework auto-handles
       # HEAD by falling back to the GET route and stripping the body
       # (RFC 9110 §9.3.2). Use this only when you need a HEAD handler that
       # does something different from GET — e.g. cheaper existence-check
       # logic, custom validator headers without the cost of building the body.
       # The framework still strips the response body for you on the way out.
-      def head(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("HEAD", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
-      end
-
-      # Register an explicit OPTIONS route. By default the framework auto-
+      #
+      # options: an explicit OPTIONS route. By default the framework auto-
       # handles OPTIONS by building an Allow header from every method
       # registered for the path and returning 204 (RFC 9110 §9.3.7). Use
       # this to take over that behaviour — e.g. to return a richer OPTIONS
       # payload describing the resource.
-      def options(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: Route::NO_BODY_LIMIT, &block)
-        add("OPTIONS", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template,
-                                  max_body_size: max_body_size)
+      %w[get post put patch delete any head options].each do |verb|
+        define_method(verb) do |path, middleware: [], swagger_meta: {}, template: nil,
+                                max_body_size: Route::NO_BODY_LIMIT, &block|
+          add(verb.upcase, path, block, middleware: middleware, swagger_meta: swagger_meta,
+                                        template: template, max_body_size: max_body_size)
+        end
       end
 
       def find_route(method, path)
