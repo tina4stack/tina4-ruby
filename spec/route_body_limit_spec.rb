@@ -278,6 +278,9 @@ RSpec.describe "Per-route request body limit (ADR-0121)", :slow do
         # Found the way the dispatcher finds it: the parameter route, with an
         # encoded segment and a query string, is still the route that sets the cap.
         expect_served(probe.send_body(port, "PUT", "/files/a%20b?x=1", global * 8), global * 8)
+        # A literal route with a query string: the query is not part of the
+        # path the dispatcher matches, so it must not cost the route its cap.
+        expect_served(probe.send_body(port, "POST", "/upload?name=a.bin", global * 4), global * 4)
       end
 
       it "a route refuses a declared body over its own limit before reading it" do
@@ -286,6 +289,10 @@ RSpec.describe "Per-route request body limit (ADR-0121)", :slow do
           expect_refusal(probe.send_head_only(port, "POST", "/upload", upload + 1),
                          probe.route_refusal(upload + 1, upload))
           expect_refusal(probe.send_head_only(port, "POST", "/tiny", 1_000_000),
+                         probe.route_refusal(1_000_000, tiny))
+          # The route is found from the head the way the dispatcher finds it:
+          # a query string does not hide it.
+          expect_refusal(probe.send_head_only(port, "POST", "/tiny?q=1", 1_000_000),
                          probe.route_refusal(1_000_000, tiny))
         else
           # Puma reads the whole body before it calls the app, so the head alone
@@ -296,6 +303,7 @@ RSpec.describe "Per-route request body limit (ADR-0121)", :slow do
           expect_refusal(probe.send_body(port, "POST", "/upload", upload + 1),
                          probe.route_refusal(upload + 1, upload))
           expect_refusal(probe.send_body(port, "POST", "/tiny", 1000), probe.route_refusal(1000, tiny))
+          expect_refusal(probe.send_body(port, "POST", "/tiny?q=1", 1000), probe.route_refusal(1000, tiny))
         end
       end
 
