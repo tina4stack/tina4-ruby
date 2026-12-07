@@ -35,6 +35,17 @@ Central decision: `tina4-documentation/plan/v3/decisions/ADR-0121.md`; invariant
       now through the capped reader
 
 ## Commits
-- (see PR)
+- a1ce5b4 router: let a route set its own request body limit
+- 689ab47 router: prove the head lookup ignores the query string
+- 255d678 router: register the eight verbs from one loop
+- this commit: plan ticked
 
-## Status: In Progress
+## Verification
+- `spec/route_body_limit_spec.rb`: 20 examples, 0 failures, 0 pending
+- full suite (Windows 11, HOME isolated, no lab services): origin/v3 804dfaa 9651 examples / 71 failures /
+  783 pending; this branch 9671 / 77 / 776. The 6-failure gap is `spec/session_store_logins_spec.rb` (7 Mongo
+  examples that ran into a loopback Mongo that went away mid-run, `NoServerAvailable`; pending on the base) less
+  one base-only `docs_spec` timing flake. Re-run in isolation on both trees: 27 examples, 0 failures, 7 pending each.
+- mutation proof: 9 mutants, all red (table in the PR)
+
+## Status: Complete
