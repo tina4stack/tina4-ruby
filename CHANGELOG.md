@@ -31,6 +31,7 @@ A handler now builds one response object; nothing reaches the socket until the a
 - `response.call(bytes)` after `response.header("Content-Type", "image/png")` keeps the declared type (ADR-0072); it fell back to `application/octet-stream`.
 - Static files keep their own content types (Feature 41); the ADR-0050 table applies to `response.file`.
 - Fixed: a model inside a structure handed to `JSON.generate` (or `[model].to_json`) raised `ArgumentError`, because `ORM#to_json` did not take the `JSON::State` Ruby passes.
+- The customer feedback relay (`POST /__feedback/api/turn`) forwards the agent's reply as it came: its status, its Content-Type and its exact bytes. It used to parse the reply and write it again, which changed spacing, key order and integers past 2^53, and under strict JSON would have turned some replies into a 500. A reply with a status outside 200-599 or an unusable Content-Type is a 502.
 
 ### Changed
 

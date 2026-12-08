@@ -176,18 +176,7 @@ module Tina4
           req["Content-Type"] = "application/json"
           req.body = JSON.generate(forward_body)
           resp = Net::HTTP.start(uri.host, uri.port, open_timeout: 5, read_timeout: 60) { |h| h.request(req) }
-          parsed = begin
-            Tina4.parse_json(resp.body.to_s)
-          rescue JSON::ParserError
-            nil
-          end
-          status_code = resp.code.to_i
-          status_code = 200 if status_code.zero?
-          if parsed
-            json_response(parsed, status_code)
-          else
-            [status_code, { "content-type" => "text/plain; charset=utf-8" }, [resp.body.to_s]]
-          end
+          relay_reply(resp)
         rescue StandardError => e
           json_response({
             error: "agent unreachable",
@@ -305,9 +294,28 @@ module Tina4
         nil
       end
 
+      # A relay forwards what the agent sent (ADR-0050): its status, its
+      # Content-Type and its exact bytes, through the builder. Parsing and
+      # re-writing the reply would change big integers, spacing and key order,
+      # and a value strict JSON refuses would become a 500. A status the
+      # builder cannot send, or an unusable Content-Type, is the agent's fault:
+      # 502, never a guess.
+      def relay_reply(resp)
+        status = resp.code.to_i
+        type = resp["content-type"]
+        unless (200..599).cover?(status)
+          return json_response({ error: "agent answered an invalid status", detail: resp.code.to_s }, 502)
+        end
+
+        begin
+          Tina4::Response.new.binary(resp.body.to_s.b, status, content_type: type).to_rack
+        rescue ArgumentError
+          json_response({ error: "agent answered an invalid Content-Type" }, 502)
+        end
+      end
+
       def json_response(data, status = 200)
-        [status, { "content-type" => "application/json; charset=utf-8" },
-         [JSON.generate(data)]]
+        Tina4::Response.new.json(data, status).to_rack
       end
     end
   end

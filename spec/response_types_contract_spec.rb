@@ -156,17 +156,19 @@ module ResponseTypesContract
     [big, ten]
   end
 
-  def boot(server_kind)
+  def boot(server_kind, extra_env = {})
     dir = SpecTmpdir.create("tina4-response-types-#{server_kind}")
     write_project(dir)
     big, ten = write_files(dir)
     port = ShutdownProbe.free_port
     log_path = File.join(dir, "server.log")
     child_env = ShutdownProbe.base_env(
-      "TINA4_OVERRIDE_CLIENT" => "true", "TINA4_SUPPRESS" => "true",
-      "TINA4_LOG_OUTPUT" => "stdout", "TINA4_LOG_LEVEL" => "INFO",
-      "TINA4_REQUEST_TIMEOUT" => "30",
-      "PROBE_PORT" => port.to_s, "RT_BIG_FILE" => big, "RT_TEN_BYTE_FILE" => ten
+      {
+        "TINA4_OVERRIDE_CLIENT" => "true", "TINA4_SUPPRESS" => "true",
+        "TINA4_LOG_OUTPUT" => "stdout", "TINA4_LOG_LEVEL" => "INFO",
+        "TINA4_REQUEST_TIMEOUT" => "30",
+        "PROBE_PORT" => port.to_s, "RT_BIG_FILE" => big, "RT_TEN_BYTE_FILE" => ten
+      }.merge(extra_env)
     )
     script = server_kind == "puma" ? "puma_launcher.rb" : "app.rb"
     pid = spawn(child_env, RbConfig.ruby, File.join(dir, script),
@@ -174,7 +176,64 @@ module ResponseTypesContract
     ShutdownProbe::Server.new(pid, port, dir, log_path).wait_until_serving!("/ping", timeout: 60)
   end
 
+  # ── a real loopback stand-in for the feedback agent ────────────────
+
+  # What the agent answers, byte for byte: a 202, a Content-Type with a
+  # parameter, a key order that is not sorted, uneven spacing and an integer
+  # past 2^53. Any parse-and-rewrite on the way back changes at least one.
+  AGENT_REPLY = %({"z": 1,   "n" :9007199254740993}\n)
+  AGENT_TYPE = "application/json; charset=utf-8"
+  AGENT_STATUS = 202
+  FEEDBACK_USER = "relay@example.com"
+
+  # A real TCPServer on 127.0.0.1 that reads each request (head and
+  # Content-Length body), records the body and writes AGENT_REPLY.
+  def start_agent
+    listener = TCPServer.new("127.0.0.1", 0)
+    seen = []
+    thread = Thread.new do
+      loop do
+        client = listener.accept
+        head = +"".b
+        head << client.readpartial(4096) until head.include?("\r\n\r\n".b)
+        head, body = head.split("\r\n\r\n".b, 2)
+        length = head[/^content-length:\s*(\d+)/i, 1].to_i
+        body << client.read(length - body.bytesize) while body.bytesize < length
+        seen << body
+        client.write("HTTP/1.1 #{AGENT_STATUS} Accepted\r\nContent-Type: #{AGENT_TYPE}\r\n" \
+                     "Content-Length: #{AGENT_REPLY.bytesize}\r\nConnection: close\r\n\r\n#{AGENT_REPLY}")
+        client.close
+      rescue IOError, SystemCallError
+        break if listener.closed?
+      end
+    end
+    { listener: listener, thread: thread, seen: seen, port: listener.addr[1] }
+  end
+
+  def stop_agent(agent)
+    return unless agent
+
+    agent[:listener].close
+    agent[:thread].join(2)
+  end
+
+  # The feedback route answers only a whitelisted, identified user with the
+  # feature switched on, and forwards to TINA4_SUPERVISOR_URL.
+  def feedback_env(agent_port)
+    { "TINA4_ENABLE_FEEDBACK" => "true", "TINA4_FEEDBACK_WHITELIST" => FEEDBACK_USER,
+      "TINA4_FEEDBACK_DEV_USER" => FEEDBACK_USER, "TINA4_SUPERVISOR_URL" => "http://127.0.0.1:#{agent_port}" }
+  end
+
   # ── raw HTTP over a real socket ─────────────────────────────────────
+
+  def post_json(port, path, json, timeout: 20)
+    sock = Socket.tcp("127.0.0.1", port, connect_timeout: 5)
+    sock.write("POST #{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" \
+               "Content-Length: #{json.bytesize}\r\nConnection: close\r\n\r\n#{json}")
+    parse(read_all(sock, timeout))
+  ensure
+    sock&.close
+  end
 
   def request(port, method, path, accept: "*/*", timeout: 20)
     sock = Socket.tcp("127.0.0.1", port, connect_timeout: 5)
@@ -301,8 +360,14 @@ RSpec.describe "Response types contract (ADR-0050, feature 30)" do
   # ── wire cases, on both servers ───────────────────────────────────────
   %w[builtin puma].each do |server_kind|
     describe "on the #{server_kind} server (real socket)", :slow do
-      before(:all) { @server = ResponseTypesContract.boot(server_kind) }
-      after(:all) { @server&.destroy! }
+      before(:all) do
+        @agent = ResponseTypesContract.start_agent
+        @server = ResponseTypesContract.boot(server_kind, ResponseTypesContract.feedback_env(@agent[:port]))
+      end
+      after(:all) do
+        @server&.destroy!
+        ResponseTypesContract.stop_agent(@agent)
+      end
 
       let(:port) { @server.port }
 
@@ -492,6 +557,19 @@ RSpec.describe "Response types contract (ADR-0050, feature 30)" do
         response = get("/rt/wire-text", accept: "text/x-probe")
         expect_status(response, 200)
         expect(JSON.parse(response[:body])).to eq("accept" => "text/x-probe", "host" => "127.0.0.1", "peer" => "127.0.0.1")
+      end
+
+      # Ruby regression, not a fixture case: a relay forwards what upstream
+      # sent. The feedback turn hands the agent's reply on with its status,
+      # its Content-Type and its exact bytes. Parsing and re-writing it would
+      # change the spacing, the key order and the big integer, and a value
+      # strict JSON refuses would become a 500.
+      it "the feedback relay forwards the agent's reply untouched" do
+        response = rt.post_json(port, "/__feedback/api/turn", '{"message":"hi","sender":"spoof@example.com"}')
+        expect_status(response, rt::AGENT_STATUS)
+        expect(rt.header(response, "Content-Type")).to eq(rt::AGENT_TYPE)
+        expect(response[:body]).to eq(rt::AGENT_REPLY.b)
+        expect(JSON.parse(@agent[:seen].last)).to include("message" => "hi", "sender" => rt::FEEDBACK_USER)
       end
 
       it "RT-F07 a large file streams under a memory ceiling" do

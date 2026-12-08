@@ -26,8 +26,8 @@ with the owner's 2026-12-08 amendments, and feature packet `030-response-types.m
       response_body.rb / response_json_values.rb splits keep every new file clean
 - [x] CHANGELOG, CLAUDE.md, llms.txt with migration lines
 - [x] Stale specs updated, each listed in the PR with its reason
-- [x] Mutation proof for every invariant (17 witnesses, all red, files restored byte for byte)
-- [ ] Full suite at HEAD vs origin/v3 baseline, isolated HOME/USERPROFILE
+- [x] Mutation proof for every invariant (17 witnesses, the WireText regression and 2 relay mutations: 20 of 20 red, files restored byte for byte)
+- [x] Full suite at HEAD vs origin/v3 baseline, isolated HOME/USERPROFILE (no new failure or pending of ours; see PR)
 
 ## Parity
 Python leads; this is the Ruby port. Ruby-specific mappings (reported, not bent):
@@ -47,9 +47,14 @@ Python leads; this is the Ruby port. Ruby-specific mappings (reported, not bent)
 - [x] Request headers/cookies/remote_ip arrived ASCII-8BIT, so strict JSON sent them as base64: Tina4::WireText makes them UTF-8 (regression on both servers in the contract spec, proven by mutation)
 - [x] call(bytes) ignored a Content-Type set with header() (ADR-0072)
 - [x] Static serving had been switched to the ADR-0050 table; restored its own (file() is not a static helper)
+- [x] Feedback relay (`/__feedback/api/turn`) parsed the agent's reply and re-sent it as JSON: now forwards status, Content-Type and bytes untouched (contract-spec regression on both servers, proven by 2 mutations). Swept lib/tina4: no other parse-then-resend relay (version check, gem search and the plan AI step build their own payloads)
 
 ## Commits
 - response: buffer one response with strict JSON and explicit types (ADR-0050)
+- response: update specs that pinned the sniff, csv and to_rack send
+- response: keep request text as text and a declared type on bytes
+- response: keep middleware.rb line endings and the static-table note true
+- response: forward the feedback relay body untouched
 
 ## Status
-Implementation and contract spec green (88/88) on both servers; suite comparison pending.
+Contract spec 92/92 on both servers; mutation 20/20 red; full suite compared with the origin/v3 baseline; metrics gate green.
