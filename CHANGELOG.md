@@ -27,6 +27,9 @@ A handler now builds one response object; nothing reaches the socket until the a
 - **Removed `response.add_cors_headers(...)`**. CORS is the CORS middleware's job: set `TINA4_CORS_ORIGINS` (and `TINA4_CORS_METHODS`, `TINA4_CORS_HEADERS`, `TINA4_CORS_CREDENTIALS`) in `.env`.
 - The framework's own routes that relied on the old guess now say what they send: the live-block fragment route uses `response.html` and `response.text`.
 - Fixed: an anonymous `Class.new(Tina4::ORM)` with `table_name "x"` raised `NoMethodError` when the table name was read.
+- `request.headers`, `request.cookies`, `request.remote_ip` and `request.ip` are UTF-8 text on both servers (the parsers hand them over as bytes), so `response.json({ agent: request.headers["user-agent"] })` sends the text, not base64. `request.env` stays exactly as the server gave it.
+- `response.call(bytes)` after `response.header("Content-Type", "image/png")` keeps the declared type (ADR-0072); it fell back to `application/octet-stream`.
+- Static files keep their own content types (Feature 41); the ADR-0050 table applies to `response.file`.
 - Fixed: a model inside a structure handed to `JSON.generate` (or `[model].to_json`) raised `ArgumentError`, because `ORM#to_json` did not take the `JSON::State` Ruby passes.
 
 ### Changed

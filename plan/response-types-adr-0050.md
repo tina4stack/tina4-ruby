@@ -25,8 +25,8 @@ with the owner's 2026-12-08 amendments, and feature packet `030-response-types.m
 - [x] Metrics gate green: response.rb under 500 lines (Frond registry moved out),
       response_body.rb / response_json_values.rb splits keep every new file clean
 - [x] CHANGELOG, CLAUDE.md, llms.txt with migration lines
-- [ ] Stale specs updated, each listed in the PR with its reason
-- [ ] Mutation proof for every invariant
+- [x] Stale specs updated, each listed in the PR with its reason
+- [x] Mutation proof for every invariant (17 witnesses, all red, files restored byte for byte)
 - [ ] Full suite at HEAD vs origin/v3 baseline, isolated HOME/USERPROFILE
 
 ## Parity
@@ -42,6 +42,11 @@ Python leads; this is the Ruby port. Ruby-specific mappings (reported, not bent)
 - [x] Windows `File::NONBLOCK` is 1 (O_WRONLY): never added to the open flags there
 - [x] Puma wrote `Content-Length: 0` on 205/304 from an Array body
 - [x] `ORM#to_json` refused the `JSON::State` argument: a model nested in `JSON.generate` raised ArgumentError (pre-existing on v3; regression in spec/orm_spec.rb)
+
+## Bugs found by the full suite
+- [x] Request headers/cookies/remote_ip arrived ASCII-8BIT, so strict JSON sent them as base64: Tina4::WireText makes them UTF-8 (regression on both servers in the contract spec, proven by mutation)
+- [x] call(bytes) ignored a Content-Type set with header() (ADR-0072)
+- [x] Static serving had been switched to the ADR-0050 table; restored its own (file() is not a static helper)
 
 ## Commits
 - response: buffer one response with strict JSON and explicit types (ADR-0050)

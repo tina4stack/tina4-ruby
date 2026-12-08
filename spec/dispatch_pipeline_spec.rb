@@ -58,8 +58,11 @@ RSpec.describe "Dispatch pipeline contract" do
     # auth_handler 403, a pre-match refusal, a 404 and a static file are all
     # produced outside the post-match pass that runs SecurityHeadersMiddleware
     # (spec/security_headers_on_refusals_spec.rb).
-    expect(Tina4::DispatchPipeline::ALWAYS_STAGES).to eq(%i[compress_and_tag conditional_get head_strip apply_cors
-                                                             security_headers])
+    # bodyless_status (ADR-0050) runs after conditional_get - which can make a
+    # 304 - and before head_strip: a 204/205/304 leaves with no body and no
+    # representation fields on every branch, static and swagger included.
+    expect(Tina4::DispatchPipeline::ALWAYS_STAGES).to eq(%i[compress_and_tag conditional_get bodyless_status
+                                                             head_strip apply_cors security_headers])
     expect(Tina4::DispatchPipeline::RESPONSE_STAGES).to eq(%i[
       dev_inspector_capture
       request_log

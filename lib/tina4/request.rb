@@ -12,6 +12,7 @@ require "stringio"
 require_relative "parse_json"
 require_relative "form_parser"
 require_relative "route_path"
+require_relative "wire_text"
 
 module Tina4
   # A Hash subclass that supports indifferent access (both string and symbol keys).
@@ -285,8 +286,8 @@ module Tina4
       # Raw socket peer — NEVER honours X-Forwarded-For, so it can be trusted
       # for security decisions. Resolved BEFORE @ip: the peer decides whether
       # the forwarding headers may be believed at all.
-      @remote_ip = (env["REMOTE_ADDR"] || "").to_s
-      @ip = extract_client_ip
+      @remote_ip = Tina4::WireText.utf8((env["REMOTE_ADDR"] || "").to_s)
+      @ip = Tina4::WireText.utf8(extract_client_ip)
 
       # Lazy-initialized fields (nil = not yet computed)
       @headers = nil
@@ -526,19 +527,19 @@ module Tina4
           # headers["Content-Type"] and the legacy headers["content_type"]
           # via the `header()` helper resolve to the same value. The
           # CaseInsensitiveHash handles the case-insensitive part.
-          h[key[5..-1].tr("_", "-").downcase] = value
+          h[key[5..-1].tr("_", "-").downcase] = Tina4::WireText.utf8(value)
         end
       end
       # CONTENT_TYPE / CONTENT_LENGTH live at the top level of the Rack
       # env (no HTTP_ prefix per the Rack spec) — surface them too so
       # request.headers["Content-Type"] works for POST bodies.
-      h["content-type"] = @env["CONTENT_TYPE"] if @env["CONTENT_TYPE"] && !@env["CONTENT_TYPE"].empty?
-      h["content-length"] = @env["CONTENT_LENGTH"] if @env["CONTENT_LENGTH"] && !@env["CONTENT_LENGTH"].to_s.empty?
+      h["content-type"] = Tina4::WireText.utf8(@env["CONTENT_TYPE"]) if @env["CONTENT_TYPE"] && !@env["CONTENT_TYPE"].empty?
+      h["content-length"] = Tina4::WireText.utf8(@env["CONTENT_LENGTH"].to_s) if @env["CONTENT_LENGTH"] && !@env["CONTENT_LENGTH"].to_s.empty?
       h
     end
 
     def parse_cookies
-      cookie_str = @env["HTTP_COOKIE"]
+      cookie_str = Tina4::WireText.utf8(@env["HTTP_COOKIE"])
       return {} unless cookie_str && !cookie_str.empty?
 
       result = {}

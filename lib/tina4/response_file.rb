@@ -32,6 +32,24 @@ module Tina4
       ".wasm" => "application/wasm"
     }.freeze
 
+    # Static assets (Feature 41) keep their own table; Response::MIME_TYPES
+    # names it. Not used by Response#file.
+    STATIC_MIME_TYPES = {
+      ".html" => "text/html", ".htm" => "text/html",
+      ".css" => "text/css", ".js" => "application/javascript",
+      ".json" => "application/json", ".xml" => "application/xml",
+      ".txt" => "text/plain", ".csv" => "text/csv",
+      ".png" => "image/png", ".jpg" => "image/jpeg",
+      ".jpeg" => "image/jpeg", ".gif" => "image/gif",
+      ".svg" => "image/svg+xml", ".ico" => "image/x-icon",
+      ".webp" => "image/webp", ".pdf" => "application/pdf",
+      ".zip" => "application/zip", ".woff" => "font/woff",
+      ".woff2" => "font/woff2", ".ttf" => "font/ttf",
+      ".eot" => "application/vnd.ms-fontobject",
+      ".mp3" => "audio/mpeg", ".mp4" => "video/mp4",
+      ".webm" => "video/webm"
+    }.freeze
+
     OCTET_STREAM = "application/octet-stream"
     MEDIA_TYPE = %r{\A[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*(\s*;.*)?\z}
     CONTROL = /[\x00-\x1f\x7f]/

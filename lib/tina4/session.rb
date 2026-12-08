@@ -8,6 +8,7 @@
 require "securerandom"
 require "json"
 require "digest"
+require_relative "wire_text"
 
 module Tina4
   class Session
@@ -536,7 +537,8 @@ module Tina4
     # every caller funnels through #adopt_or_mint, which is where the value is
     # judged.
     def extract_session_id(env)
-      cookie_str = env["HTTP_COOKIE"] || ""
+      # Text, not the parser's bytes: the id is read back in responses.
+      cookie_str = Tina4::WireText.utf8(env["HTTP_COOKIE"] || "")
       cookie_str.split(";").each do |pair|
         key, value = pair.strip.split("=", 2)
         return value if key == @options[:cookie_name]

@@ -111,6 +111,10 @@ module ResponseTypesContract
 
       Tina4.get("/rt/f07") { |_request, response| response.file(ENV.fetch("RT_BIG_FILE")) }
       Tina4.get("/rt/f13") { |_request, response| response.file(ENV.fetch("RT_TEN_BYTE_FILE")) }
+      Tina4.get("/rt/wire-text") do |request, response|
+        response.json({ "accept" => request.headers["accept"], "host" => request.headers["host"],
+                        "peer" => request.remote_ip })
+      end
     RUBY
   end
 
@@ -479,6 +483,15 @@ RSpec.describe "Response types contract (ADR-0050, feature 30)" do
         expect(response[:body]).to eq("")
         get_response = get("/rt/f13")
         expect(get_response[:body]).to eq("0123456789")
+      end
+
+      # Ruby regression, not a fixture case: a request's own text (headers, the
+      # peer address) reaches JSON as text on both servers. The parsers hand
+      # these over ASCII-8BIT, and a binary String is base64 in JSON.
+      it "request headers and the peer address are text in JSON" do
+        response = get("/rt/wire-text", accept: "text/x-probe")
+        expect_status(response, 200)
+        expect(JSON.parse(response[:body])).to eq("accept" => "text/x-probe", "host" => "127.0.0.1", "peer" => "127.0.0.1")
       end
 
       it "RT-F07 a large file streams under a memory ceiling" do

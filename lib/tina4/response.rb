@@ -30,7 +30,9 @@ module Tina4
   #
   # An omitted status keeps the current one; a status is an Integer 200-599.
   class Response
-    MIME_TYPES = Tina4::ResponseFile::MIME_TYPES
+    # Static-file types (Feature 41, served by RackApp), unchanged. Response#file
+    # uses the ADR-0050 table, Tina4::ResponseFile::MIME_TYPES.
+    MIME_TYPES = Tina4::ResponseFile::STATIC_MIME_TYPES
 
     JSON_CONTENT_TYPE = "application/json"
     HTML_CONTENT_TYPE = "text/html; charset=utf-8"
@@ -131,10 +133,12 @@ module Tina4
         @status_code = code if code
         return self
       end
-      return binary(data, code) if data.is_a?(String) && data.encoding == Encoding::BINARY
+      # A Content-Type set with header() is THE Content-Type (ADR-0072).
+      declared = @content_type_from_header ? @headers["content-type"] : nil
+      return binary(data, code, content_type: declared) if data.is_a?(String) && data.encoding == Encoding::BINARY
 
       body = data.is_a?(String) ? data : Tina4::ResponseJson.generate(data)
-      represent(body, @content_type_from_header ? @headers["content-type"] : default_type(data))
+      represent(body, declared || default_type(data))
       @status_code = code if code
       self
     end
