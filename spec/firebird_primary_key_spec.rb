@@ -83,7 +83,7 @@ RSpec.describe "Firebird primary-key position", :firebird do
   end
 
   let(:db) { Tina4::Database.new(@url, username: "SYSDBA", password: "masterkey") }
-  let(:tables) { %w[pk_order_probe pk_single_probe] }
+  let(:tables) { %w[pk_order_probe pk_single_probe pk_table_order_probe] }
 
   def drop_probes
     tables.each do |table|
@@ -105,6 +105,7 @@ RSpec.describe "Firebird primary-key position", :firebird do
       ")"
     )
     db.execute("CREATE TABLE pk_single_probe (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(20))")
+    db.execute("CREATE TABLE pk_table_order_probe (x INTEGER NOT NULL, y INTEGER NOT NULL, PRIMARY KEY (x, y))")
     example.run
   ensure
     drop_probes
@@ -125,6 +126,10 @@ RSpec.describe "Firebird primary-key position", :firebird do
 
   it "returns a composite key in declared order, not table-column order" do
     expect(db.primary_key("pk_order_probe").map(&:downcase)).to eq(%w[b a])
+  end
+
+  it "returns a composite key declared in table order in that order" do
+    expect(db.primary_key("pk_table_order_probe").map(&:downcase)).to eq(%w[x y])
   end
 
   it "reports a single-column key at position 1 and a plain column at nil" do
