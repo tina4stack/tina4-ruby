@@ -38,6 +38,14 @@ PHP fixes tina4-php#468 / #469.
 - [ ] Node `hasOne` / `belongsTo` append `LIMIT 1` (tina4-nodejs `baseModel.ts`): check on Firebird / MSSQL
 
 ## Commits
-- (filled in when the PR lands)
+- 09aab51  database: bind binary Postgres params as bytea and read MSSQL (MAX) whole
+- 40fc02f  spec: name the MySQL bare-select column binary (CI MySQL types a bare `SELECT ?` by the connection charset)
+- PR: https://github.com/tina4stack/tina4-ruby/pull/237
 
-## Status: In Progress
+## Verification
+- Lab (Windows, Ruby 3.3.10; PostgreSQL 16, MSSQL 2022, Firebird 5.0.2): spec green; MySQL not loadable here (mysql2 native ext)
+- CI at 40fc02f: 9836 examples, 0 failures, 120 pending (v3 ed8a720: 9789 / 0 / 109; +47 examples, +11 pending = this spec's Firebird cases, excused on CI which has no Firebird; they run green on the lab)
+- Full local suite, seed 1111 (swagger_contract_spec excluded: openapi3_parser not installed here), v3 ed8a720 vs 40fc02f: 9778/119 F/129 P -> 9825/117 F/141 P. New pending = the 12 MySQL cases (mysql2 will not load on this host; green on CI). One new failure, dual_port_contract_spec[1:2], is port contention on the shared host: it fails on v3 too (1 in 5 isolated runs), a different dual-port example failed in the v3 full run, and it passed 4 of 6 isolated runs on the branch
+- Mutation: 7 mutants, all killed (see PR body)
+
+## Status: Complete (open bugs above are separate tasks)
