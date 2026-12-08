@@ -92,6 +92,7 @@ module Tina4
     ALWAYS_STAGES = %i[
       compress_and_tag
       conditional_get
+      bodyless_status
       head_strip
       apply_cors
       security_headers
@@ -523,15 +524,39 @@ module Tina4
       if_none_match.split(",").any? { |candidate| weak_etag_value(candidate) == want }
     end
 
+    # 204, 205 and 304 carry no representation (ADR-0050, RFC 9110 s15.3.5,
+    # s15.3.6, s15.4.5): the body goes, and so do Content-Type and
+    # Content-Length, whatever produced the response. A 304 keeps its
+    # validators and cache fields; a streamed or file body is closed unread.
+    BODYLESS_STATUSES = [204, 205, 304].freeze
+    REPRESENTATION_FIELDS = %w[content-type content-length content-disposition content-encoding].freeze
+
+    def bodyless_status(_ctx, response)
+      status, headers, body = response
+      return nil unless BODYLESS_STATUSES.include?(status.to_i)
+
+      body.close if !body.is_a?(Array) && body.respond_to?(:close)
+      [status, headers.reject { |name, _| REPRESENTATION_FIELDS.include?(name.to_s.downcase) },
+       Tina4::ResponseFile::EMPTY_BODY]
+    end
+
     # RFC 9110 s9.3.2: a HEAD response MUST NOT include content. Strip the body
     # unconditionally and record what Content-Length the GET would have sent -
     # cache validators, link checkers and monitoring probes use that header to
-    # estimate sizes.
+    # estimate sizes. A file body is never read for HEAD: its Content-Length
+    # came from the opened file, and the handle is closed here.
     def head_strip(ctx, response)
       return nil unless ctx.method.to_s.upcase == "HEAD"
 
       status, headers, body_parts = response
-      joined = body_parts.respond_to?(:join) ? body_parts.join : body_parts.to_s
+      return nil if BODYLESS_STATUSES.include?(status.to_i)
+
+      unless body_parts.is_a?(Array)
+        body_parts.close if body_parts.respond_to?(:close)
+        return [status, headers, [""]]
+      end
+
+      joined = body_parts.join
       return nil if joined.empty?
 
       new_headers = headers.dup
@@ -596,7 +621,7 @@ module Tina4
 
       status, headers, body_parts = response
       content_type = headers["content-type"] || ""
-      return nil unless content_type.include?("text/html")
+      return nil unless content_type.include?("text/html") && body_parts.is_a?(Array)
       # Do not inject the toolbar for a viewer the /__dev gate would refuse (#279):
       # otherwise the page carries toolbar markup whose stylesheet and script 403.
       return nil unless Tina4::DevAdmin.dev_toolbar_allowed?(ctx.env)
@@ -853,6 +878,9 @@ module Tina4
             resp
           end
         end
+        # Everything up to here (middleware included) is not the handler's:
+        # a handler that returns nothing and touches nothing answers 204.
+        resp.mark_handler_start! if resp.respond_to?(:mark_handler_start!)
         args.empty? ? ctx.route.handler.call : ctx.route.handler.call(*args)
       end
 
@@ -876,7 +904,12 @@ module Tina4
         return ctx.response.to_rack
       end
 
-      # Skip auto_detect if the handler already returned the response object.
+      # Automatic selection (ADR-0050): a Response is used unchanged, nothing
+      # returned sends the response as the handler left it (204 only when it
+      # never touched it), anything else picks its representation by type. A
+      # value JSON cannot hold raises ResponseSerializationError here, before
+      # the after-hooks and before any byte, and dispatch answers the
+      # production 500.
       final = result.equal?(ctx.response) ? result : Tina4::Response.auto_detect(result, ctx.response)
 
       # Global after middleware (block-based + class-based after_* methods).

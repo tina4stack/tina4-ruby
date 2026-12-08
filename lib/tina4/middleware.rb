@@ -378,11 +378,9 @@ module Tina4
       def adopt_response(target, source)
         return target unless target.is_a?(Tina4::Response) && source.is_a?(Tina4::Response)
 
-        target.status_code = source.status_code
-        target.headers     = source.headers
-        target.body        = source.body
-        target.cookies     = source.cookies
-        target
+        # The whole builder state: a file or stream representation as well as
+        # status, fields, body and cookies.
+        target.adopt!(source)
       end
 
       # Human-readable label for a middleware (class name, or the class of an

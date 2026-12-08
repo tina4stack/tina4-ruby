@@ -550,8 +550,15 @@ request.body_raw      -> String         # Raw body bytes exactly as sent (for SO
 request.json_body     -> Hash           # Parse the raw body as JSON ({} on failure)
 request.cookies       -> Hash           # Parsed from Cookie header
 
-response.xml(content, status: 200)         # XML response
-response.call(data, status, content_type)  # Callable response (auto-detects type)
+response.json(data, status = nil)          # application/json, strict (see below)
+response.html(string, status = nil)        # text/html; charset=utf-8 - a String only
+response.text(string, status = nil)        # text/plain; charset=utf-8 - a String only
+response.xml(string, status = nil)         # application/xml; charset=utf-8 - a String only
+response.binary(bytes, status = nil, content_type: nil)
+response.redirect(url, status = 302)       # 301/302/303/307/308, no body
+response.file(path, status: 200, content_type: nil, download: false, filename: nil, root: nil)
+response.call(data, status, content_type)  # String -> text/plain, anything else -> JSON;
+                                           # an explicit content_type wins (non-JSON types take a String)
 
 # Streaming / SSE — pass a positional generator (Enumerator, or anything
 # responding to #each or #call yielding string chunks), OR use a block.
@@ -579,10 +586,30 @@ Tina4::Router.get "/events" do |request, response|
 end
 ```
 
-`response.json(...)` and `response.call(...)` auto-serialize domain objects to JSON:
-an ORM model becomes a JSON object; an array of models or a `DatabaseResult`
-(e.g. from `db.fetch(...)`) becomes a JSON array. Plain Hashes, Arrays and Strings
-behave exactly as before — this is purely additive.
+**One buffered response (ADR-0050).** Every helper validates, sets the response and
+returns it; nothing is written until the after-middleware has run. An omitted status keeps
+the current one; a status is an Integer 200-599. What a handler returns decides the rest:
+a `Tina4::Response` is used as it is; a String is `text/plain` (it is never sniffed as HTML,
+so use `response.html(...)` or `response.render(...)` for markup); any other value is JSON;
+`nil` sends the response as the handler left it, and a response nobody touched is 204.
+204/205/304 go out with no body, Content-Type or Content-Length.
+
+**Strict JSON** (`Tina4::ResponseJson`, shared with `ORM#to_json` and
+`DatabaseResult#to_json`): an ORM model becomes an object, a `DatabaseResult` or a list of
+models an array, `to_response_data`/`to_dict`/a class's own `to_h` are used when present.
+`Time`/`DateTime` are ISO 8601 with a `T` (`Z` for UTC, the given offset, none for a
+local-clock Time; a fraction only when non-zero), `Date` is `YYYY-MM-DD`, an ASCII-8BIT
+String is base64, `BigDecimal` is its exact decimal string. NaN, Infinity, an Integer
+outside +/-(2^53-1), a Set, a non-string key, a cycle or an unknown object raise
+`Tina4::ResponseSerializationError` (production 500; the message names the type and a
+`$.path`, never the value). `response.csv` and `response.add_cors_headers` were removed:
+CSV is `call(csv, 200, "text/csv; charset=utf-8")` or `file(path, download: true)`, CORS
+is the CORS middleware (`TINA4_CORS_ORIGINS`).
+
+**`file`** streams the file in 64 KiB pieces with the client's backpressure. A `..`
+segment is 403; with `root:` the resolved file must stay inside it; a directory, FIFO or
+missing file is 404. `download: true` adds `Content-Disposition: attachment` (ASCII
+`filename`, UTF-8 `filename*`); `filename:` must be one basename.
 
 ```ruby
 Tina4::Router.get("/api/users") do |request, response|

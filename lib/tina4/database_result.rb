@@ -90,8 +90,9 @@ module Tina4
 
     alias to_a to_array
 
+    # The same strict JSON a response sends for this result (ADR-0050).
     def to_json(*_args)
-      JSON.generate(to_array)
+      Tina4::ResponseJson.generate(to_array)
     end
 
     def to_csv(separator: ",", headers: true)
