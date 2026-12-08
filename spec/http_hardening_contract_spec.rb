@@ -47,7 +47,9 @@ module HardeningProbe
       Tina4.get("/ping") { |_request, response| response.json({ pong: true }) }
 
       Tina4::Router.post("/echo") do |request, response|
-        response.json({ bytes: request.body_raw.bytesize, body: request.body_raw })
+        # body_raw is binary (ASCII-8BIT), which JSON writes as base64 under
+        # ADR-0050; this echo reports it as the text it is.
+        response.json({ bytes: request.body_raw.bytesize, body: request.body_raw.dup.force_encoding(Encoding::UTF_8) })
       end.no_auth
 
       Tina4.get("/cookies") do |_request, response|
@@ -157,8 +159,9 @@ RSpec.describe "HTTP hardening contract (ADR-0068)" do
       end
       expect(refusal { response.call("x", 200, "text/html\r\nX-A: 1") })
         .to eq('Invalid character in header content ["Content-Type"]')
-      expect(refusal { response.csv("a,b", filename: "x\r\n.csv") })
-        .to eq('Invalid character in header content ["Content-Disposition"]')
+      # csv() left Response (ADR-0050); a download name goes through file(),
+      # which refuses a control character in the filename outright.
+      expect { response.file(__FILE__, download: true, filename: "x\r\n.csv") }.to raise_error(ArgumentError)
       expect(response.headers.keys).not_to include("X-Test")
     end
 

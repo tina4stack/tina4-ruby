@@ -222,6 +222,17 @@ RSpec.describe Tina4::ORM do
       json = JSON.parse(user.to_json)
       expect(json["name"]).to eq("JSON")
     end
+
+    # Ruby's JSON calls to_json(state) on a value nested in a structure; the
+    # ORM's keyword-only signature raised ArgumentError there.
+    it "serialises a saved model nested in a structure through JSON.generate" do
+      user = TestUser.new(name: "Nested", age: 41)
+      user.save
+      loaded = TestUser.find(user.id)
+      expect(JSON.generate({ "user" => loaded, "list" => [loaded] }))
+        .to eq(%({"user":#{loaded.to_json},"list":[#{loaded.to_json}]}))
+      expect([loaded].to_json).to eq("[#{loaded.to_json}]")
+    end
   end
 
   # ── Validation Tests ───────────────────────────────────────────

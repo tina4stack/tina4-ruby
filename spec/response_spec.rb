@@ -132,12 +132,10 @@ RSpec.describe Tina4::Response do
     end
   end
 
+  # ADR-0050: CORS belongs to the CORS middleware (Feature 34), not Response.
   describe "#add_cors_headers" do
-    it "sets CORS headers" do
-      response.add_cors_headers
-      _, headers, _ = response.to_rack
-      cors_header = headers["access-control-allow-origin"] || headers["Access-Control-Allow-Origin"]
-      expect(cors_header).to eq("*")
+    it "is no longer part of Response" do
+      expect(response).not_to respond_to(:add_cors_headers)
     end
   end
 end

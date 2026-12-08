@@ -14,7 +14,8 @@ RSpec.describe "Response v3 features" do
   describe "#json" do
     it "sets JSON content type and body" do
       response.json({ name: "Alice" })
-      expect(response.headers["content-type"]).to eq("application/json; charset=utf-8")
+      # ADR-0050: bare application/json; JSON is always UTF-8.
+      expect(response.headers["content-type"]).to eq("application/json")
       body = JSON.parse(response.body)
       expect(body["name"]).to eq("Alice")
     end
@@ -143,9 +144,18 @@ RSpec.describe "Response v3 features" do
   end
 
   describe "#send" do
-    it "is an alias for to_rack" do
+    # ADR-0050: send is automatic selection, never a transport write; with no
+    # arguments it returns the response unchanged (it used to return to_rack).
+    it "with no arguments returns the response itself" do
       response.text("hello")
-      expect(response.send).to eq(response.to_rack)
+      expect(response.send).to equal(response)
+      expect(response.body).to eq("hello")
+    end
+
+    it "selects a representation like call" do
+      expect(response.send({ "a" => 1 })).to equal(response)
+      expect(response.headers["content-type"]).to eq("application/json")
+      expect(response.body).to eq('{"a":1}')
     end
   end
 
@@ -160,9 +170,10 @@ RSpec.describe "Response v3 features" do
       expect(result.headers["content-type"]).to include("json")
     end
 
-    it "detects HTML string" do
+    # ADR-0050: markup is never sniffed; a String is text until html() says so.
+    it "keeps a markup-looking string as plain text" do
       result = Tina4::Response.auto_detect("<div>hello</div>", response)
-      expect(result.headers["content-type"]).to include("html")
+      expect(result.headers["content-type"]).to eq("text/plain; charset=utf-8")
     end
 
     it "detects plain text" do
@@ -170,14 +181,17 @@ RSpec.describe "Response v3 features" do
       expect(result.headers["content-type"]).to include("text/plain")
     end
 
-    it "handles nil as 204" do
+    it "handles nil on an untouched response as 204" do
       result = Tina4::Response.auto_detect(nil, response)
       expect(result.status_code).to eq(204)
     end
 
-    it "handles Integer as status code" do
+    # ADR-0050: an Integer is a JSON number, not a status code.
+    it "sends an Integer as a JSON number" do
       result = Tina4::Response.auto_detect(404, response)
-      expect(result.status_code).to eq(404)
+      expect(result.status_code).to eq(200)
+      expect(result.body).to eq("404")
+      expect(result.headers["content-type"]).to eq("application/json")
     end
   end
 
@@ -186,9 +200,9 @@ RSpec.describe "Response v3 features" do
       result = response.status(201)
                        .header("X-Request-Id", "abc")
                        .json({ created: true })
-      # json sets status to 200 by default, but we set 201 first
-      # Since json resets status, check that chaining works
+      # ADR-0050: an omitted status keeps the one already set.
       expect(result).to equal(response)
+      expect(response.status_code).to eq(201)
       expect(response.headers["X-Request-Id"]).to eq("abc")
     end
   end

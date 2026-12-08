@@ -41,6 +41,7 @@ Python leads; this is the Ruby port. Ruby-specific mappings (reported, not bent)
 - [x] `field_types.rb`: `table_name` on an anonymous ORM class raised NoMethodError
 - [x] Windows `File::NONBLOCK` is 1 (O_WRONLY): never added to the open flags there
 - [x] Puma wrote `Content-Length: 0` on 205/304 from an Array body
+- [x] `ORM#to_json` refused the `JSON::State` argument: a model nested in `JSON.generate` raised ArgumentError (pre-existing on v3; regression in spec/orm_spec.rb)
 
 ## Commits
 - response: buffer one response with strict JSON and explicit types (ADR-0050)
