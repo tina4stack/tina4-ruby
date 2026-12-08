@@ -40,10 +40,14 @@ RSpec.describe "Tina4::Response#file path confinement" do
     end
   end
 
+  # file() streams (ADR-0050): the body is an open file until a server sends
+  # it. Each served response is read here and closed, so the bytes are
+  # checkable and Windows can delete the temp files afterwards. (An anonymous
+  # Struct: a constant here would land on Object.)
   def serve(path, root: nil)
     response = Tina4::Response.new
     response.file(path, root: root)
-    response
+    Struct.new(:status_code, :body).new(response.status_code, Tina4::ResponseFile.drain(response.to_rack[2]))
   end
 
   it "serves a file inside the root (NEGATIVE CONTROL)" do

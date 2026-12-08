@@ -40,21 +40,23 @@ module BuiltinWireProbe
       Tina4.get("/ping") { |_request, response| response.json({ pong: true }) }
 
       Tina4.get("/peer") do |request, response|
-        response.json({ remote_addr: request.env["REMOTE_ADDR"], remote_ip: request.remote_ip })
+        # Raw env values are the parser's bytes; a binary String is base64 in
+        # JSON (ADR-0050), so the echo reports them as the text they are.
+        response.json({ remote_addr: request.env["REMOTE_ADDR"].dup.force_encoding("UTF-8"), remote_ip: request.remote_ip })
       end
 
       Tina4.get("/path/{name}") do |request, response|
-        response.json({ path_info: request.env["PATH_INFO"], name: request.params["name"] })
+        response.json({ path_info: request.env["PATH_INFO"].dup.force_encoding("UTF-8"), name: request.params["name"] })
       end
 
       Tina4::Router.post("/echo") do |request, response|
-        response.json({ bytes: request.body_raw.bytesize, body: request.body_raw,
+        response.json({ bytes: request.body_raw.bytesize, body: request.body_raw.dup.force_encoding("UTF-8"),
                         content_length: request.env["CONTENT_LENGTH"] })
       end.no_auth
 
       Tina4::Router.post("/form") do |request, response|
         files = request.files.transform_values do |file|
-          Array(file.is_a?(Array) ? file : [file]).map { |f| { filename: f["filename"], type: f["type"], content: f["content"] } }
+          Array(file.is_a?(Array) ? file : [file]).map { |f| { filename: f["filename"], type: f["type"], content: f["content"].dup.force_encoding("UTF-8") } }
         end
         response.json({ fields: request.body, files: files })
       end.no_auth

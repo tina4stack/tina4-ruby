@@ -36,6 +36,10 @@ module Tina4
       def table_name(name = nil)
         if name
           @table_name = name
+        elsif @table_name
+          # Declared: an anonymous model class (Class.new(Tina4::ORM)) has no
+          # name to derive one from, and must not need one.
+          @table_name
         else
           base = self.name.split("::").last.downcase
           # Pluralization is OFF by default (canonical, matching the Python

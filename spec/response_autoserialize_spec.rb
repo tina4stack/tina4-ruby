@@ -54,9 +54,10 @@ RSpec.describe "Response auto-serialization" do
     expect(JSON.parse(response.body)).to eq("ok" => true)
   end
 
+  # ADR-0050: the String is unchanged, but it is text until html() says so.
   it "leaves a plain String unchanged" do
     response.call("<h1>hi</h1>")
-    expect(response.headers["content-type"]).to start_with("text/html")
+    expect(response.headers["content-type"]).to eq("text/plain; charset=utf-8")
     expect(response.body).to eq("<h1>hi</h1>")
   end
 end

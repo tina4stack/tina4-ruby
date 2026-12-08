@@ -60,7 +60,7 @@ module Tina4
     # After a rejection, what the client is still sending is read and thrown
     # away for this long, so it sees the answer instead of a reset.
     LINGER_SECONDS = 2
-    STATUSES_WITHOUT_BODY = [204, 304].freeze
+    STATUSES_WITHOUT_BODY = [204, 205, 304].freeze
     # The cap a body is measured against, and the name its 413 gives it
     # (ADR-0121 s5): the route's own max_body_size, else TINA4_MAX_UPLOAD_SIZE.
     BodyLimit = Struct.new(:bytes, :name)
@@ -597,8 +597,8 @@ module Tina4
 
       chunks = buffered ? body.map(&:to_s) : nil
       if status < 200 || STATUSES_WITHOUT_BODY.include?(status)
-        # 304 may state the representation's length; 1xx and 204 never do.
-        lines << "content-length: #{declared_length}" if declared_length && status == 304
+        # 1xx, 204, 205 and 304 carry no content and state no length
+        # (ADR-0050: a 304 omits Content-Length for Tina4 parity).
       elsif buffered
         # HEAD reports the length the GET would have sent (the app computed it).
         length_value = head_request && declared_length ? declared_length : chunks.sum(&:bytesize).to_s
@@ -630,7 +630,7 @@ module Tina4
         end
       else
         write_fully(socket, head)
-        body.each { |chunk| write_fully(socket, chunk.to_s.b) unless chunk.to_s.empty? }
+        body.each { |chunk| write_fully(socket, chunk.to_s) unless chunk.to_s.empty? }
       end
       keep_alive
     ensure
@@ -667,11 +667,16 @@ module Tina4
     # Write every byte, or give up when the peer stops reading for
     # TINA4_REQUEST_TIMEOUT (a slow reader must not hold a thread forever).
     def write_fully(socket, data)
-      data = data.b
+      # A binary chunk (a streamed file) is written as it is; copying every
+      # 64 KiB chunk only feeds the GC.
+      data = data.b unless data.encoding == Encoding::BINARY
       offset = 0
       while offset < data.bytesize
         begin
-          offset += socket.write_nonblock(data.byteslice(offset, data.bytesize - offset))
+          # A whole chunk goes out as itself: a byteslice would share the
+          # caller's buffer and force a copy when it is refilled.
+          rest = offset.zero? ? data : data.byteslice(offset, data.bytesize - offset)
+          offset += socket.write_nonblock(rest)
         rescue IO::WaitWritable
           timeout = @request_timeout.positive? ? @request_timeout : nil
           raise ClientGone unless socket.wait_writable(timeout)

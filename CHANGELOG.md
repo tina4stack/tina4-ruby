@@ -8,6 +8,31 @@ https://tina4.com/ruby/36-releases
 
 ## Unreleased (3.13.171)
 
+### Response types (ADR-0050): one buffered response, strict JSON, explicit types
+
+A handler now builds one response object; nothing reaches the socket until the after-middleware has run. These change what your routes send, so read the migration lines.
+
+- **A returned String is plain text.** The framework no longer looks for a `<` and calls it HTML. `return "<h1>Hi</h1>"` is now `text/plain; charset=utf-8`. Migration: `response.html("<h1>Hi</h1>")`, or `response.render("page.twig", data)`. `response.call(string)` and `response.send(string)` behave the same way.
+- **Returning nothing keeps the response as you left it.** A handler that sets a status, a header or a body and returns `nil` sends exactly that; only a response nobody touched becomes 204. It used to be an empty 200.
+- **Strict JSON.** `response.json`, `response.call(hash)` and a returned Hash or Array raise `Tina4::ResponseSerializationError` for NaN, Infinity, an Integer outside +/-(2^53-1), a Set, a non-string key, a cycle, or an object with no `to_h`/`to_response_data`/`to_dict`. In production that is the generic 500; the log names the type and a bounded path such as `$.users[2].balance`, never the value. Values JSON has no type for are written the way the ORM writes them: `Time`/`DateTime` as ISO 8601 with a `T` (`Z` for UTC, the offset when one was given, no offset for a local-clock `Time`; a fraction only when it is not zero, trailing zeros trimmed), `Date` as `YYYY-MM-DD`, a binary (ASCII-8BIT) String as base64, `BigDecimal` as its exact decimal string, a Symbol as its name. `ORM#to_json` and `DatabaseResult#to_json` follow the same rules. Migration: turn a Set into an Array, send large integers as strings, and `.force_encoding("UTF-8")` a binary String you mean as text (`request.body_raw` is binary, so `response.json({ body: request.body_raw })` now sends base64).
+- **JSON is `application/json`** with no `charset` parameter (JSON is always UTF-8).
+- **`html`, `text` and `xml` take a String** and raise `TypeError` for anything else; `call(data, status, content_type)` with a non-JSON content type does too. Migration: `response.json(data)` for structures.
+- **An omitted status keeps the current one**, so `response.status(201)` followed by `response.json(data)` sends 201 (json used to reset it to 200). A status must be an Integer from 200 to 599, or `ArgumentError`.
+- **`redirect(url, status = 302)`** accepts 301, 302, 303, 307 and 308 only, refuses a URL with control characters or surrounding whitespace, percent-encodes non-ASCII, and sends no body and no Content-Type.
+- **`add_header` appends**: a second value for a list header is joined with `, `, a second `Set-Cookie` is its own field, and a singleton (Content-Type, Location, ETag, ...) is replaced. `header(name, value)` still replaces.
+- **`file(path, status: 200, content_type: nil, download: false, filename: nil, root: nil)`** streams the file in 64 KiB pieces instead of reading it into memory (a 64 MiB file served to a slow client stays under 16 MiB of growth on both the built-in server and Puma). A directory, FIFO or missing file is 404; a `..` segment is still 403; with `root:` the resolved file, symlinks followed, must stay inside it. `download: true` sends `Content-Disposition: attachment` with an ASCII `filename` and a UTF-8 `filename*` when the name is not ASCII; `filename:` must be one basename. The content type comes from a fixed extension table, else `application/octet-stream`. Migration: `status:` and `filename:` are new keywords; the old call still works.
+- **204, 205 and 304 carry no body, Content-Type or Content-Length** on the built-in server and on Puma (Puma wrote `Content-Length: 0` for 205 and 304).
+- **`response.send` with no arguments returns the response** instead of a Rack triple.
+- **Removed `response.csv(...)`**. Migration: `response.header("Content-Disposition", 'attachment; filename="export.csv"')` then `response.call(csv_string, 200, "text/csv; charset=utf-8")`, or write the file and `response.file(path, download: true)`.
+- **Removed `response.add_cors_headers(...)`**. CORS is the CORS middleware's job: set `TINA4_CORS_ORIGINS` (and `TINA4_CORS_METHODS`, `TINA4_CORS_HEADERS`, `TINA4_CORS_CREDENTIALS`) in `.env`.
+- The framework's own routes that relied on the old guess now say what they send: the live-block fragment route uses `response.html` and `response.text`.
+- Fixed: an anonymous `Class.new(Tina4::ORM)` with `table_name "x"` raised `NoMethodError` when the table name was read.
+- `request.headers`, `request.cookies`, `request.remote_ip` and `request.ip` are UTF-8 text on both servers (the parsers hand them over as bytes), so `response.json({ agent: request.headers["user-agent"] })` sends the text, not base64. `request.env` stays exactly as the server gave it.
+- `response.call(bytes)` after `response.header("Content-Type", "image/png")` keeps the declared type (ADR-0072); it fell back to `application/octet-stream`.
+- Static files keep their own content types (Feature 41); the ADR-0050 table applies to `response.file`.
+- Fixed: a model inside a structure handed to `JSON.generate` (or `[model].to_json`) raised `ArgumentError`, because `ORM#to_json` did not take the `JSON::State` Ruby passes.
+- The customer feedback relay (`POST /__feedback/api/turn`) forwards the agent's reply as it came: its status, its Content-Type and its exact bytes. It used to parse the reply and write it again, which changed spacing, key order and integers past 2^53, and under strict JSON would have turned some replies into a 500. A reply with a status outside 200-599 or an unusable Content-Type is a 502.
+
 ### Changed
 
 - A connect failure the database driver itself calls a timeout ("timeout expired", "timed out") is now reported as the Tina4 connect-timeout error naming `TINA4_DATABASE_CONNECT_TIMEOUT`, even when it arrives before the bound (libpq times itself on the wall clock). PHP already did this; the driver's error is kept as the cause.

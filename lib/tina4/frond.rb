@@ -3079,7 +3079,7 @@ module Tina4
       # A 404 echoes the URL-decoded name, so it goes out as text/plain
       # (parity with Python/PHP); as text/html it reflected caller markup.
       if !@@class_live_fragments.key?(name) && provider.nil?
-        return response.call("live block not found: #{name}", 404, LIVE_MISS_CONTENT_TYPE)
+        return response.text("live block not found: #{name}", 404)
       end
 
       context = {}
@@ -3089,9 +3089,10 @@ module Tina4
       end
 
       html = render_live(name, context)
-      return response.call("live fragment not registered yet: #{name}", 404, LIVE_MISS_CONTENT_TYPE) if html.nil?
+      return response.text("live fragment not registered yet: #{name}", 404) if html.nil?
 
-      response.call(html)
+      # A rendered fragment is HTML by declaration, never by sniffing (ADR-0050).
+      response.html(html)
     end
 
     # Re-render the '<name>' live fragment and push it to connected clients.

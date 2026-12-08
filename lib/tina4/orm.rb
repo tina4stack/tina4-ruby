@@ -1468,8 +1468,14 @@ module Tina4
 
     alias to_list to_array
 
-    def to_json(include: nil, **_args)
-      JSON.generate(to_h(include: include))
+    # The same strict JSON a response sends for this model (ADR-0050 as
+    # amended 2026-12-08): ISO 8601 times with a T, base64 for binary columns,
+    # BigDecimal as its exact string. Returning the model whole and calling
+    # to_json by hand give the same bytes.
+    # *_state: Ruby's JSON passes a JSON::State when the model sits inside a
+    # structure handed to JSON.generate; the output is the same either way.
+    def to_json(*_state, include: nil, **_args)
+      Tina4::ResponseJson.generate(to_h(include: include))
     end
 
     def to_s

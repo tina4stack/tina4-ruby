@@ -233,7 +233,8 @@ RSpec.describe "Static file serving" do
         mock_env("GET", "/style.css", headers: { "If-None-Match" => etag })
       )
       expect(status).to eq(304)
-      expect(body.join).to eq("")           # bare 304 — no body
+      # A 304 body is a Rack body, not always an Array (ADR-0050): read it with each.
+      expect(body.to_enum(:each).to_a.join).to eq("")  # bare 304 — no body
       expect(headers["etag"]).to eq(etag)   # validator still echoed
       expect(headers["cache-control"]).to eq("no-cache, must-revalidate")
     end
@@ -256,7 +257,7 @@ RSpec.describe "Static file serving" do
         mock_env("GET", "/data.json", headers: { "If-Modified-Since" => last_modified })
       )
       expect(status).to eq(304)
-      expect(body.join).to eq("")
+      expect(body.to_enum(:each).to_a.join).to eq("")
     end
 
     it "still serves 200 + body when If-Modified-Since is older than the file (negative)" do

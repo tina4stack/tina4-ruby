@@ -88,8 +88,7 @@ module Tina4
       @headers = flat
 
       @content_type = @headers["content-type"] || ""
-      raw_body = rack_response[2]
-      @body = raw_body.is_a?(Array) ? raw_body.join : raw_body.to_s
+      @body = Tina4::ResponseFile.drain(rack_response[2])
     end
 
     # Every value sent for +name+ (case-insensitive), in emission order.

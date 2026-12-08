@@ -711,7 +711,9 @@ module Tina4
     end
 
     def handle_500(error, env = nil)
-      Tina4::Log.error("500 Internal Server Error: #{error.message}")
+      # The class names the failure (a ResponseSerializationError carries its
+      # $.path in the message, never the value it refused).
+      Tina4::Log.error("500 Internal Server Error: #{error.class}: #{error.message}")
       Tina4::Log.error(error.backtrace&.first(10)&.join("\n"))
 
       # v3.13.7: surface route failures to observability (centralised
