@@ -119,7 +119,10 @@ module BinaryParamNulSpec
               "CHARACTER SET utf8mb4",
       drop: "DROP TABLE IF EXISTS #{TABLE}",
       length: "LENGTH(data)",
-      bare_select: "SELECT ? AS v"
+      # MySQL types a bare `SELECT ?` column by the connection charset, so it
+      # comes back text whatever was bound (the Python master returns a str
+      # there too); the CAST names the column binary.
+      bare_select: "SELECT CAST(? AS BINARY) AS v"
     },
     "MSSQL" => {
       skip: lambda {
