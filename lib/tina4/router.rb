@@ -22,7 +22,22 @@ module Tina4
     # OR within a group, AND across groups (stacking).
     attr_reader :roles, :perms
 
-    def initialize(method, path, handler, auth_handler: nil, swagger_meta: {}, middleware: [], template: nil)
+    # The default of a max_body_size: option, so an explicit nil is told apart
+    # from "not given" and refused like any other value that is not a size.
+    NO_BODY_LIMIT = Object.new.freeze
+
+    # A route's own request-body cap must be a whole number of bytes, 0 or more
+    # (ADR-0121 s6). Anything else - a negative, a Float, a String, true/false,
+    # nil - raises here, when the route is registered, never on a request.
+    def self.valid_body_limit(limit)
+      return limit if limit.is_a?(Integer) && limit >= 0
+
+      raise ArgumentError, "max_body_size must be a whole number of bytes >= 0, got #{limit.inspect}"
+    end
+
+    def initialize(method, path, handler, auth_handler: nil, swagger_meta: {}, middleware: [], template: nil,
+                   max_body_size: NO_BODY_LIMIT)
+      @max_body_size = max_body_size.equal?(NO_BODY_LIMIT) ? nil : Route.valid_body_limit(max_body_size)
       @method = method.to_s.upcase.freeze
       @path = normalize_path(path).freeze
       @handler = handler
@@ -137,6 +152,24 @@ module Tina4
     # Returns self for chaining: Router.get("/path") { ... }.cache
     def cache
       @cached = true
+      self
+    end
+
+    # Dual-mode, like #middleware. With a limit: cap this route's request body
+    # at +limit+ bytes in place of TINA4_MAX_UPLOAD_SIZE, up or down, and return
+    # self for chaining:
+    #
+    #   Router.post("/upload") { ... }.max_body_size(150 * 1024 * 1024)
+    #
+    # With no argument: the route's own limit, or nil when it keeps the global
+    # cap. The server finds the route from the request head and enforces the
+    # limit while the body is read - before middleware and BEFORE the auth gate
+    # (ADR-0121 s8), so a secured route that raises its cap takes that many
+    # bytes from an unauthenticated client before it answers 401.
+    def max_body_size(limit = NO_BODY_LIMIT)
+      return @max_body_size if limit.equal?(NO_BODY_LIMIT)
+
+      @max_body_size = Route.valid_body_limit(limit)
       self
     end
 
@@ -524,12 +557,14 @@ module Tina4
         @method_index ||= Hash.new { |h, k| h[k] = [] }
       end
 
-      def add(method, path, handler, auth_handler: nil, swagger_meta: {}, middleware: [], template: nil)
+      def add(method, path, handler, auth_handler: nil, swagger_meta: {}, middleware: [], template: nil,
+              max_body_size: Route::NO_BODY_LIMIT)
         route = Route.new(method, path, handler,
                           auth_handler: auth_handler,
                           swagger_meta: swagger_meta,
                           middleware: middleware,
-                          template: template)
+                          template: template,
+                          max_body_size: max_body_size)
         # Replace semantics: re-registering the same (method, path) overwrites
         # the existing entry in place rather than appending a second one.
         # This is what makes dev hot-reload work — when a changed route file is
@@ -557,48 +592,28 @@ module Tina4
         end
         route
       end
-      # Convenience registration methods
-      def get(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("GET", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
-      end
-
-      def post(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("POST", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
-      end
-
-      def put(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("PUT", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
-      end
-
-      def patch(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("PATCH", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
-      end
-
-      def delete(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("DELETE", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
-      end
-
-      def any(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("ANY", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
-      end
-
-      # Register an explicit HEAD route. By default the framework auto-handles
+      # Convenience registration methods: get, post, put, patch, delete, any,
+      # head and options, each `verb(path, middleware: [], swagger_meta: {},
+      # template: nil, max_body_size: n, &block)` -> the registered Route.
+      #
+      # head: an explicit HEAD route. By default the framework auto-handles
       # HEAD by falling back to the GET route and stripping the body
       # (RFC 9110 §9.3.2). Use this only when you need a HEAD handler that
       # does something different from GET — e.g. cheaper existence-check
       # logic, custom validator headers without the cost of building the body.
       # The framework still strips the response body for you on the way out.
-      def head(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("HEAD", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
-      end
-
-      # Register an explicit OPTIONS route. By default the framework auto-
+      #
+      # options: an explicit OPTIONS route. By default the framework auto-
       # handles OPTIONS by building an Allow header from every method
       # registered for the path and returning 204 (RFC 9110 §9.3.7). Use
       # this to take over that behaviour — e.g. to return a richer OPTIONS
       # payload describing the resource.
-      def options(path, middleware: [], swagger_meta: {}, template: nil, &block)
-        add("OPTIONS", path, block, middleware: middleware, swagger_meta: swagger_meta, template: template)
+      %w[get post put patch delete any head options].each do |verb|
+        define_method(verb) do |path, middleware: [], swagger_meta: {}, template: nil,
+                                max_body_size: Route::NO_BODY_LIMIT, &block|
+          add(verb.upcase, path, block, middleware: middleware, swagger_meta: swagger_meta,
+                                        template: template, max_body_size: max_body_size)
+        end
       end
 
       def find_route(method, path)
@@ -690,6 +705,18 @@ module Tina4
       # match(method, path) — consistent with Python, PHP, and Node.
       def match(method, path)
         find_route(method, path)
+      end
+
+      # The max_body_size of the route that +method+ + +path+ would reach, or
+      # nil when that route sets none (or nothing matches). +path+ is the path
+      # the dispatcher routes on (Rack PATH_INFO: still percent-encoded, no
+      # query string), and the lookup IS the dispatcher's (#find_route), so a
+      # request is never measured against one route and served by another
+      # (ADR-0121 s3). The server asks this from the request head, before a
+      # body byte is read.
+      def body_limit(method, path)
+        route, = find_route(method.to_s, path.to_s)
+        route&.max_body_size
       end
 
       # Register a class-based middleware globally.
@@ -883,14 +910,16 @@ module Tina4
       end
 
       %w[get post put patch delete any].each do |m|
-        define_method(m) do |path, middleware: [], swagger_meta: {}, template: nil, &handler|
+        define_method(m) do |path, middleware: [], swagger_meta: {}, template: nil,
+                             max_body_size: Tina4::Route::NO_BODY_LIMIT, &handler|
           full_path = Tina4::Router.join_group_path(@prefix, path)
           combined_middleware = @middleware + middleware
           Tina4::Router.add(m, full_path, handler,
                                   auth_handler: @auth_handler,
                                   swagger_meta: swagger_meta,
                                   middleware: combined_middleware,
-                                  template: template)
+                                  template: template,
+                                  max_body_size: max_body_size)
         end
       end
 

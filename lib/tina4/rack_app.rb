@@ -1309,7 +1309,8 @@ module Tina4
       # enforced on the form-token / body path too: an over-limit body raises
       # PayloadTooLarge (rescued into 413 by dispatch_pipeline) instead of being
       # read whole.
-      Tina4::Request.read_stream_capped(env["rack.input"])
+      Tina4::Request.read_stream_capped(env["rack.input"],
+                                        *Tina4::Request.body_limit_for(env["REQUEST_METHOD"], env["PATH_INFO"]))
     end
 
     # Extract a formToken from the request body.

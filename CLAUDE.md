@@ -124,27 +124,28 @@ spec/                  # RSpec test files
 
 ```ruby
 # Convenience methods (delegated to Tina4::Router)
-Tina4.get(path, swagger_meta: {}, &handler)
-Tina4.post(path, swagger_meta: {}, &handler)
-Tina4.put(path, swagger_meta: {}, &handler)
-Tina4.patch(path, swagger_meta: {}, &handler)
-Tina4.delete(path, swagger_meta: {}, &handler)
-Tina4.any(path, swagger_meta: {}, &handler)
-Tina4.secure_get(path, auth: nil, swagger_meta: {}, &handler)
-Tina4.secure_post(path, auth: nil, swagger_meta: {}, &handler)
+Tina4.get(path, swagger_meta: {}, max_body_size: n, &handler)
+Tina4.post(path, swagger_meta: {}, max_body_size: n, &handler)
+Tina4.put(path, swagger_meta: {}, max_body_size: n, &handler)
+Tina4.patch(path, swagger_meta: {}, max_body_size: n, &handler)
+Tina4.delete(path, swagger_meta: {}, max_body_size: n, &handler)
+Tina4.any(path, swagger_meta: {}, max_body_size: n, &handler)
+Tina4.secure_get(path, auth: nil, swagger_meta: {}, max_body_size: n, &handler)
+Tina4.secure_post(path, auth: nil, swagger_meta: {}, max_body_size: n, &handler)
 Tina4.websocket(path, secure: false, &handler)        # WS route — PUBLIC by default (mirrors GET)
 Tina4.secure_websocket(path, &handler)                # WS route requiring a valid JWT on the upgrade
 Tina4.group(prefix, auth_handler: nil, &block)
 
 # Direct Router class methods (preferred in v3)
-Tina4::Router.get(path, middleware: [], swagger_meta: {}, template: nil, &block)
-Tina4::Router.post(path, middleware: [], swagger_meta: {}, template: nil, &block)
-Tina4::Router.put(path, middleware: [], swagger_meta: {}, template: nil, &block)
-Tina4::Router.patch(path, middleware: [], swagger_meta: {}, template: nil, &block)
-Tina4::Router.delete(path, middleware: [], swagger_meta: {}, template: nil, &block)
-Tina4::Router.any(path, middleware: [], swagger_meta: {}, template: nil, &block)
-Tina4::Router.add(method, path, handler, auth_handler: nil, swagger_meta: {}, middleware: [], template: nil)
-Tina4::Router.find_route(path, method)
+Tina4::Router.get(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: n, &block)
+Tina4::Router.post(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: n, &block)
+Tina4::Router.put(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: n, &block)
+Tina4::Router.patch(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: n, &block)
+Tina4::Router.delete(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: n, &block)
+Tina4::Router.any(path, middleware: [], swagger_meta: {}, template: nil, max_body_size: n, &block)
+Tina4::Router.add(method, path, handler, auth_handler: nil, swagger_meta: {}, middleware: [], template: nil, max_body_size: n)
+Tina4::Router.find_route(method, path) -> [route, params] | nil
+Tina4::Router.body_limit(method, path) -> Integer | nil  # the matched route's max_body_size
 Tina4::Router.group(prefix, auth_handler: nil, middleware: [], &block)
 Tina4::Router.clear!
 Tina4::Router.routes
@@ -159,7 +160,27 @@ Tina4::Router.routes
 Tina4::Router.get "/dashboard", template: "dashboard.twig" do |request, response|
   response.call({ title: "Dashboard", items: items }, Tina4::HTTP_OK)
 end
+
+# Route chain methods (each returns the route): .secure, .no_auth, .no_csrf,
+# .role(*names), .can(*perms), .cache, .middleware(*mw), .max_body_size(n)
+Tina4::Router.post("/api/files") { |request, response| ... }.no_auth.max_body_size(150 * 1024 * 1024)
+Tina4::Router.post("/api/ping", max_body_size: 1024) { |request, response| ... }.no_auth
 ```
+
+**Per-route body limit (ADR-0121).** `.max_body_size(n)` on the chain, or a `max_body_size:` option on
+every declaration form above (and on a group's `get`/`post`/...), caps that route's request body at `n`
+bytes in place of `TINA4_MAX_UPLOAD_SIZE`, up or down; `0` means the route takes no body. A route
+without one, and a path that matches no route, keep the global cap. A value that is not a whole number
+of 0 or more (negative, Float, String, `true`/`false`, `nil`) raises `ArgumentError` when the route is
+registered. The built-in server finds the route from the request head with the dispatcher's own lookup
+(method, `PATH_INFO` without the query, the same parameter matching), refuses a declared
+`Content-Length` over the limit before reading a body byte and counts a chunked body against it; the 413
+reads `{"error":"Request body (<bytes> bytes) exceeds the route's max_body_size (<limit> bytes)"}`.
+Under Puma (or any Rack server) the server reads the body first, so Tina4 checks what it received and
+the host's own limit still applies: a route cannot raise the cap above it. **The limit is applied
+before the auth gate**: a secured route that raises its cap takes that many bytes from an
+unauthenticated client before it answers 401/403. Keep a raised cap off secured routes when that
+order matters.
 
 ### WebServer — Starting the server
 
@@ -397,7 +418,8 @@ end
 
 `file["content"]` is the raw bytes (the tempfile is read once and rewound, so `:tempfile` stays usable for streaming large files).
 
-Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
+Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB). Raise it on the upload route only
+with `.max_body_size(n)` and keep the global value small (see "Per-route body limit" above).
 
 ### Auth
 
@@ -1252,7 +1274,7 @@ Request limits (ADR-0068, same names and defaults as PHP's socket server):
 | Env var | Default | Answer |
 | --- | --- | --- |
 | `TINA4_MAX_REQUEST_HEADER` | 65536 | 431 once the head passes it, even before the blank line arrives |
-| `TINA4_MAX_UPLOAD_SIZE` | 10485760 | 413 on the DECLARED `Content-Length` before any body byte is read, and on the running count while reading (chunked included) |
+| `TINA4_MAX_UPLOAD_SIZE` | 10485760 | 413 on the DECLARED `Content-Length` before any body byte is read, and on the running count while reading (chunked included). A route's own `max_body_size` replaces it on that route (ADR-0121) |
 | `TINA4_REQUEST_TIMEOUT` | 30 (0 disables) | 408 on a partial request that goes quiet; an idle keep-alive connection is closed without an answer |
 
 A bare CR, LF or NUL in the head, a non-token header name or obs-fold is 400 `Malformed request head`; a bad or conflicting `Content-Length` is 400 `Invalid Content-Length`; `Transfer-Encoding` other than exactly `chunked`, or with `Content-Length`, is 400 `Invalid Transfer-Encoding`. Every rejection is JSON `{"error": ...}` with the canonical security headers and `Connection: close`.

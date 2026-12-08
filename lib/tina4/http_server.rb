@@ -25,7 +25,9 @@ module Tina4
   # The wire rules are ADR-0068's, the same in every built-in Tina4 server:
   #
   #   TINA4_MAX_REQUEST_HEADER  head bytes before 431          (65536)
-  #   TINA4_MAX_UPLOAD_SIZE     declared AND running body cap  (10485760)
+  #   TINA4_MAX_UPLOAD_SIZE     declared AND running body cap  (10485760);
+  #                             a route's own max_body_size replaces it on
+  #                             that route (ADR-0121), found from the head
   #   TINA4_REQUEST_TIMEOUT     silent seconds before 408      (30, 0 disables)
   #
   # A declared Content-Length over the cap is refused BEFORE any body byte is
@@ -59,6 +61,11 @@ module Tina4
     # away for this long, so it sees the answer instead of a reset.
     LINGER_SECONDS = 2
     STATUSES_WITHOUT_BODY = [204, 304].freeze
+    # The cap a body is measured against, and the name its 413 gives it
+    # (ADR-0121 s5): the route's own max_body_size, else TINA4_MAX_UPLOAD_SIZE.
+    BodyLimit = Struct.new(:bytes, :name)
+    GLOBAL_LIMIT_NAME = "TINA4_MAX_UPLOAD_SIZE"
+    ROUTE_LIMIT_NAME = "the route's max_body_size"
 
     Listener = Struct.new(:socket, :app, :port)
 
@@ -239,7 +246,7 @@ module Tina4
       return :close if head.nil?
 
       method, target, version, headers = parse_head(head)
-      body_bytes = read_body(socket, buffer, headers, version)
+      body_bytes = read_body(socket, buffer, headers, version, body_limit_for(method, target, headers))
       env = build_env(method, target, version, headers, body_bytes, listener, peer)
       keep_alive = keep_alive?(version, headers)
 
@@ -369,7 +376,21 @@ module Tina4
       headers.filter_map { |key, value| value if key == name }
     end
 
-    def read_body(socket, buffer, headers, version)
+    # The cap for this request's body, decided from the head alone (ADR-0121):
+    # the max_body_size of the route the dispatcher will reach - same method,
+    # same PATH_INFO the Rack env gets (no query string, still encoded), same
+    # Router.find_route - else TINA4_MAX_UPLOAD_SIZE. A request with no body
+    # framing skips the lookup; it has no body to measure.
+    def body_limit_for(method, target, headers)
+      global = BodyLimit.new(@max_upload_size, GLOBAL_LIMIT_NAME)
+      return global if header_values(headers, "content-length").empty? &&
+                       header_values(headers, "transfer-encoding").empty?
+
+      route_limit = Tina4::Router.body_limit(method, request_path(target).first)
+      route_limit.nil? ? global : BodyLimit.new(route_limit, ROUTE_LIMIT_NAME)
+    end
+
+    def read_body(socket, buffer, headers, version, limit)
       lengths = header_values(headers, "content-length")
       encodings = header_values(headers, "transfer-encoding")
 
@@ -380,7 +401,7 @@ module Tina4
         end
 
         send_continue(socket, headers, version)
-        return read_chunked(socket, buffer)
+        return read_chunked(socket, buffer, limit)
       end
       return +"".b if lengths.empty?
 
@@ -390,14 +411,14 @@ module Tina4
 
       declared = lengths.first.to_i
       # Refused on the DECLARED length, before one body byte is read.
-      raise RequestRefused.new(413, upload_cap_message(declared)) if declared > @max_upload_size
+      raise RequestRefused.new(413, upload_cap_message(declared, limit)) if declared > limit.bytes
 
       send_continue(socket, headers, version)
       read_exactly(socket, buffer, declared)
     end
 
-    def upload_cap_message(bytes)
-      "Request body (#{bytes} bytes) exceeds TINA4_MAX_UPLOAD_SIZE (#{@max_upload_size} bytes)"
+    def upload_cap_message(bytes, limit)
+      "Request body (#{bytes} bytes) exceeds #{limit.name} (#{limit.bytes} bytes)"
     end
 
     # Expect: 100-continue - the client is waiting for permission before it
@@ -432,7 +453,7 @@ module Tina4
       raise RequestRefused.new(408, TIMED_OUT)
     end
 
-    def read_chunked(socket, buffer)
+    def read_chunked(socket, buffer, limit)
       body = +"".b
       loop do
         size_line = read_line(socket, buffer, 1024)
@@ -443,8 +464,8 @@ module Tina4
         break if size.zero?
 
         # The running counter: refuse the moment the ACTUAL bytes pass the cap.
-        if body.bytesize + size > @max_upload_size
-          raise RequestRefused.new(413, upload_cap_message(body.bytesize + size))
+        if body.bytesize + size > limit.bytes
+          raise RequestRefused.new(413, upload_cap_message(body.bytesize + size, limit))
         end
 
         body << read_exactly(socket, buffer, size)
@@ -471,23 +492,29 @@ module Tina4
 
     # ── the Rack env ────────────────────────────────────────────────────────
 
-    def build_env(method, target, version, headers, body_bytes, listener, peer)
+    # [PATH_INFO, raw path, query string, request target] for a request
+    # target. PATH_INFO stays percent-encoded, exactly as Puma hands it over
+    # (and as tina4-php's server and PHP-FPM do): the router decodes the path
+    # itself, keeping %2F and %25 encoded, and decodes each captured parameter
+    # once (Router.matchable_path). Decoding the whole path here let %2F split
+    # one parameter into two segments and decoded %2541 twice. The body limit
+    # and the Rack env both take the path from here, so they route alike.
+    def request_path(target)
       target = absolute_form_path(target)
       raw_path, query = target.split("?", 2)
-      # PATH_INFO stays percent-encoded, exactly as Puma hands it over (and
-      # as tina4-php's server and PHP-FPM do): the router decodes the path
-      # itself, keeping %2F and %25 encoded, and decodes each captured
-      # parameter once (Router.matchable_path). Decoding the whole path here
-      # let %2F split one parameter into two segments and decoded %2541 twice.
-      path_info = normalize_path(raw_path.to_s)
+      [normalize_path(raw_path.to_s), raw_path.to_s, query.to_s, target]
+    end
+
+    def build_env(method, target, version, headers, body_bytes, listener, peer)
+      path_info, raw_path, query, target = request_path(target)
 
       env = {
         "REQUEST_METHOD" => method,
         "SCRIPT_NAME" => "",
         "PATH_INFO" => path_info,
-        "REQUEST_PATH" => raw_path.to_s,
+        "REQUEST_PATH" => raw_path,
         "REQUEST_URI" => target,
-        "QUERY_STRING" => query.to_s,
+        "QUERY_STRING" => query,
         "SERVER_NAME" => @server_name,
         "SERVER_PORT" => listener.port,
         "SERVER_PROTOCOL" => version,
