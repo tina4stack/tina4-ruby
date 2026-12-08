@@ -389,5 +389,14 @@ module Tina4
       end
       !owner.nil? && owner != self
     end
+
+    # True when a bound parameter is binary data rather than text: Ruby's
+    # spelling of the Python master's `bytes`. An ASCII-8BIT String is binary
+    # (the sqlite3 gem binds it as a BLOB); so is a String whose bytes are not
+    # valid in its own encoding (invalid UTF-8 can never be text). A driver that
+    # sends text and binary differently asks this one question.
+    def self.binary_string?(value)
+      value.is_a?(String) && (value.encoding == Encoding::BINARY || !value.valid_encoding?)
+    end
   end
 end

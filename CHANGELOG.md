@@ -33,6 +33,12 @@ A handler now builds one response object; nothing reaches the socket until the a
 - Fixed: a model inside a structure handed to `JSON.generate` (or `[model].to_json`) raised `ArgumentError`, because `ORM#to_json` did not take the `JSON::State` Ruby passes.
 - The customer feedback relay (`POST /__feedback/api/turn`) forwards the agent's reply as it came: its status, its Content-Type and its exact bytes. It used to parse the reply and write it again, which changed spacing, key order and integers past 2^53, and under strict JSON would have turned some replies into a 500. A reply with a status outside 200-599 or an unusable Content-Type is a 502.
 
+### Fixed
+
+- PostgreSQL stores binary bytes with NUL bytes through a bound parameter. An ASCII-8BIT String (or one that is not valid in its encoding) bound through `execute` or an ORM save raised `ArgumentError: string contains null byte`; it now goes to the server as a binary `bytea` parameter, the way the Python master sends `bytes`, and comes back as the same ASCII-8BIT bytes. Text still binds as text.
+- MSSQL reads a `VARBINARY(MAX)`, `NVARCHAR(MAX)` or other (MAX) value whole. FreeTDS cut every such value to its first 4096 bytes without an error; the driver now sets `TEXTSIZE` to the maximum on connect, as pymssql does. MSSQL binds an invalid-UTF-8 String as bytes too.
+- `ORM#load("filter", params)` works on Firebird and MSSQL. It appended a literal `LIMIT 1`, a syntax error on both.
+
 ### Changed
 
 - A connect failure the database driver itself calls a timeout ("timeout expired", "timed out") is now reported as the Tina4 connect-timeout error naming `TINA4_DATABASE_CONNECT_TIMEOUT`, even when it arrives before the bound (libpq times itself on the wall clock). PHP already did this; the driver's error is kept as the cause.

@@ -173,13 +173,7 @@ module Tina4
       end
 
       def execute_query(sql, params = [])
-        result = exec_with_reconnect do
-          if params.empty?
-            @connection.exec(sql) # no params: sent exactly as written
-          else
-            @connection.exec_params(convert_placeholders(sql), params)
-          end
-        end
+        result = exec_with_reconnect { run_statement(sql, params) }
         track_affected(result)
         symbolize_result(result)
       end
@@ -192,13 +186,7 @@ module Tina4
         # Clear the cache so last_insert_id falls back to the lastval() probe,
         # which is the correct source for a sequence-backed bare INSERT.
         @last_returning_id = nil if sql.lstrip[0, 6].upcase == "INSERT"
-        result = exec_with_reconnect do
-          if params.empty?
-            @connection.exec(sql) # no params: sent exactly as written
-          else
-            @connection.exec_params(convert_placeholders(sql), params)
-          end
-        end
+        result = exec_with_reconnect { run_statement(sql, params) }
         track_affected(result)
         result
       end
@@ -401,6 +389,32 @@ module Tina4
       end
 
       private
+
+      # bytea's type OID in pg_type: a binary parameter is sent typed, so the
+      # server reads its bytes as bytea whatever column it meets.
+      BYTEA_OID = 17
+
+      def run_statement(sql, params)
+        return @connection.exec(sql) if params.empty? # no params: sent exactly as written
+
+        @connection.exec_params(convert_placeholders(sql), bind_params(params))
+      end
+
+      # Binary data goes as a binary bytea parameter, text stays text.
+      #
+      # libpq cannot carry a NUL in a text parameter, so the pg gem refused any
+      # bytes with one ("string contains null byte") and NUL-bearing data could
+      # never reach a bytea column through a bound parameter. An ASCII-8BIT (or
+      # invalid-encoding) String is Ruby's `bytes`: sent in binary format it
+      # arrives byte for byte, the way psycopg2 sends Python bytes. bytea comes
+      # back through the result type map as raw ASCII-8BIT bytes.
+      def bind_params(params)
+        params.map do |param|
+          next param unless Tina4::DatabaseAdapter.binary_string?(param)
+
+          { value: param, type: BYTEA_OID, format: 1 }
+        end
+      end
 
       # Record the row count of a WRITE so #affected_rows can report it.
       #
