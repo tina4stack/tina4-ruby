@@ -427,7 +427,8 @@ module Tina4
         sql = "SELECT RF.RDB\$FIELD_NAME, F.RDB\$FIELD_TYPE, RF.RDB\$NULL_FLAG, RF.RDB\$DEFAULT_SOURCE " \
               "FROM RDB\$RELATION_FIELDS RF " \
               "JOIN RDB\$FIELDS F ON RF.RDB\$FIELD_SOURCE = F.RDB\$FIELD_NAME " \
-              "WHERE RF.RDB\$RELATION_NAME = ?"
+              "WHERE RF.RDB\$RELATION_NAME = ? " \
+              "ORDER BY RF.RDB\$FIELD_POSITION"
         rows = execute_query(sql, [table_name.upcase])
 
         # The primary key comes from the constraint catalogue. This used to be
@@ -435,27 +436,34 @@ module Tina4
         # answered [] on Firebird -- which silently breaks anything that
         # introspects the key, including the filterless-write guard that lifts
         # the PK out of `data`. Same bug the Python master carried.
-        pk_sql = "SELECT SG.RDB\$FIELD_NAME FROM RDB\$INDEX_SEGMENTS SG " \
+        #
+        # Each key column also carries its 1-based place in the declared key
+        # (primary_key_position, ADR-0044 amendment), so PRIMARY KEY (b, a)
+        # sorts b, a. RDB$FIELD_POSITION in an index segment counts from 0.
+        # Row keys arrive folded by column_name, so the all-caps catalogue
+        # names are read in lowercase.
+        pk_sql = "SELECT SG.RDB\$FIELD_NAME, SG.RDB\$FIELD_POSITION FROM RDB\$INDEX_SEGMENTS SG " \
                  "JOIN RDB\$RELATION_CONSTRAINTS RC ON SG.RDB\$INDEX_NAME = RC.RDB\$INDEX_NAME " \
-                 "WHERE RC.RDB\$CONSTRAINT_TYPE = 'PRIMARY KEY' AND RC.RDB\$RELATION_NAME = ? " \
-                 "ORDER BY SG.RDB\$FIELD_POSITION"
-        pk_names = begin
-          execute_query(pk_sql, [table_name.upcase]).map do |r|
-            (r[:"RDB\$FIELD_NAME"] || r[:"rdb\$field_name"] || "").strip.upcase
-          end.reject(&:empty?).to_set
+                 "WHERE RC.RDB\$CONSTRAINT_TYPE = 'PRIMARY KEY' AND RC.RDB\$RELATION_NAME = ?"
+        pk_positions = begin
+          execute_query(pk_sql, [table_name.upcase]).to_h do |r|
+            [r[:"rdb\$field_name"].to_s.strip.upcase, r[:"rdb\$field_position"].to_i + 1]
+          end
         rescue StandardError
           # A table with no primary key is not an error.
-          Set.new
+          {}
         end
 
         rows.map do |r|
-          field_name = (r[:"RDB\$FIELD_NAME"] || r[:"rdb\$field_name"] || "").strip
+          field_name = r[:"rdb\$field_name"].to_s.strip
+          position = pk_positions[field_name.upcase]
           {
             name: field_name,
-            type: r[:"RDB\$FIELD_TYPE"] || r[:"rdb\$field_type"],
-            nullable: (r[:"RDB\$NULL_FLAG"] || r[:"rdb\$null_flag"]).nil?,
-            default: r[:"RDB\$DEFAULT_SOURCE"] || r[:"rdb\$default_source"],
-            primary_key: pk_names.include?(field_name.upcase)
+            type: r[:"rdb\$field_type"],
+            nullable: r[:"rdb\$null_flag"].nil?,
+            default: r[:"rdb\$default_source"],
+            primary_key: !position.nil?,
+            primary_key_position: position
           }
         end
       end
