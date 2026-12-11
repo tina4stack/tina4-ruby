@@ -70,7 +70,7 @@ module MwPipeline
 
     def self.after_omega(request, response)
       TRACE << :omega
-      [request, response]
+      nil
     end
   end
 
@@ -100,7 +100,7 @@ module MwPipeline
 
     def self.after_base(request, response)
       TRACE << :base_after
-      [request, response]
+      nil
     end
   end
 
@@ -144,7 +144,7 @@ module MwPipeline
     def self.after_stamp(request, response)
       TRACE << :deny_with_after_after
       response.add_header("x-after-ran", "yes")
-      [request, response]
+      nil
     end
   end
 
@@ -208,7 +208,7 @@ module MwPipeline
 
     def self.after_survivor(request, response)
       TRACE << :after_survivor
-      [request, response]
+      nil
     end
   end
 
@@ -224,7 +224,7 @@ module MwPipeline
     def self.after_tag(request, response)
       TRACE << :route_after
       response.add_header("x-route-after", "yes")
-      [request, response]
+      nil
     end
   end
 
