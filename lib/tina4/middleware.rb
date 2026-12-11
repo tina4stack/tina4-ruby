@@ -864,7 +864,12 @@ module Tina4
   #   TINA4_REFERRER_POLICY     — Referrer-Policy (default: strict-origin-when-cross-origin)
   #   TINA4_PERMISSIONS_POLICY  — Permissions-Policy (default: camera=(), microphone=(), geolocation=())
   #   TINA4_COOP                — Cross-Origin-Opener-Policy (default: same-origin-allow-popups)
+  #   TINA4_COEP                — Cross-Origin-Embedder-Policy (default: unset = no header;
+  #                               require-corp | credentialless | unsafe-none)
   class SecurityHeadersMiddleware
+    # The values a browser recognises in Cross-Origin-Embedder-Policy, matched exactly.
+    COEP_VALUES = %w[require-corp credentialless unsafe-none].freeze
+
     class << self
       # Register this middleware in the default chain (secure-by-default).
       #
@@ -883,7 +888,7 @@ module Tina4
       # server puts exactly this on its own transport rejections (ADR-0068),
       # which are written before the request's scheme is known.
       def canonical_headers
-        [
+        headers = [
           ["X-Frame-Options", ENV["TINA4_FRAME_OPTIONS"] || "SAMEORIGIN"],
           ["X-Content-Type-Options", "nosniff"],
           # ADR-0088: always name a per-response nonce in style-src AND script-src
@@ -906,6 +911,43 @@ module Tina4
           # and http://localhost), inert elsewhere.
           ["Cross-Origin-Opener-Policy", ENV["TINA4_COOP"] || "same-origin-allow-popups"]
         ]
+        # Cross-Origin-Embedder-Policy is opt-in (ADR-0097): present only when
+        # TINA4_COEP names a value the browser recognises.
+        coep = resolve_coep
+        headers << ["Cross-Origin-Embedder-Policy", coep] if coep
+        headers
+      end
+
+      # The Cross-Origin-Embedder-Policy value to send, or nil to send none (ADR-0097).
+      #
+      # TINA4_COEP is an opt-in with no default: unset or blank sends no header, so
+      # a default app embeds cross-origin images, scripts and frames exactly as
+      # before. Set it to require-corp or credentialless (with TINA4_COOP=same-origin)
+      # and the page becomes crossOriginIsolated, which SharedArrayBuffer and WASM
+      # threads need; unsafe-none is sent as written.
+      #
+      # Any other value sends NO header and logs one warning per distinct value. A
+      # browser reads an unrecognised COEP as unsafe-none anyway, so sending it
+      # would only make the response look isolated when it is not; refusing a boot
+      # or a request over a header would be worse.
+      def resolve_coep
+        value = ENV["TINA4_COEP"].to_s.strip
+        return nil if value.empty?
+        return value if COEP_VALUES.include?(value)
+
+        @coep_invalid_warned ||= {}
+        unless @coep_invalid_warned[value]
+          @coep_invalid_warned[value] = true
+          message = "TINA4_COEP=\"#{value}\" is not a Cross-Origin-Embedder-Policy value, so no " \
+            "Cross-Origin-Embedder-Policy header is sent. Use require-corp, credentialless or unsafe-none."
+          begin
+            Tina4::Log.warning(message)
+          rescue StandardError
+            # Logging must never break a request.
+            warn(message)
+          end
+        end
+        nil
       end
 
       def before_security(request, response)
