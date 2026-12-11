@@ -30,8 +30,12 @@ RSpec.describe "Dispatch pipeline contract" do
   # ── The stage list is DATA ───────────────────────────────────────
 
   it "the pipeline declares its stages in order" do
+    # rate_limit (ADR-0049) runs before everything that does work for the
+    # client - preflight, dev routes, matching and the auth gate - so a 404,
+    # a bare OPTIONS and a failed sign-in all count.
     expect(Tina4::DispatchPipeline::REQUEST_STAGES).to eq(%i[
       reset_request_caches
+      rate_limit
       cors_preflight
       websocket_upgrade
       dev_routes
@@ -61,8 +65,12 @@ RSpec.describe "Dispatch pipeline contract" do
     # bodyless_status (ADR-0050) runs after conditional_get - which can make a
     # 304 - and before head_strip: a 204/205/304 leaves with no body and no
     # representation fields on every branch, static and swagger included.
+    # rate_limit_headers runs LAST (ADR-0049): the X-RateLimit-* fields are
+    # framework-owned, so nothing a route or an earlier stage set under those
+    # names reaches the wire.
     expect(Tina4::DispatchPipeline::ALWAYS_STAGES).to eq(%i[compress_and_tag conditional_get bodyless_status
-                                                             head_strip apply_cors security_headers])
+                                                             head_strip apply_cors security_headers
+                                                             rate_limit_headers])
     expect(Tina4::DispatchPipeline::RESPONSE_STAGES).to eq(%i[
       dev_inspector_capture
       request_log

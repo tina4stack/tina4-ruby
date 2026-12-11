@@ -496,22 +496,18 @@ module Tina4
     end
   end
 
-  # RateLimiterMiddleware -- tracks requests per IP, returns 429 when exceeded.
-  # Config via env, read once at boot: TINA4_RATE_LIMIT (default 100; false, 0,
-  # no or off switches it off), TINA4_RATE_WINDOW (default 60s). A value that
-  # cannot work stops the boot (see Tina4::RateLimiter). Health and readiness
-  # probes are never counted.
+  # RateLimiterMiddleware -- the global rate limit as middleware (ADR-0049).
   #
-  # The framework attaches Tina4::DefaultRateLimiter globally at boot once
-  # TINA4_RATE_LIMIT is set; registered globally it runs before route matching
-  # and the auth gate, so a 404 and a failed sign-in count. Attached to one
-  # route it gives that route its own count, after the auth gate.
+  # Delegates to the process's one coordinator (Tina4::RateLimiter): it keeps
+  # no buckets of its own, and a request the dispatcher already counted is
+  # never counted twice - registered globally or on a route, it adds the
+  # global policy's answer for this request, not a second quota. Config via
+  # env, read once at boot: TINA4_RATE_LIMIT (off by default; true or a
+  # positive number turns it on), TINA4_RATE_WINDOW (default 60s). false, 0,
+  # no or off stand it down too. Health and readiness probes are never
+  # counted. A route that needs its own numbers uses
+  # Tina4::RateLimiter.new(limit:, window:).
   class RateLimiterMiddleware
-    def self.inherited(subclass)
-      super
-      subclass.send(:init_store)
-    end
-
     class << self
       # Registered globally, run before route matching (Middleware.pre_match_middleware).
       def pre_match?
@@ -519,96 +515,39 @@ module Tina4
       end
 
       def before_rate_limit(request, response)
-        settings = Tina4::RateLimitPolicy.current
-        return [request, response] if settings[:off] || Tina4::RateLimitPolicy.probe?(request)
-
-        limit = settings[:limit]
-        window = settings[:window]
-        ip = request.ip || "unknown"
-        now = Time.now
-
-        cleanup_if_needed(now, window)
-
-        result = @mutex.synchronize { Tina4::RateLimiter.hit(@store, ip, limit, window, now) }
-        response.headers["X-RateLimit-Limit"] = limit.to_s
-        if result[:allowed]
-          response.headers["X-RateLimit-Remaining"] = (limit - result[:count]).to_s
-          response.headers["X-RateLimit-Reset"]     = (now + window).to_i.to_s
-          return [request, response]
-        end
-
-        oldest = result[:oldest]
-        retry_after = [(oldest + window - now).ceil, 1].max
-        response.headers["X-RateLimit-Remaining"] = "0"
-        response.headers["X-RateLimit-Reset"]     = (oldest + window).to_i.to_s
-        response.headers["Retry-After"]           = retry_after.to_s
-        response.json({ error: "Too Many Requests", retry_after: retry_after }, 429)
-        [request, response]
+        shared.before_rate_limit(request, response)
       end
 
+      # Take one token for an IP. Returns [allowed, info]; info has limit,
+      # remaining, reset (absolute Unix seconds), retry_after and window.
       def check(ip)
-        settings = Tina4::RateLimitPolicy.current
-        limit = settings[:limit]
-        window = settings[:window]
-        now = Time.now
-
-        @mutex.synchronize do
-          result = Tina4::RateLimiter.hit(@store, ip, limit, window, now)
-          unless result[:allowed]
-            return [false, { limit: limit, remaining: 0, reset: (result[:oldest] + window - now).ceil, window: window }]
-          end
-
-          [true, { limit: limit, remaining: limit - result[:count], reset: window, window: window }]
-        end
+        info = shared.check(ip)
+        [info[:allowed], info]
       end
 
-      # Allow resetting state (useful in tests)
+      # Empty the global buckets (useful in tests).
       def reset!
-        @mutex.synchronize { @store.clear }
-      end
-
-      def reset_warnings!
-        Tina4::RateLimiter.reset_warnings!
+        Tina4::RateLimiter.coordinator.store.reset
       end
 
       private
 
-      def init_store
-        @store = {}
-        @mutex = Mutex.new
-        @last_cleanup = Time.now
-      end
-
-      # Sweep addresses whose window has passed, once a window.
-      def cleanup_if_needed(now, window)
-        return if now - @last_cleanup < window
-
-        @mutex.synchronize do
-          return if now - @last_cleanup < window
-
-          Tina4::RateLimiter.sweep(@store, now - window)
-          @last_cleanup = now
-        end
+      def shared
+        @shared ||= Tina4::RateLimiter.new
       end
     end
-
-    init_store
   end
 
-  # The limiter Tina4.initialize! attaches globally once TINA4_RATE_LIMIT is set
-  # (see Tina4::RateLimiter). Its own class, so its count is separate from a
-  # RateLimiterMiddleware attached to a route.
+  # Kept for applications that called it: the dispatcher now counts every
+  # request itself once TINA4_RATE_LIMIT turns limiting on, so there is
+  # nothing to attach.
   class DefaultRateLimiter < RateLimiterMiddleware
     class << self
-      # Read the policy once (raises RateLimitConfigError for a value that cannot
-      # work) and attach globally when TINA4_RATE_LIMIT is set and not off,
-      # unless the app already registered RateLimiterMiddleware globally itself.
+      # Read and check the policy once (raises RateLimitConfigError for a value
+      # that cannot work). Returns whether limiting is on. Registers nothing:
+      # the dispatcher's rate-limit stage does the counting.
       def attach_from_env
-        return false unless Tina4::RateLimitPolicy.load![:enabled]
-        return true if Tina4::Middleware.global_middleware.include?(RateLimiterMiddleware)
-
-        Tina4::Middleware.use(self)
-        true
+        Tina4::RateLimitPolicy.load![:enabled]
       end
     end
   end
