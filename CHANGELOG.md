@@ -60,6 +60,18 @@ A handler now builds one response object; nothing reaches the socket until the a
 - MSSQL reads a `VARBINARY(MAX)`, `NVARCHAR(MAX)` or other (MAX) value whole. FreeTDS cut every such value to its first 4096 bytes without an error; the driver now sets `TEXTSIZE` to the maximum on connect, as pymssql does. MSSQL binds an invalid-UTF-8 String as bytes too.
 - `ORM#load("filter", params)` works on Firebird and MSSQL. It appended a literal `LIMIT 1`, a syntax error on both.
 
+### Added
+
+- **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends
+  no header, as before. `require-corp`, `credentialless` or `unsafe-none` is sent as written on
+  every response the security headers reach (routed, static, 404); with `TINA4_COOP=same-origin`
+  that makes the page cross-origin isolated, which `SharedArrayBuffer` and WASM threads need.
+  Any other value sends no header and logs one warning naming it. Proven by `spec/coep_contract_spec.rb` on a
+  real server.
+- **`ormcollection_contract.json` (ADR-0064).** The shared fixture ADR-0064 owed now drives
+  `spec/ormcollection_contract_spec.rb` against a real SQLite file and real PostgreSQL. No behaviour change: all
+  four frameworks already agreed on every call.
+
 ### Changed
 
 - A connect failure the database driver itself calls a timeout ("timeout expired", "timed out") is now reported as the Tina4 connect-timeout error naming `TINA4_DATABASE_CONNECT_TIMEOUT`, even when it arrives before the bound (libpq times itself on the wall clock). PHP already did this; the driver's error is kept as the cause.
