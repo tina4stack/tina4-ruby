@@ -34,6 +34,11 @@ TCP and the lab's Redis/Valkey. Ships in 3.13.171. Central plan:
 - [x] Ruby's `redact` of a bare `redis://password@host` URL: covered (Python's regex leaves that form unredacted - flagged)
 
 ## Commits
-- (filled on push)
+- 1a06236  rate-limit: settle ADR-0049 - token bucket, opt-in, validated proxies, shared provider (PR #245)
 
-## Status: In Progress
+## Evidence (Windows 11 native, Ruby 3.3.10, lab Redis/Valkey)
+- Red first on origin/v3 61f3211: 26 examples, 21 failures (the 5 green there were already Ruby behaviour)
+- Green: contract 26/0; 43 neighbouring files 668 examples, 0 failures, 0 pending (TINA4_REQUIRE_SERVICES=1)
+- Mutation: 30 mutations across all 13 invariants, every one red (table in PR #245)
+
+## Status: In Progress (CI on PR #245)
