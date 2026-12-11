@@ -60,6 +60,7 @@ module Tina4
     # `match_route`'s not-found fallback because routes beat files (ADR-0010).
     REQUEST_STAGES = %i[
       reset_request_caches
+      rate_limit
       cors_preflight
       websocket_upgrade
       dev_routes
@@ -102,6 +103,7 @@ module Tina4
       head_strip
       apply_cors
       security_headers
+      rate_limit_headers
     ].freeze
 
     # The three headers whose presence shows SecurityHeadersMiddleware already
@@ -171,6 +173,27 @@ module Tina4
     def reset_request_caches(_ctx)
       Tina4::Database.reset_request_caches if defined?(Tina4::Database)
       nil
+    end
+
+    # Rate limiting (ADR-0049), before everything that does work for the
+    # client: CORS preflight, dev routes, route matching and the auth gate, so
+    # a 404, a bare OPTIONS, a static file and a failed sign-in all count.
+    # Nothing happens while TINA4_RATE_LIMIT leaves it off. The exact health
+    # and readiness paths and a valid CORS preflight (Origin AND
+    # Access-Control-Request-Method) are never counted. The decision is kept
+    # in the env (counted once, however many limiters ask) and
+    # #rate_limit_headers writes the allowed fields last; a refusal is the
+    # canonical 429, which the always-stages give CORS and the security
+    # headers and strip for HEAD like any other response.
+    def rate_limit(ctx)
+      return nil unless Tina4::RateLimitPolicy.current.enabled
+      return nil if Tina4::RateLimitPolicy.preflight?(ctx.env)
+
+      client = Tina4.client_ip(ctx.env["REMOTE_ADDR"], ctx.env["HTTP_X_FORWARDED_FOR"], ctx.env["HTTP_X_REAL_IP"])
+      decision = Tina4::RateLimiter.decide(ctx.env, client)
+      return nil if decision.nil? || decision.allowed
+
+      Tina4::RateLimiter.denied_triple(decision)
     end
 
     # Fast-path: CORS preflight. Real CORS preflight requests carry an Origin
@@ -594,6 +617,20 @@ module Tina4
       return nil if new_headers == headers
 
       [status, new_headers, body]
+    end
+
+    # ALWAYS stage, last: the global limiter's X-RateLimit-* fields for an
+    # allowed request (ADR-0049). They are framework-owned while the limiter
+    # is on, so whatever a route or middleware set under those names, in any
+    # casing, is replaced with the decision taken for this request.
+    def rate_limit_headers(ctx, response)
+      decision = ctx.env[Tina4::RateLimiter::DECISION_KEY]
+      return nil unless decision&.allowed
+
+      status, headers, body = response
+      owned = Tina4::RateLimiter.allowed_headers(decision)
+      kept = headers.reject { |name, _| owned.key?(name.to_s.downcase) }
+      [status, kept.merge(owned), body]
     end
 
     # Capture the request for the dev inspector.

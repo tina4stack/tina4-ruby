@@ -267,41 +267,119 @@ module Tina4
     Tina4::Env.is_truthy(value)
   end
 
+  # TINA4_TRUSTED_PROXIES holds an entry that cannot work (ADR-0049).
+  class TrustedProxyConfigError < ArgumentError; end
+
   # Parsed TINA4_TRUSTED_PROXIES, cached on the raw env string so a change is
   # picked up but the parse does not run per request. [raw_value, networks]
   @trusted_proxy_cache = [nil, [].freeze]
 
+  # Parse TINA4_TRUSTED_PROXIES. Raises Tina4::TrustedProxyConfigError.
+  #
+  # A comma list ("10.0.0.0/8, 192.168.1.5, ::1, fd00::/8") or a JSON array of
+  # strings. Empty or unset means trust NOTHING, the secure default. Every
+  # entry must be an exact address or a CIDR range: an empty member, a port,
+  # brackets, a zone id, a hostname, a zero-padded octet, an out-of-range
+  # prefix or a value mixing the two forms stops the boot (ADR-0049 supersedes
+  # ADR-0019's skip-and-log), because a silently skipped entry leaves a real
+  # proxy untrusted and looks like the whole site over-limiting. A CIDR with
+  # host bits set names its network: 10.0.0.5/8 is 10.0.0.0/8.
+  def self.parse_trusted_proxies(raw)
+    text = raw.to_s.strip
+    return [].freeze if text.empty?
+
+    entries = if text.start_with?("[")
+                parsed = begin
+                  JSON.parse(text)
+                rescue JSON::ParserError
+                  nil
+                end
+                unless parsed.is_a?(Array) && parsed.all? { |entry| entry.is_a?(String) }
+                  raise TrustedProxyConfigError,
+                        "TINA4_TRUSTED_PROXIES=#{raw.inspect} is not valid: a list must be a JSON array of " \
+                        'address or CIDR strings, e.g. ["10.0.0.0/8", "fd00::/8"].'
+                end
+                parsed
+              else
+                text.split(",", -1).map(&:strip)
+              end
+    entries.map do |entry|
+      proxy_network(entry) || raise(
+        TrustedProxyConfigError,
+        "TINA4_TRUSTED_PROXIES=#{raw.inspect} is not valid: #{entry.inspect} is not an IP address or CIDR " \
+        "range. Use exact addresses or networks, e.g. 10.0.0.0/8, 192.168.1.5, fd00::/8 (no ports, " \
+        "brackets, zone ids or empty entries)."
+      )
+    end.freeze
+  end
+
+  # One trusted-proxy entry as a network (IPAddr), or nil when it is malformed.
+  def self.proxy_network(entry)
+    return nil if entry.empty? || entry.include?("%")
+
+    head, slash, prefix = entry.partition("/")
+    address = strict_ip(head)
+    return nil if address.nil?
+    return address.mask(address.ipv4? ? 32 : 128) if slash.empty?
+    return nil unless prefix.match?(/\A[0-9]+\z/) && prefix.to_i <= (address.ipv4? ? 32 : 128)
+
+    address.mask(prefix.to_i)
+  end
+
+  # Exactly one IP address as an IPAddr, or nil (ADR-0049). For configuration
+  # and forwarded headers: no brackets, ports, zone ids, prefixes, hostnames,
+  # surrounding blanks or zero-padded octets. IPv4-mapped IPv6 is unmapped.
+  def self.strict_ip(value)
+    text = value.to_s
+    return nil if text.empty? || text != text.strip || text.match?(%r{[\[\]%/]})
+
+    unmapped(IPAddr.new(text))
+  rescue IPAddr::Error, ArgumentError
+    nil
+  end
+
+  # An IPv4-mapped IPv6 address as its IPv4 form, so one client has one key.
+  def self.unmapped(address)
+    address.ipv6? && address.ipv4_mapped? ? address.native : address
+  end
+
+  # A SOCKET PEER as an IPAddr, or nil. The transport's own peer address is
+  # read leniently (the "[::1]" bracket form, a zone id); configuration and
+  # forwarded headers go through strict_ip, which refuses both.
+  def self.peer_ip(value)
+    text = normalise_ip(value)
+    return nil if text.empty? || text.include?("/")
+
+    unmapped(IPAddr.new(text))
+  rescue IPAddr::Error, ArgumentError
+    nil
+  end
+
+  # The canonical text of an address: IPv6 compressed lower case, IPv4-mapped
+  # unmapped, so "2001:DB8:0:0:0:0:0:1" and "2001:db8::1" are one client.
+  def self.canonical_ip(value)
+    peer_ip(value)&.to_s || ""
+  end
+
   # The configured trusted-proxy networks, from TINA4_TRUSTED_PROXIES.
   #
-  # Comma-separated exact addresses and/or CIDR ranges, IPv4 and IPv6:
-  # "10.0.0.0/8, 192.168.1.5, ::1, fd00::/8". Empty or unset means trust
-  # NOTHING, which is the secure default: X-Forwarded-For is then ignored
-  # entirely and the raw socket peer identifies the client. See ADR-0019.
+  # The boot validates the setting (an invalid one stops it); this is the
+  # per-request read, cached on the raw string. Should the environment change
+  # to an invalid value after boot, nothing is trusted - the safe reading -
+  # and that is logged once.
   def self.trusted_proxy_networks
     raw = ENV["TINA4_TRUSTED_PROXIES"].to_s
     cached_raw, cached_networks = @trusted_proxy_cache
     return cached_networks if raw == cached_raw
 
-    networks = []
-    raw.split(",").each do |entry|
-      entry = normalise_ip(entry)
-      next if entry.empty?
-
-      begin
-        networks << IPAddr.new(entry)
-      rescue IPAddr::Error, ArgumentError
-        # Loud, and exactly once per distinct config value (the cache below
-        # means this parse runs once). A silently-skipped entry would leave a
-        # real proxy untrusted, which looks like the app over-limiting every
-        # client - a very expensive typo to debug.
-        Tina4::Log.error(
-          "TINA4_TRUSTED_PROXIES: ignoring invalid entry '#{entry}' - " \
-          "expected an IP address or CIDR range, e.g. 10.0.0.0/8 or 192.168.1.5"
-        )
-      end
+    networks = begin
+      parse_trusted_proxies(raw)
+    rescue TrustedProxyConfigError => e
+      Tina4::Log.error("#{e.message} Trusting no proxy.")
+      [].freeze
     end
-    @trusted_proxy_cache = [raw, networks.freeze]
-    @trusted_proxy_cache[1]
+    @trusted_proxy_cache = [raw, networks]
+    networks
   end
 
   # Is this address a configured trusted proxy?
@@ -309,18 +387,42 @@ module Tina4
     networks = trusted_proxy_networks
     return false if networks.empty?
 
-    address = normalise_ip(address)
-    return false if address.empty?
+    parsed = peer_ip(address)
+    !parsed.nil? && networks.any? { |network| network.include?(parsed) }
+  end
 
-    begin
-      parsed = IPAddr.new(address)
-    rescue IPAddr::Error, ArgumentError
-      return false
+  # The canonical client address (ADR-0049), or "" when the peer is unknown.
+  # The ONE resolver behind Tina4::Request#ip and the rate limiter's key.
+  #
+  # X-Forwarded-For is set by whoever sends it, so it is consulted only when
+  # the raw socket peer is listed in TINA4_TRUSTED_PROXIES; otherwise the peer
+  # IS the client. From a trusted peer every comma member must be exactly one
+  # IP address: one malformed member (empty, a port, brackets, a zone id, a
+  # hostname) voids the whole chain and the peer is used, so a malformed value
+  # can never choose a rate-limit bucket. For a valid chain the RIGHTMOST hop
+  # that is not itself a trusted proxy wins (a client can prepend; the proxy
+  # appends); when every hop is trusted, the leftmost. With no X-Forwarded-For,
+  # one valid X-Real-IP is used.
+  def self.client_ip(peer, forwarded_for, real_ip)
+    peer_address = peer_ip(peer)
+    return "" if peer_address.nil?
+
+    networks = trusted_proxy_networks
+    return peer_address.to_s unless networks.any? { |network| network.include?(peer_address) }
+
+    forwarded = forwarded_for.to_s
+    unless forwarded.strip.empty?
+      hops = forwarded.split(",", -1).map { |member| strict_ip(member.strip) }
+      return peer_address.to_s if hops.any?(&:nil?)
+
+      client = hops.reverse.find { |hop| networks.none? { |network| network.include?(hop) } }
+      return (client || hops.first).to_s
     end
-    # A peer arriving as ::ffff:10.0.0.1 must match an allow-list entry of
-    # 10.0.0.0/8 - dual-stack listeners hand out the mapped form routinely.
-    parsed = parsed.native if parsed.ipv4_mapped?
-    networks.any? { |network| network.include?(parsed) }
+
+    real = real_ip.to_s.strip
+    return peer_address.to_s if real.empty?
+
+    (strict_ip(real) || peer_address).to_s
   end
 
   # Strip the decorations a peer address can arrive with: the "[::1]" bracket
@@ -514,13 +616,15 @@ module Tina4
       # Tina4::Auth::InsecureSecretError naming TINA4_SECRET.
       Tina4::Auth.require_boot_secret!
 
-      # Rate limiting: setting TINA4_RATE_LIMIT switches it on (100 requests per
-      # 60 s per client address unless it says otherwise); false, 0, no or off
-      # switches it off. The policy is read once, here: a value that cannot work
-      # raises RateLimitConfigError and stops the boot. It runs before route
-      # matching, so it is the first framework check a request meets - before
-      # CSRF and the auth gate.
-      Tina4::DefaultRateLimiter.attach_from_env
+      # Rate limiting (ADR-0049): off by default; TINA4_RATE_LIMIT=true turns
+      # it on at 240 requests per 60 s per client address, a number sets the
+      # limit. The policy is read and checked once, here - the limit, the
+      # window, TINA4_RATE_LIMIT_URL and TINA4_TRUSTED_PROXIES, the topology,
+      # and (when on) that a shared provider answers - so a value that cannot
+      # work raises RateLimitConfigError and stops the boot before anything
+      # listens. The dispatcher's rate_limit stage then counts each request
+      # before CORS preflight, route matching and the auth gate.
+      Tina4::RateLimitPolicy.load!
 
       # Auto-attach CSRF protection when TINA4_CSRF is enabled (OFF by default).
       # Mirrors the Python master's attach_csrf_from_env -- the env flag is the

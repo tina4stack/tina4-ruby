@@ -493,29 +493,12 @@ module Tina4
 
     private
 
-    # Resolve the client IP, honouring forwarding headers ONLY behind a trusted
-    # proxy. X-Forwarded-For is set by whoever sends it, so an unfiltered read
-    # lets any client choose its own rate-limit bucket - and choose SOMEONE
-    # ELSE'S. See ADR-0019.
-    #
-    # Within the chain the RIGHTMOST entry that is not itself a trusted proxy
-    # wins. Taking the leftmost would be no safer than trusting the header
-    # outright: a client can prepend its own hop, and the proxy appends rather
-    # than replaces. This is the algorithm Rack uses (Rack::Request#ip).
+    # The canonical client address through the framework's one resolver
+    # (Tina4.client_ip, ADR-0049): forwarding headers count only from a proxy
+    # listed in TINA4_TRUSTED_PROXIES, a malformed chain is ignored as a whole,
+    # and "" means the socket peer is unknown.
     def extract_client_ip
-      peer = @remote_ip.to_s
-      return peer.empty? ? "127.0.0.1" : peer unless Tina4.trusted_proxy?(peer)
-
-      forwarded = @env["HTTP_X_FORWARDED_FOR"]
-      if forwarded && !forwarded.empty?
-        hops = forwarded.split(",").map(&:strip).reject(&:empty?)
-        client = hops.reverse.find { |hop| !Tina4.trusted_proxy?(hop) }
-        # Every hop is itself a trusted proxy - the peer is the best we have.
-        return client || peer
-      end
-
-      real_ip = @env["HTTP_X_REAL_IP"].to_s.strip
-      real_ip.empty? ? peer : real_ip
+      Tina4.client_ip(@remote_ip, @env["HTTP_X_FORWARDED_FOR"], @env["HTTP_X_REAL_IP"])
     end
 
     def extract_headers
