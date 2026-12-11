@@ -1357,7 +1357,9 @@ module Tina4
         result = self.class.db.fetch_one(sql, [id])
       else
         # Filter-SQL form: user.load("email = ?", ["a@b.c"])
-        sql = "SELECT * FROM #{self.class.table_name} WHERE #{filter} LIMIT 1"
+        # No LIMIT here (the Python master has none): fetch_one already keeps
+        # one row, and a literal LIMIT is a syntax error on Firebird and MSSQL.
+        sql = "SELECT * FROM #{self.class.table_name} WHERE #{filter}"
         result = self.class.db.fetch_one(sql, params)
       end
       return false unless result

@@ -64,6 +64,12 @@ module Tina4
         Tina4::DatabaseAdapter.bounding_connect(options[:host], options[:port]) do
           @connection = TinyTds::Client.new(**options)
         end
+        # FreeTDS caps a (MAX) / text / image value at TEXTSIZE, 4096 bytes by
+        # default, and tiny_tds has no option for it: a 64 KiB VARBINARY(MAX)
+        # read back as its first 4096 bytes, silently. pymssql (the Python
+        # master) sets the same maximum when it connects.
+        @connection.execute("SET TEXTSIZE 2147483647").do
+        @connection
       end
 
       def close
@@ -306,14 +312,15 @@ module Tina4
         end
       end
 
-      # Bind a String parameter. ASCII-8BIT (binary) bytes become a T-SQL
+      # Bind a String parameter. Binary bytes (ASCII-8BIT, or not valid in their
+      # encoding: Tina4::DatabaseAdapter.binary_string?) become a T-SQL
       # varbinary literal `0x...`, NOT a quoted string: FreeTDS (tiny_tds) cannot
       # carry raw binary through a quoted literal - a NUL byte breaks the TDS
       # stream / truncates the value - whereas a `0x` literal round-trips
       # byte-for-byte (MEASURED against real SQL Server). A text String keeps the
       # quote-doubled literal (correct T-SQL escaping).
       def interpolate_string(param)
-        if param.encoding == Encoding::BINARY
+        if Tina4::DatabaseAdapter.binary_string?(param)
           param.empty? ? "0x" : "0x#{param.unpack1('H*')}"
         else
           "'#{param.gsub("'", "''")}'"

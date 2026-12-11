@@ -747,3 +747,19 @@ jobs:
             echo "::error::the remaining Firebird specs had pending (skipped) examples — some live-FB coverage did not run."; exit 1
           fi
           echo "remaining Firebird specs RAN against live Firebird and passed (0 pending)."
+
+      # The binary-parameter spec runs every engine; this job provisions only
+      # Firebird, so run just its Firebird examples (tagged firebird_watchdog)
+      # here, with the same 0-failure / 0-pending proof. The other engines run
+      # in `test`.
+      - name: Run the Firebird binary-parameter cases (no-silent-skip guard)
+        run: |
+          set -o pipefail
+          out=$(bundle exec rspec spec/binary_param_nul_spec.rb --tag firebird_watchdog \
+            --format documentation 2>&1 | tee /dev/stderr)
+          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
+            echo "::error::the Firebird binary-parameter cases did not report examples with 0 failures."; exit 1; }
+          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
+            echo "::error::the Firebird binary-parameter cases had pending (skipped) examples."; exit 1
+          fi
+          echo "Firebird binary-parameter cases RAN against live Firebird and passed (0 pending)."
