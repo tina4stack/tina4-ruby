@@ -423,7 +423,7 @@ module Tina4
               "- forcing the remaining connections closed"
             )
           end
-          guard_teardown { @server.abort_connections if @server.respond_to?(:abort_connections) }
+          guard_teardown { @server.shutdown(abort: true) if @server.is_a?(Tina4::HttpServer) }
         end
 
         # CLEANUP inside the reserve, then STOPPED.

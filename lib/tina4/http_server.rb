@@ -142,7 +142,14 @@ module Tina4
     # the kernel) and close keep-alive connections waiting for their next
     # request. A request already being served runs to completion; draining it is
     # Tina4::Shutdown's job (TINA4_SHUTDOWN_TIMEOUT).
-    def shutdown
+    # Stop accepting: close every listener and every keep-alive connection
+    # waiting for its next request. A request being served is left to finish.
+    #
+    # abort: true is for when the drain deadline has passed: every connection
+    # still open closes too (a request still being served included), so its
+    # client sees the connection end now instead of waiting on a handler the
+    # process is about to leave behind.
+    def shutdown(abort: false)
       @running = false
       @listeners.each do |listener|
         listener.socket.close
@@ -151,25 +158,8 @@ module Tina4
       end
       @lock.synchronize do
         @connections.each do |socket, state|
-          next unless state == :idle
+          next unless abort || state == :idle
 
-          @connections[socket] = :closed
-          begin
-            socket.close
-          rescue IOError, SystemCallError
-            # already closed
-          end
-        end
-        @slot_freed.broadcast
-      end
-    end
-
-    # The drain deadline passed: close every connection still open (a request
-    # still being served included), so its client sees the connection end now
-    # instead of waiting on a handler the process is about to leave behind.
-    def abort_connections
-      @lock.synchronize do
-        @connections.each_key do |socket|
           @connections[socket] = :closed
           begin
             socket.close
