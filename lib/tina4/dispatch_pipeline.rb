@@ -90,7 +90,13 @@ module Tina4
     # static file are all produced OUTSIDE the post-match middleware pass that
     # runs SecurityHeadersMiddleware, so they left without CSP, nosniff and
     # X-Frame-Options (python #137, php CSRF-403 parity).
+    #
+    # `csrf_cookie` is FIRST and here rather than in RESPONSE_STAGES for the
+    # same reason: it runs after every after-hook, so a Cache-Control a route or
+    # middleware set cannot reopen a page carrying a cookie-bound form token to
+    # caches, and it reaches every response however it was produced (ADR-0119).
     ALWAYS_STAGES = %i[
+      csrf_cookie
       compress_and_tag
       conditional_get
       bodyless_status
@@ -696,6 +702,18 @@ module Tina4
     rescue StandardError
       # Injection is best-effort - never break the response.
       nil
+    end
+
+    # Set the signed CSRF cookie a cookie-bound form token needs, and mark the
+    # response as never cacheable (ADR-0119).
+    def csrf_cookie(ctx, response)
+      return nil unless Tina4::CsrfCookie.in_use? && response.is_a?(Array)
+
+      status, headers, body = response
+      headers = Tina4::CsrfCookie.no_store(headers)
+      line = Tina4::CsrfCookie.cookie_line(ctx.env, Tina4::Auth.hmac_secret.to_s)
+      add_set_cookie(headers, line) if line
+      [status, headers, body]
     end
 
     # Save the session and set the cookie if a session was used.

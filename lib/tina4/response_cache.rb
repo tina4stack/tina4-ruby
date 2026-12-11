@@ -623,6 +623,10 @@ module Tina4
     # @return [Boolean]
     def may_store?(request, response)
       return false if vary_fields(response).include?("*")
+      # A page carrying a form token bound to the visitor's CSRF cookie is never
+      # stored, whatever its headers say: every later visitor would be handed
+      # the first visitor's token and get 403 (ADR-0119 s6).
+      return false if Tina4::CsrfCookie.in_use?
       return false unless (cache_control_tokens(response) & %w[no-store private no-cache]).empty?
       return shared_cache_allowed?(response) unless header_value(request, "Authorization").nil?
       return shared_cache_allowed?(response) unless header_value(request, "Cookie").nil?

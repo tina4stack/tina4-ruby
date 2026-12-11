@@ -23,6 +23,12 @@ The limiter stays off by default, as it was in Ruby; once on, it is one token bu
 - **`request.ip` ignores a malformed `X-Forwarded-For` from a trusted proxy as a whole** and uses the proxy's own address; when every hop is a trusted proxy the leftmost one is the client, a single valid `X-Real-IP` is used only when there is no `X-Forwarded-For`, and every address is canonical (IPv6 compressed lower case, IPv4-mapped unmapped). Before, the malformed text itself could become the client address. A request with no socket peer has `request.ip == ""` (it was `"127.0.0.1"`), and is limited as `ip:unknown`.
 - **New `TINA4_RATE_LIMIT_URL`**: `memory://` (default) or `redis://` / `valkey://` (`[[user]:password@]host[:port][/db][?prefix=name]`) to share one quota between workers through one atomic Lua script, over the framework's own RESP client (no gem). With limiting on, `memory://` and `WEB_CONCURRENCY` above 1 stops the boot, and so does a Redis that does not answer. An outage after boot lets requests through with no rate fields, logs one error a minute and sets `Tina4::RateLimiter.degraded?` until Redis answers again; it never falls back to process memory. Errors never show the URL's password.
 
+### A public form page stores no session (ADR-0119)
+
+- `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. The CSRF middleware refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
+- A response carrying a cookie-bound token is sent `Cache-Control: no-store`, replacing any `Cache-Control` the route set, and `ResponseCache` never stores it.
+- Upgrading: forms rendered before the upgrade keep working (their session was stored and lives until it expires). During a rolling upgrade, an anonymous form rendered by 3.13.171 and posted to an older instance is refused with 403.
+
 ### Response types (ADR-0050): one buffered response, strict JSON, explicit types
 
 A handler now builds one response object; nothing reaches the socket until the after-middleware has run. These change what your routes send, so read the migration lines.

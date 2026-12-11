@@ -621,6 +621,9 @@ module Tina4
   #     session_id passes only when the request session's id resolves and is
   #     equal; a token with no session_id passes only when the request has no
   #     session at all (see .session_binding_holds?).
+  #   - Cookie binding (ADR-0119): a token with a csrf_cookie claim (rendered
+  #     for a visitor with no session) passes only with a tina4_csrf cookie the
+  #     server signed whose value matches the claim (Tina4::CsrfCookie).
   #   - Every rejection is HTTP 403 with the CSRF_INVALID envelope
   #     ({error:true, code:"CSRF_INVALID", message:, status:403}) via
   #     response.error -- byte-identical to Python/PHP/Node.
@@ -728,6 +731,18 @@ module Tina4
 
         # 12. Session binding -- a token is accepted only on the session it was
         #     minted for (see .session_binding_holds?).
+        # A token rendered for a visitor with no session is bound to the signed
+        # tina4_csrf cookie (ADR-0119): it passes only with a cookie the server
+        # signed whose value matches the token's binding.
+        if payload.key?(Tina4::CsrfCookie::BINDING_CLAIM)
+          cookies = request.respond_to?(:cookies) ? request.cookies : {}
+          cookie = cookies.is_a?(Hash) ? cookies[Tina4::CsrfCookie::COOKIE_NAME] : nil
+          unless Tina4::CsrfCookie.binding_holds?(payload[Tina4::CsrfCookie::BINDING_CLAIM], cookie, secret.to_s)
+            return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
+          end
+          return [request, response] if payload["session_id"].to_s.empty?
+        end
+
         unless session_binding_holds?(payload["session_id"], current_session_id(request))
           return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
         end
@@ -756,15 +771,12 @@ module Tina4
       # binding off.
       #
       # An UNBOUND token passes only when the request has no session at all.
-      # Frond binds every token it renders during a request to that request's
-      # session, and every dispatched request has one (a fresh session is kept
-      # by the _tina4_csrf marker, so a page rendered before the visitor had a
-      # session still posts back under the same id). An unbound token therefore
-      # comes only from a render outside a request or a hand-minted token, and
-      # accepting it on a request that has a session would let any visitor
-      # replay it against any other for its whole lifetime. With no session at
-      # all there is nothing to bind to, and Frond itself mints unbound tokens
-      # then, so the form keeps working.
+      # Frond binds every token it renders during a request: to the visitor's
+      # session when it has one, else to the signed tina4_csrf cookie
+      # (ADR-0119, checked before this). An unbound token therefore comes only
+      # from a render outside a request or a hand-minted token, and accepting
+      # it on a request that has a session would let any visitor replay it
+      # against any other for its whole lifetime.
       def session_binding_holds?(token_session_id, current_id)
         claim = token_session_id.to_s
         return current_id.nil? if claim.empty?
