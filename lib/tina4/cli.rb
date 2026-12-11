@@ -2796,17 +2796,18 @@ module Tina4
         class #{name}
           def self.before_#{snake}(request, response)
             # Runs before the route handler.
-            # Return [request, response] to continue, or
-            # return [request, response.json({ error: "Unauthorized" }, 401)] to block.
+            # Return nil to continue, return response.json({ error: "Unauthorized" }, 401)
+            # to answer and stop, or return false to refuse with a 403.
             # tina4:edit  guard the request here
             Tina4::Log.info("#{name}: \#{request.method} \#{request.path}")
-            [request, response]
+            nil
           end
 
           def self.after_#{snake}(request, response)
-            # Runs after the route handler.
+            # Runs after the route handler. Change the response in place and
+            # return nil, or return a new Response to replace it.
             # tina4:edit  post-process the response here
-            [request, response]
+            nil
           end
         end
       RUBY
