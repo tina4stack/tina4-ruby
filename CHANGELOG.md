@@ -10,7 +10,7 @@ https://tina4.com/ruby/36-releases
 
 ### `.cache` really caches
 
-- `Router.get(...).cache` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now `.cache` puts the route behind the response cache with no middleware listed. `.cache(ttl)` takes an optional TTL, and with none the TTL is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that already lists `ResponseCache` keeps it, and a given TTL replaces it. `Route#cached?` reports the declaration.
+- `Router.get(...).cache` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now `.cache` puts the route behind the response cache with no middleware listed. `.cache(ttl)` takes an optional TTL, and with none the TTL is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that already lists `ResponseCache` keeps it, and a given TTL replaces it. The dev-admin route list now reports the declaration (it asked for a `cached?` method that did not exist, so every route read as uncached).
 - Upgrading: a route marked `.cache` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove `.cache` from any route whose GET response must be fresh on every request.
 
 ### A public form page stores no session (ADR-0119)

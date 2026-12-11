@@ -169,7 +169,7 @@ RSpec.describe "Route cache declaration (cache_contract.json)" do
   it "lists a route declared cached as cached" do
     route = Tina4::Router.routes.find { |r| r.path == "#{@base}/chained" }
     plain = Tina4::Router.routes.find { |r| r.path == "#{@base}/plain" }
-    expect(route.cached?).to be(true)
-    expect(plain.cached?).to be(false)
+    expect(route.cached).to be(true)
+    expect(plain.cached).to be(false)
   end
 end

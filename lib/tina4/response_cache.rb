@@ -167,6 +167,26 @@ module Tina4
     # ── Class-level hooks, so `middleware: [Tina4::ResponseCache]` works ──
 
     class << self
+      # A route's middleware list with the response cache on it, for Route#cache.
+      # A list that already holds the cache (the class, an instance, or a
+      # "ResponseCache[:ttl]" spec) keeps it, so it runs once; a given +ttl+
+      # replaces it with "ResponseCache:<ttl>". Otherwise the spec is appended:
+      # "ResponseCache" uses TINA4_CACHE_TTL (default 60).
+      def attach_to(middleware, ttl = nil)
+        spec = ttl.nil? ? "ResponseCache" : "ResponseCache:#{Integer(ttl)}"
+        listed = middleware.index { |mw| middleware_entry?(mw) }
+        return middleware.dup + [spec] if listed.nil?
+
+        middleware.dup.tap { |list| list[listed] = spec if ttl }
+      end
+
+      # Whether a route middleware entry is the response cache.
+      def middleware_entry?(middleware)
+        return middleware.partition(":").first == "ResponseCache" if middleware.is_a?(::String)
+
+        middleware == self || middleware.is_a?(self)
+      end
+
       # Middleware.discover_methods walks klass.singleton_class and calls
       # klass.send(name, ...) -- it finds CLASS methods only. before_cache and
       # after_cache are INSTANCE methods, so attaching the class discovered no

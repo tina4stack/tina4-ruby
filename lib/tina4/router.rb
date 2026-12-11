@@ -157,28 +157,9 @@ module Tina4
     # lists is used, not doubled; a given +ttl+ replaces it. Before 3.13.171 this
     # set a flag nothing read, so a route declared cached was never cached.
     def cache(ttl = nil)
-      spec = ttl.nil? ? "ResponseCache" : "ResponseCache:#{Integer(ttl)}"
-      listed = @middleware.index { |mw| Route.response_cache?(mw) }
-      if listed.nil?
-        @middleware = @middleware.dup + [spec]
-      elsif ttl
-        @middleware = @middleware.dup.tap { |list| list[listed] = spec }
-      end
+      @middleware = Tina4::ResponseCache.attach_to(@middleware, ttl)
       @cached = true
       self
-    end
-
-    # Whether the route was declared cached (the dev-admin route list reads it).
-    def cached?
-      @cached == true
-    end
-
-    # Whether a middleware entry is the response cache: the class, an instance,
-    # or a "ResponseCache[:ttl]" string spec.
-    def self.response_cache?(middleware)
-      return middleware.partition(":").first == "ResponseCache" if middleware.is_a?(::String)
-
-      middleware == Tina4::ResponseCache || middleware.is_a?(Tina4::ResponseCache)
     end
 
     # Dual-mode, like #middleware. With a limit: cap this route's request body
