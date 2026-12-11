@@ -186,6 +186,40 @@ author = post.user         # the post's author (belongs_to)
 `has_one`, `has_many`, and `belongs_to` are all available. Prevent N+1 with eager loading:
 `User.all(include: ["posts"])` or `User.find(1, include: ["posts"])`.
 
+**The column is indexed; the constraint is opt-in.** When `create_table` or a migration from
+`tina4 generate model` builds the table, every `foreign_key_field` column gets an index named
+`idx_<table>_<column>`, on every engine. Pass `index: false` to leave it out. Tina4 writes no
+`REFERENCES` and no `ON DELETE` unless the field asks for one:
+
+```ruby
+class Post < Tina4::ORM
+  integer_field :id, primary_key: true, auto_increment: true
+  foreign_key_field :user_id, references: User, constraint: true, on_delete: :cascade
+  string_field  :title
+end
+```
+
+`on_delete:` takes `:cascade`, `:set_null`, `:restrict` or `:no_action` (the default; the
+strings `"cascade"`, `"set null"` and so on work too), and only with `constraint: true`: on its
+own it raises `ArgumentError` when the class is defined. The database now refuses a `user_id`
+that points at nothing, and deleting a user deletes their posts. Create the users table before
+the posts table, or `create_table` returns `false` and names the missing table. Firebird keeps
+its no-foreign-key rule: `constraint: true` raises `Tina4::ForeignKeyNotSupportedError` there,
+while the index still applies.
+
+The generator takes the same choice: `tina4 generate model Post --fields
+"title:string,user_id:fk:User"` indexes the column, and `user_id:fk:User:cascade` adds the
+constraint too (`set_null`, `restrict` and `no_action` work the same way).
+
+A table that already exists, or one built from hand-written DDL, gets none of this. PostgreSQL
+never indexes a referencing column, so every join on `user_id`, and every delete of a user, scans
+the whole posts table. Add the index in a migration:
+
+```sql
+-- migrations/000005_posts_user_id.sql
+CREATE INDEX idx_posts_user_id ON posts (user_id);
+```
+
 ## Soft Delete
 
 ```ruby

@@ -364,7 +364,10 @@ module Tina4
           sql.gsub(/\bREAL\b/i, "DOUBLE PRECISION")
         when "mssql"
           sql = sql.gsub(/\bIF\s+NOT\s+EXISTS\b/i, "")
-          sql.gsub(/\bTIMESTAMP\b/i, "DATETIME2")
+          sql = sql.gsub(/\bTIMESTAMP\b/i, "DATETIME2")
+          # MSSQL has no RESTRICT referential action; its NO ACTION is checked
+          # at once, which is RESTRICT's behaviour (tina4: ADR-0122).
+          sql.gsub(/\bON\s+(DELETE|UPDATE)\s+RESTRICT\b/i, 'ON \\1 NO ACTION')
         when "mysql"
           sql.gsub(/\bTIMESTAMP\b/i, "DATETIME")
         else

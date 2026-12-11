@@ -385,7 +385,26 @@ belongs_to :company, class_name: "Company", foreign_key: :company_id
 #   e.g. class Post → User.posts; matches Python's declaring-class-lowercased + "s"
 foreign_key_field :user_id, references: User
 foreign_key_field :category_id, references: Category, related_name: :blog_posts
+# create_table indexes every foreign_key_field column as idx_<table>_<column>
+# (index: false opts out). The constraint is opt-in (ADR-0122):
+# foreign_key_field :author_id, references: Author, constraint: true, on_delete: :cascade
+# emits FOREIGN KEY ... REFERENCES ... ON DELETE CASCADE on PostgreSQL/MySQL/MSSQL/
+# SQLite (on_delete: :cascade, :set_null, :restrict, :no_action - the default, no clause;
+# MSSQL writes RESTRICT as NO ACTION). on_delete without constraint: true, an unknown
+# action, or :set_null on a required column raises ArgumentError when the class is
+# defined. A referenced table that does not exist yet makes create_table log it and
+# return false: create parents before children. A foreign_key_field column is nullable
+# unless you pass nullable: false.
 ```
+
+**Firebird: no foreign keys.** `foreign_key_field ... constraint: true` raises
+`Tina4::ForeignKeyNotSupportedError` from `create_table` on Firebird, before the table-exists
+check, and creates nothing; the default foreign key index is still created. `tina4ruby generate
+model/crud/migration` take `<column>:fk:<Model>` in `--fields` (indexed, no constraint) and
+`<column>:fk:<Model>:<cascade|set_null|restrict|no_action>` (adds the constraint); on a Firebird
+project use the form without the fourth part. The migration runner honours `CREATE INDEX IF NOT
+EXISTS` on MySQL, MSSQL and Firebird by checking the catalogue first. A table built from
+hand-written DDL needs its index written by hand: PostgreSQL never indexes a referencing column.
 
 NoSQL support: `to_mongo()` generates MongoDB query documents from the same fluent API.
 

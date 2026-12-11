@@ -720,6 +720,16 @@ The genuine technical limits — keep them:
    ```
    The response object is a **`Tina4::APIResponse`** (all caps `API`, not `ApiResponse`).
 
+8. **A foreign key column is indexed for you; the constraint is yours to ask for.**
+   `foreign_key_field :user_id, references: User` wires the relationship accessors, and when
+   `create_table` or a migration from `tina4 generate model` builds the table, it indexes the
+   column as `idx_<table>_<column>` on every engine (opt out with `index: false`). It writes no
+   `REFERENCES` and no `ON DELETE` unless the field opts in:
+   `foreign_key_field :user_id, references: User, constraint: true, on_delete: :cascade`
+   (Firebird refuses the opt-in). A table built from hand-written DDL gets neither: PostgreSQL
+   never indexes a referencing column, so write the index in that migration yourself. The example
+   is in `references/data-and-orm.md`.
+
 ### Authentication — Secure by Default, Don't Reach for `.no_auth` Blindly
 
 **Tina4 is secure by default.** GET routes are public; **POST/PUT/PATCH/DELETE already require a

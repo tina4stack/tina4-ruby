@@ -138,9 +138,24 @@ module Tina4
       #     (references: "Author") for forward references — resolution is
       #     deferred via Tina4::ORM.inherited until the target class exists.
       #
+      # DDL (tina4: ADR-0122):
+      #   - Index, by default. create_table adds idx_<table>_<column> on the
+      #     column, on every engine. index: false opts out.
+      #   - Constraint, opt-in. Without constraint: true no REFERENCES / ON
+      #     DELETE is emitted (REL-DEC-01, read-side-only). With it, create_table
+      #     adds FOREIGN KEY (col) REFERENCES <table> (<pk>) and the on_delete
+      #     action on PostgreSQL, MySQL, MSSQL and SQLite. Firebird keeps its
+      #     no-foreign-key rule: create_table raises
+      #     Tina4::ForeignKeyNotSupportedError there.
+      #
       # @param name [Symbol]  Column name (e.g. :user_id)
       # @param references [Class, String]  Referenced model class or its name
       # @param related_name [Symbol, String, nil]  Override the has-many name on the referenced model
+      # @param constraint [Boolean]  Emit a real FOREIGN KEY constraint (default false)
+      # @param on_delete [Symbol, String, nil]  :cascade, :set_null, :restrict or
+      #   :no_action (the default; strings "cascade", "set null" in any case work
+      #   too). Only with constraint: true.
+      # @param index [Boolean]  Index the column (default true)
       #
       # Example:
       #   class Post < Tina4::ORM
@@ -149,8 +164,35 @@ module Tina4
       #   end
       #   # post.user  → belongs_to auto-wired
       #   # user.posts → has_many auto-wired
-      def foreign_key_field(name, references:, related_name: nil, **options)
-        register_field(name, :integer, **options)
+      #
+      #   class Comment < Tina4::ORM
+      #     integer_field :id, primary_key: true, auto_increment: true
+      #     foreign_key_field :post_id, references: Post, constraint: true, on_delete: :cascade
+      #   end
+      def foreign_key_field(name, references:, related_name: nil, constraint: false, on_delete: nil,
+                            index: true, nullable: true, **options)
+        # REL-DEC-01 / ADR-0122: on_delete is real only alongside the opt-in.
+        # Without constraint: true nothing would act on it - a phantom cascade.
+        unless on_delete.nil? || constraint
+          raise ArgumentError,
+                "foreign_key_field :#{name} on_delete needs constraint: true: without it Tina4 " \
+                "relationships are read-side-only and emit no ON DELETE / REFERENCES clause. " \
+                "Add constraint: true, or enforce referential integrity in your migration DDL instead."
+        end
+        action = on_delete.nil? ? nil : Tina4::ForeignKeyIndex.normalise_on_delete(on_delete)
+        if action == "SET NULL" && (options[:required] || !nullable || options[:primary_key])
+          raise ArgumentError,
+                "foreign_key_field :#{name} on_delete: set null cannot be used on a required " \
+                "(NOT NULL) column: the database would refuse to clear it."
+        end
+
+        # nullable: true by default, like integer_field and the Python master's
+        # ForeignKeyField. It used to be left out, so create_table wrote every
+        # foreign key column NOT NULL and a relationship could never be optional.
+        register_field(name, :integer, **options, nullable: nullable, foreign_key: true, references: references,
+                                                  constraint: constraint ? true : false,
+                                                  on_delete: action == "NO ACTION" ? nil : action,
+                                                  index: index ? true : false)
 
         # Derive association name: strip _id suffix
         belongs_name = name.to_s.end_with?("_id") ? name.to_s[0..-4].to_sym : name.to_sym

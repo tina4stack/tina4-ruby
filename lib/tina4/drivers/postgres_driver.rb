@@ -186,6 +186,7 @@ module Tina4
         # Clear the cache so last_insert_id falls back to the lastval() probe,
         # which is the correct source for a sequence-backed bare INSERT.
         @last_returning_id = nil if sql.lstrip[0, 6].upcase == "INSERT"
+        sql = translate_ddl(sql)
         result = exec_with_reconnect { run_statement(sql, params) }
         track_affected(result)
         result
@@ -389,6 +390,20 @@ module Tina4
       end
 
       private
+
+      # Translate the SQLite-canonical id keyword in a CREATE/ALTER TABLE:
+      # INTEGER PRIMARY KEY AUTOINCREMENT -> SERIAL PRIMARY KEY. Every generated
+      # migration (`tina4ruby generate model`) writes the canonical form, and the
+      # MySQL, MSSQL and Firebird drivers already translate it at apply time; on
+      # PostgreSQL it reached the server raw and failed with a syntax error at
+      # AUTOINCREMENT. Parity with the Python master's postgres adapter. Gated
+      # to table DDL so a query that mentions the word is never rewritten.
+      def translate_ddl(sql)
+        head = sql.sub(/\A(?:\s*--[^\n]*\n)+/, "")
+        return sql unless head =~ /\A\s*(?:CREATE|ALTER)\s+TABLE\b/i
+
+        Tina4::SQLTranslator.auto_increment_syntax(sql, "postgresql")
+      end
 
       # bytea's type OID in pg_type: a binary parameter is sent typed, so the
       # server reads its bytes as bytea whatever column it meets.
