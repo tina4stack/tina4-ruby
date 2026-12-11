@@ -3498,11 +3498,12 @@ module Tina4
         Thread.current[:tina4_form_token_env] = env
       end
 
-      # The current request's session id, or "" outside a request.
+      # The id of the current request's session when the visitor has one, else "".
       #
-      # A session that holds nothing is sent no cookie, so the form's own POST
-      # would arrive under a newly minted id and fail its own token. Rendering a
-      # bound token therefore stores a marker, which makes the session persist.
+      # A fresh session (only an id, nothing stored) is not the visitor's
+      # session: it is sent no cookie, so the form's own POST would arrive under
+      # another id. Such a visitor's token is bound to the signed CSRF cookie
+      # instead, and nothing is written to the session store (ADR-0119).
       def request_session_id
         env = Thread.current[:tina4_form_token_env]
         request = env && env["tina4.request"]
@@ -3512,7 +3513,8 @@ module Tina4
         sid = session.respond_to?(:get_session_id) ? session.get_session_id.to_s : ""
         return "" if sid.empty?
 
-        session.set("_tina4_csrf", true) if session.respond_to?(:fresh?) && session.fresh?
+        return "" if session.respond_to?(:fresh?) && session.fresh?
+
         sid
       end
     end
@@ -3540,10 +3542,18 @@ module Tina4
         end
       end
 
-      # Include session_id for CSRF session binding
+      # Bind the token (CSRF-DEC-02, ADR-0119): to the visitor's session when it
+      # has one; otherwise, during a request, to the signed tina4_csrf cookie, so
+      # an anonymous form page stores no session; outside a request, to the
+      # legacy process-wide id when one was set.
       sid = request_session_id
-      sid = form_token_session_id.to_s if sid.empty?
-      payload["session_id"] = sid unless sid.empty?
+      if !sid.empty?
+        payload["session_id"] = sid
+      elsif (cookie_value = Tina4::CsrfCookie.bind_value(secret = Tina4::Auth.hmac_secret.to_s))
+        payload[Tina4::CsrfCookie::BINDING_CLAIM] = Tina4::CsrfCookie.binding(cookie_value, secret)
+      elsif !form_token_session_id.to_s.empty?
+        payload["session_id"] = form_token_session_id.to_s
+      end
 
       # get_token's expires_in is MINUTES, like every framework's. This used to
       # pass minutes * 60, so a form token lived 60 hours, not 60 minutes
