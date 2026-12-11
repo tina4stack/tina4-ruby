@@ -70,15 +70,22 @@ RSpec.describe "Route precedence" do
 
   it "does not let an app catch-all shadow the built-in health route" do
     # The real-world failure: a container health check probing /__health gets
-    # the app's catch-all instead. Built-ins register before route discovery,
-    # so a catch-all declared by the app cannot reach in front of them.
+    # the app's catch-all instead. Health is a SYSTEM route (ADR-0046): the
+    # dispatcher answers it before route matching, so a catch-all the app
+    # declares - before or after the built-ins - never reaches it.
+    Tina4::Router.any("/{slug}") { |_q, s| s.json({ page: "cms catch-all" }) }
     Tina4.register_builtin_routes!
-    Tina4::Router.any("/{slug}") { |_q, s| s }
+    env = {
+      "REQUEST_METHOD" => "GET", "PATH_INFO" => "/__health", "QUERY_STRING" => "",
+      "SERVER_NAME" => "localhost", "SERVER_PORT" => "7147", "REMOTE_ADDR" => "127.0.0.1",
+      "rack.input" => StringIO.new("")
+    }
 
-    route, = Tina4::Router.find_route("GET", "/__health")
+    status, _headers, body = Tina4::RackApp.new.call(env)
+    text = +""
+    body.each { |chunk| text << chunk }
 
-    expect(route).not_to be_nil
-    expect(route.method).to eq("GET"), "the app catch-all shadowed /__health"
-    expect(route.path).to eq("/__health")
+    expect(status).to eq(200)
+    expect(JSON.parse(text)).to include("framework" => "tina4-ruby"), "the app catch-all shadowed /__health: #{text}"
   end
 end

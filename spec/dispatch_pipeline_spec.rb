@@ -30,7 +30,10 @@ RSpec.describe "Dispatch pipeline contract" do
   # ── The stage list is DATA ───────────────────────────────────────
 
   it "the pipeline declares its stages in order" do
+    # system_route is FIRST (ADR-0046): health and readiness are answered
+    # before every application concern, the request caches included.
     expect(Tina4::DispatchPipeline::REQUEST_STAGES).to eq(%i[
+      system_route
       reset_request_caches
       cors_preflight
       websocket_upgrade

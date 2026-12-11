@@ -44,6 +44,7 @@ require_relative "tina4/cors"
 require_relative "tina4/rate_limit_policy"
 require_relative "tina4/rate_limiter"
 require_relative "tina4/health"
+require_relative "tina4/readiness"
 require_relative "tina4/shutdown"
 require_relative "tina4/background"
 require_relative "tina4/localization"
@@ -133,6 +134,7 @@ module Tina4
     autoload :MssqlDriver,    File.expand_path("tina4/drivers/mssql_driver", __dir__)
     autoload :FirebirdDriver, File.expand_path("tina4/drivers/firebird_driver", __dir__)
     autoload :MongodbDriver,  File.expand_path("tina4/drivers/mongodb_driver", __dir__)
+    autoload :MongodbReadiness, File.expand_path("tina4/drivers/mongodb_readiness", __dir__)
     autoload :OdbcDriver,     File.expand_path("tina4/drivers/odbc_driver", __dir__)
   end
 
@@ -541,10 +543,9 @@ module Tina4
       setup_database
 
       # Framework routes FIRST, then the app's. Routes resolve in registration
-      # order, so anything registered later cannot shadow these - and an app
-      # with an ordinary catch-all (`any("/{slug}")`) would otherwise swallow
-      # /__health, which is exactly what a container health check probes.
-      # Python registers its built-ins first for the same reason.
+      # order, so anything registered later cannot shadow these. Health and
+      # readiness are not routes at all: they are the system tier, answered
+      # before routing (Tina4::Health, ADR-0046).
       register_builtin_routes!
 
       # Auto-discover routes. Outside debug this pass is strict (ADR-0112,
@@ -627,8 +628,11 @@ module Tina4
     # The framework's own routes, in ONE place. Both entry points call this:
     # Tina4.run! (app.rb) and the CLI's cmd_start. Anything added here is
     # available however the app was launched -- which is the whole point.
+    #
+    # Health and readiness are not among them: they are SYSTEM routes the
+    # dispatcher answers before the route table (Tina4::Health, ADR-0046), so
+    # a Router.clear!, a catch-all or a repeated registration cannot touch them.
     def register_builtin_routes!
-      Tina4::Health.register!
       Tina4::Frond.register_live_endpoint!
     end
 
@@ -688,6 +692,11 @@ module Tina4
 
       display_host = (host == "0.0.0.0" || host == "::") ? "localhost" : host
       url = "http://#{display_host}:#{port}"
+
+      # Every route is registered now: fix the health/readiness settings for
+      # this server, refuse an app route on a reserved path, start the uptime
+      # clock. Raises Tina4::SystemRouteError, which stops the boot (ADR-0046).
+      Tina4::Health.boot!
 
       app = Tina4::RackApp.new(root_dir: root_dir)
       is_debug = Tina4::Env.is_truthy(ENV["TINA4_DEBUG"])

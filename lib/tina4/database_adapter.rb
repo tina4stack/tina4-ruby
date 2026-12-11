@@ -125,6 +125,24 @@ module Tina4
       fetch(sql, params).first
     end
 
+    # ── Readiness (ADR-0046) ────────────────────────────────────────────
+    #
+    # The engine's cheapest non-mutating statement. Firebird, which has no
+    # FROM-less SELECT, overrides it.
+    READINESS_SQL = "SELECT 1 AS ready"
+
+    # One non-mutating round trip to the server for the framework "database"
+    # readiness check; raises when it cannot answer. +deadline+ is the
+    # monotonic instant the readiness request answers at. Connects made while
+    # it runs are already bounded by it (see .connect_timeout_seconds); a
+    # driver that can also bound the statement itself overrides this
+    # (PostgreSQL, MongoDB). The rest are bounded by the readiness deadline
+    # alone: the probe answers at it, and its thread is joined, never doubled.
+    def readiness_probe(_deadline = nil)
+      execute_query(self.class::READINESS_SQL)
+      true
+    end
+
     # ADR-0044: table_exists? is required on the adapter. Drivers that expose
     # a native, efficient check (SQLite, MySQL, MSSQL) override this; the rest
     # get a correct, if less efficient, default from the required `tables`.
@@ -269,10 +287,22 @@ module Tina4
     DEFAULT_CONNECT_TIMEOUT_SECONDS = 10
 
     # Seconds to bound a connect by, or nil when the operator disabled the bound.
+    #
+    # Inside a readiness check the bound is also capped at what is left of the
+    # readiness deadline (ADR-0046 decision B), so a probe's connect returns
+    # when the probe must answer, in a synchronous runtime too.
     def self.connect_timeout_seconds
       seconds = Tina4::Env.float(CONNECT_TIMEOUT_VAR, default: DEFAULT_CONNECT_TIMEOUT_SECONDS)
-      seconds.positive? ? seconds : nil
+      configured = seconds.positive? ? seconds : nil
+      budget = Tina4::Readiness.remaining if defined?(Tina4::Readiness)
+      return configured if budget.nil?
+
+      budget = [budget, MIN_READINESS_CONNECT_SECONDS].max
+      configured ? [configured, budget].min : budget
     end
+
+    # A probe whose budget is spent still gets a real, if short, attempt.
+    MIN_READINESS_CONNECT_SECONDS = 0.1
 
     # Whole seconds for the native options that accept only an integer (libpq,
     # libmysqlclient, FreeTDS). STRICTLY greater than the bound, never below 1.

@@ -32,10 +32,8 @@ RSpec.describe Tina4::Health do
   end
 
   describe "the wire contract by mode (ADR-0078)" do
-    before do
-      Tina4::Router.clear!
-      Tina4::Health.register!
-    end
+    # Health is a system route (ADR-0046): a cleared route table still serves it.
+    before { Tina4::Router.clear! }
 
     it "the production body is exactly status uptime and framework" do
       with_debug("false") do
@@ -85,35 +83,33 @@ RSpec.describe Tina4::Health do
     end
   end
 
-  describe ".register!" do
+  describe ".answer (the system tier, ADR-0046)" do
     before { Tina4::Router.clear! }
 
     around { |example| with_debug("true") { example.run } }
 
-    it "wires the registered GET /health route to Health.handle" do
-      Tina4::Health.register!
-
-      route, _params = Tina4::Router.find_route("GET", "/health")
-      expect(route).not_to be_nil
-
-      # Dispatch the registered route's handler and assert it actually
-      # produces the health payload — not merely that the route exists.
+    it "answers GET /health before the route table, with the health payload" do
       env = {
         "REQUEST_METHOD" => "GET",
         "PATH_INFO" => "/health",
         "QUERY_STRING" => "",
         "rack.input" => StringIO.new("")
       }
-      request = Tina4::Request.new(env)
-      response = Tina4::Response.new
 
-      route.handler.call(request, response)
+      status, headers, body = Tina4::Health.answer(env)
 
-      expect(response.status).to eq(200)
-      body = JSON.parse(response.body)
-      expect(body["status"]).to eq("ok")
-      expect(body["framework"]).to eq("tina4-ruby")
-      expect(body["version"]).to eq(Tina4::VERSION)
+      expect(status).to eq(200)
+      expect(headers["cache-control"]).to eq("no-store")
+      payload = JSON.parse(body.join)
+      expect(payload["status"]).to eq("ok")
+      expect(payload["framework"]).to eq("tina4-ruby")
+      expect(payload["version"]).to eq(Tina4::VERSION)
+      expect(Tina4::Router.find_route("GET", "/health")).to be_nil
+    end
+
+    it "leaves a path that is not a system path to the application" do
+      env = { "REQUEST_METHOD" => "GET", "PATH_INFO" => "/healthy", "rack.input" => StringIO.new("") }
+      expect(Tina4::Health.answer(env)).to be_nil
     end
   end
 

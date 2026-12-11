@@ -9,6 +9,7 @@ require "json"
 require "uri"
 require "digest"
 require "weakref"
+require_relative "readiness"
 
 module Tina4
   # Raised at the first USE of a database whose connect failed.
@@ -80,8 +81,10 @@ module Tina4
     # with Python). A thread's own transaction never waits on itself: inside one,
     # every call reuses the pinned driver without a checkout. `wait: false` is the
     # non-blocking form for peeks.
-    def checkout(wait: true)
-      timeout = wait ? self.class.timeout_seconds : 0
+    # `timeout:` overrides TINA4_DB_POOL_TIMEOUT for one borrower (the
+    # readiness probe waits only as long as its deadline allows).
+    def checkout(wait: true, timeout: nil)
+      timeout = wait ? (timeout || self.class.timeout_seconds) : 0
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @mutex.synchronize do
         loop do
@@ -279,6 +282,22 @@ module Tina4
         @instances_mutex.synchronize do
           @instances << WeakRef.new(db)
         end
+      end
+
+      # The framework "database" readiness check (ADR-0046 decision D): every
+      # open Database in this process answers one non-mutating round trip.
+      # Registered when the first Database opens; a closed one is not probed.
+      # Raises when one cannot answer, which the registry reports as error.
+      def readiness_check
+        live = @instances_mutex.synchronize do
+          @instances.filter_map do |ref|
+            ref.__getobj__
+          rescue WeakRef::RefError
+            nil
+          end
+        end
+        live.each { |db| db.readiness_probe unless db.readiness_closed? }
+        true
       end
 
       # Clear the request-scoped query cache on every live Database instance.
@@ -656,6 +675,12 @@ module Tina4
       # clear its request-scoped entries at the start of every HTTP request.
       Tina4::Database.register_instance(self)
 
+      # ADR-0046 decision D: an opened database is an ACTIVATED dependency, so
+      # it gates readiness by default. close takes it out of the probe;
+      # Tina4::Readiness.unregister("database") downgrades it for good.
+      @readiness_closed = false
+      Tina4::Readiness.register_framework("database", Tina4::Database.method(:readiness_check))
+
       if @pool_size > 0
         # Pooled mode. The first connection opens now, exactly as the single
         # mode's does (it names the target in the log and surfaces a connect
@@ -712,6 +737,7 @@ module Tina4
     end
 
     def close
+      @readiness_closed = true
       if @pool
         @closed = true
         @pool.close_all
@@ -719,6 +745,33 @@ module Tina4
         @driver.close
       end
       @connected = false
+    end
+
+    # Whether close took this database out of the readiness probe.
+    def readiness_closed?
+      @readiness_closed == true
+    end
+
+    # One non-mutating round trip on a borrowed connection (ADR-0046); raises
+    # when the database cannot answer. Inside a readiness check the borrow, any
+    # connect it causes and (where the driver allows) the statement are bounded
+    # by the readiness deadline. A connection that fails the probe is retired
+    # rather than returned, so the next borrower opens a fresh one.
+    def readiness_probe
+      raise Tina4::DatabaseConnectionError, connect_error_message if @connect_error
+
+      raise_if_closed
+      reopen_after_fork unless @pool
+      deadline = Tina4::Readiness.deadline
+      wait = deadline && [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0.001].max
+      driver = lender.checkout(timeout: wait)
+      passed = false
+      begin
+        driver.readiness_probe(deadline)
+        passed = true
+      ensure
+        lender.checkin(driver, discard: !passed)
+      end
     end
 
     # Get the current driver — from pool (round-robin) or single connection.
