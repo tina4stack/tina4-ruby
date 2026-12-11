@@ -104,6 +104,18 @@ RSpec.describe "Route cache declaration (cache_contract.json)" do
       r.html(Tina4::Frond.new.render_string("{{ form_token_value() }}"))
     end.cache(declared_ttl)
     Tina4::Router.get("#{base}/plain") { |_q, r| r.json({ "calls" => count.call("plain") }) }
+    Tina4::Router.get("#{base}/listed-then-cache", middleware: ["ResponseCache"]) do |_q, r|
+      r.json({ "calls" => count.call("listed-then-cache") })
+    end.cache
+    Tina4::Router.get("#{base}/listed-then-cache-ttl", middleware: ["ResponseCache:#{response_max_age}"]) do |_q, r|
+      r.json({ "calls" => count.call("listed-then-cache-ttl") })
+    end.cache(declared_ttl)
+    Tina4::Router.get("#{base}/cache-ttl-then-listed") do |_q, r|
+      r.json({ "calls" => count.call("cache-ttl-then-listed") })
+    end.cache(declared_ttl).middleware("ResponseCache:#{response_max_age}")
+    Tina4::Router.get("#{base}/cache-then-listed") do |_q, r|
+      r.json({ "calls" => count.call("cache-then-listed") })
+    end.cache.middleware("ResponseCache:#{response_max_age}")
   end
 
   after(:each) do
@@ -164,6 +176,21 @@ RSpec.describe "Route cache declaration (cache_contract.json)" do
     second = get("#{@base}/plain")
     expect(second["X-Cache"]).to be_nil
     expect(calls(second)).to eq(calls(first) + 1)
+  end
+
+  it "a route declared cached that also lists the response cache runs one cache" do
+    { "listed-then-cache" => [declared_ttl + 1, default_ttl],
+      "listed-then-cache-ttl" => [response_max_age + 1, declared_ttl],
+      "cache-ttl-then-listed" => [response_max_age + 1, declared_ttl],
+      "cache-then-listed" => [1, response_max_age] }.each do |name, (low, high)|
+      route = Tina4::Router.routes.find { |r| r.path == "#{@base}/#{name}" }
+      expect(route.middleware.count { |mw| Tina4::ResponseCache.middleware_entry?(mw) }).to eq(1), name
+      first = get("#{@base}/#{name}")
+      hit = get("#{@base}/#{name}")
+      expect(hit["X-Cache"]).to eq("HIT"), name
+      expect(calls(hit)).to eq(calls(first)), "#{name}: the handler ran again"
+      expect(hit["X-Cache-TTL"].to_i).to be_between(low, high), "#{name}: TTL #{hit['X-Cache-TTL']}"
+    end
   end
 
   it "lists a route declared cached as cached" do

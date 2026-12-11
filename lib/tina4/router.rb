@@ -157,8 +157,8 @@ module Tina4
     # lists is used, not doubled; a given +ttl+ replaces it. Before 3.13.171 this
     # set a flag nothing read, so a route declared cached was never cached.
     def cache(ttl = nil)
+      @cached, @cache_ttl = true, ttl
       @middleware = Tina4::ResponseCache.attach_to(@middleware, ttl)
-      @cached = true
       self
     end
 
@@ -194,7 +194,8 @@ module Tina4
     def middleware(*middleware_classes)
       return @middleware if middleware_classes.empty?
 
-      @middleware = @middleware.dup + middleware_classes
+      # A cached route keeps ONE response cache, whichever order it was given in.
+      @middleware = @cached ? Tina4::ResponseCache.attach_to(@middleware + middleware_classes, @cache_ttl) : @middleware.dup + middleware_classes
       self
     end
 

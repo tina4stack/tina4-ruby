@@ -167,17 +167,24 @@ module Tina4
     # ── Class-level hooks, so `middleware: [Tina4::ResponseCache]` works ──
 
     class << self
-      # A route's middleware list with the response cache on it, for Route#cache.
-      # A list that already holds the cache (the class, an instance, or a
-      # "ResponseCache[:ttl]" spec) keeps it, so it runs once; a given +ttl+
-      # replaces it with "ResponseCache:<ttl>". Otherwise the spec is appended:
-      # "ResponseCache" uses TINA4_CACHE_TTL (default 60).
+      # A cached route's middleware list with exactly ONE response cache on it,
+      # for Route#cache and Route#middleware. With no cache listed (the class, an
+      # instance, or a "ResponseCache[:ttl]" spec) the spec is appended:
+      # "ResponseCache" uses TINA4_CACHE_TTL (default 60). With one or more
+      # listed, one is kept in the first one's place and the rest are dropped:
+      # a declared +ttl+ makes it "ResponseCache:<ttl>"; without one, a listed
+      # cache with its own TTL beats the bare "ResponseCache" a declaration added.
       def attach_to(middleware, ttl = nil)
         spec = ttl.nil? ? "ResponseCache" : "ResponseCache:#{Integer(ttl)}"
-        listed = middleware.index { |mw| middleware_entry?(mw) }
-        return middleware.dup + [spec] if listed.nil?
+        listed = middleware.each_index.select { |i| middleware_entry?(middleware[i]) }
+        return middleware.dup + [spec] if listed.empty?
 
-        middleware.dup.tap { |list| list[listed] = spec if ttl }
+        kept = ttl ? spec : middleware[listed.find { |i| middleware[i] != "ResponseCache" } || listed.first]
+        middleware.each_with_index.filter_map do |mw, i|
+          next mw unless listed.include?(i)
+
+          kept if i == listed.first
+        end
       end
 
       # Whether a route middleware entry is the response cache.
