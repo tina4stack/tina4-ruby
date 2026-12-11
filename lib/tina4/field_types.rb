@@ -171,20 +171,7 @@ module Tina4
       #   end
       def foreign_key_field(name, references:, related_name: nil, constraint: false, on_delete: nil,
                             index: true, nullable: true, **options)
-        # REL-DEC-01 / ADR-0122: on_delete is real only alongside the opt-in.
-        # Without constraint: true nothing would act on it - a phantom cascade.
-        unless on_delete.nil? || constraint
-          raise ArgumentError,
-                "foreign_key_field :#{name} on_delete needs constraint: true: without it Tina4 " \
-                "relationships are read-side-only and emit no ON DELETE / REFERENCES clause. " \
-                "Add constraint: true, or enforce referential integrity in your migration DDL instead."
-        end
-        action = on_delete.nil? ? nil : Tina4::ForeignKeyIndex.normalise_on_delete(on_delete)
-        if action == "SET NULL" && (options[:required] || !nullable || options[:primary_key])
-          raise ArgumentError,
-                "foreign_key_field :#{name} on_delete: set null cannot be used on a required " \
-                "(NOT NULL) column: the database would refuse to clear it."
-        end
+        action = fk_on_delete_action(name, constraint, on_delete, nullable, options)
 
         # nullable: true by default, like integer_field and the Python master's
         # ForeignKeyField. It used to be left out, so create_table wrote every
@@ -194,6 +181,33 @@ module Tina4
                                                   on_delete: action == "NO ACTION" ? nil : action,
                                                   index: index ? true : false)
 
+        wire_foreign_key_relationships(name, references, related_name)
+      end
+
+      # tina4: ADR-0122 - the normalised ON DELETE action for a foreign_key_field,
+      # or nil. on_delete is real only alongside the constraint opt-in: without
+      # constraint: true nothing would act on it (REL-DEC-01's phantom cascade).
+      def fk_on_delete_action(name, constraint, on_delete, nullable, options)
+        return nil if on_delete.nil?
+        unless constraint
+          raise ArgumentError,
+                "foreign_key_field :#{name} on_delete needs constraint: true: without it Tina4 " \
+                "relationships are read-side-only and emit no ON DELETE / REFERENCES clause. " \
+                "Add constraint: true, or enforce referential integrity in your migration DDL instead."
+        end
+        action = Tina4::ForeignKeyIndex.normalise_on_delete(on_delete)
+        not_null = options[:required] || !nullable || options[:primary_key]
+        if action == "SET NULL" && not_null
+          raise ArgumentError,
+                "foreign_key_field :#{name} on_delete: set null cannot be used on a required " \
+                "(NOT NULL) column: the database would refuse to clear it."
+        end
+        action
+      end
+
+      # belongs_to on this class, has_many on the referenced one (now if it is
+      # loaded, else through the deferred registry).
+      def wire_foreign_key_relationships(name, references, related_name)
         # Derive association name: strip _id suffix
         belongs_name = name.to_s.end_with?("_id") ? name.to_s[0..-4].to_sym : name.to_sym
 
