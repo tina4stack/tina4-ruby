@@ -67,10 +67,12 @@ module Tina4
     # driver parameter-limit risk). Each chunk is one query, each fetched a page
     # at a time so no relation is ever silently truncated.
     #
-    # REL-DEC-01: relationships are READ-SIDE-ONLY -- foreign_key_field wires up
-    # traversal accessors but emits NO DB-level FK / ON DELETE clause (consistent
-    # with the no-foreign-key Firebird rule), so deleting a parent does not
-    # cascade to children at the engine level; integrity is the migration's job.
+    # REL-DEC-01 / ADR-0122: relationships are READ-SIDE-ONLY by default --
+    # foreign_key_field wires up traversal accessors and create_table indexes the
+    # column, but emits NO DB-level FK / ON DELETE clause, so deleting a parent
+    # does not cascade to children at the engine level. A field that opts in
+    # (constraint: true, on_delete:) gets a real FOREIGN KEY on PostgreSQL,
+    # MySQL, MSSQL and SQLite; Firebird keeps its no-foreign-key rule and raises.
     EAGER_IN_CHUNK = 500
     EAGER_PAGE_SIZE = 1000
 
@@ -566,7 +568,29 @@ module Tina4
       end
 
       def create_table
+        engine = (db.respond_to?(:get_database_type) ? db.get_database_type : "").to_s.downcase
+
+        # tina4: ADR-0122 - foreign key constraints (opt-in) are resolved, and
+        # refused on Firebird, BEFORE the table-exists short-circuit, so the
+        # refusal never depends on whether the table happens to exist yet.
+        fk_constraints = foreign_key_constraints(engine)
+
         return create_spatial_indexes if db.table_exists?(table_name)
+
+        # A REFERENCES to a missing table fails the CREATE on PostgreSQL, MySQL
+        # and MSSQL, and SQLite accepts it only to fail on the first insert. So
+        # check first: create nothing, name the missing table, return false.
+        missing = fk_constraints.reject { |fk| fk[:target].equal?(self) }
+                                .map { |fk| fk[:target].table_name }
+                                .reject { |table| db.table_exists?(table) }
+                                .uniq
+        unless missing.empty?
+          Tina4::Log.error(
+            "create_table failed for #{table_name}: it references #{missing.join(', ')}, which does " \
+            "not exist yet. Create the referenced model's table first (parents before children)."
+          )
+          return false
+        end
 
         # v3.13.16: engine-aware DDL. Ruby used to emit SQLite-only DDL on
         # every driver — INTEGER for booleans, DATETIME for datetimes, and a
@@ -589,7 +613,6 @@ module Tina4
         #     (SERIAL on PG, AUTO_INCREMENT on MySQL, IDENTITY on MSSQL, dropped
         #     on Firebird) instead of being emitted raw.
         #   • return false (not true) when the DDL fails.
-        engine = (db.respond_to?(:get_database_type) ? db.get_database_type : "").to_s.downcase
 
         bool_sql = case engine
                    when "postgres", "postgresql" then "BOOLEAN"
@@ -697,6 +720,16 @@ module Tina4
           col_defs << "PRIMARY KEY (#{primary_key_fields.join(', ')})"
         end
 
+        # tina4: ADR-0122 - the opted-in foreign keys, table-level and unnamed
+        # (each engine names its own constraint). No ON DELETE clause for NO
+        # ACTION: it is every engine's default. MSSQL has no RESTRICT; its DDL
+        # translation (SQLTranslator.ddl_types) writes NO ACTION there.
+        fk_constraints.each do |fk|
+          clause = "FOREIGN KEY (#{fk[:column]}) REFERENCES #{fk[:ref_table]} (#{fk[:ref_column]})"
+          clause += " ON DELETE #{fk[:on_delete]}" if fk[:on_delete]
+          col_defs << clause
+        end
+
         # MSSQL and Firebird reject `IF NOT EXISTS` on CREATE TABLE (a syntax
         # error). The db.table_exists?(table_name) guard at the top of
         # create_table already returns early when the table is present, so
@@ -719,6 +752,13 @@ module Tina4
         # still see a clean failure instead of a thrown error.
         begin
           db.execute(sql)
+          # tina4: ADR-0122 - every foreign key column is indexed (no engine
+          # does it for an unconstrained column; PostgreSQL never does), right
+          # after the CREATE TABLE and before the commit.
+          foreign_key_index_columns.each do |column|
+            Tina4::ForeignKeyIndex.ensure_index(db, table_name, column,
+                                                Tina4::ForeignKeyIndex.index_name(table_name, column))
+          end
           begin
             db.commit
           rescue StandardError => ce
@@ -735,6 +775,48 @@ module Tina4
         rescue => e
           Tina4::Log.error("create_table failed for #{table_name}: #{db.get_error || e.message}", { sql: sql })
           false
+        end
+      end
+
+      # Every foreign_key_field with constraint: true, as
+      # { column:, ref_table:, ref_column:, on_delete:, target: } (on_delete nil
+      # means NO ACTION: no clause is written).
+      #
+      # tina4: ADR-0122 - raises Tina4::ForeignKeyNotSupportedError on Firebird,
+      # and ArgumentError for a reference that does not resolve to a loaded model
+      # or to one with a composite primary key.
+      def foreign_key_constraints(engine)
+        field_definitions.filter_map do |name, opts|
+          next unless opts[:foreign_key] && opts[:constraint]
+
+          if engine == "firebird"
+            raise Tina4::ForeignKeyNotSupportedError,
+                  "#{self.name}.#{name}: foreign_key_field constraint: true is not supported on " \
+                  "Firebird (Tina4 keeps Firebird free of foreign keys). Drop constraint: true, " \
+                  "or enforce the relationship yourself."
+          end
+          target = resolve_referenced_class(opts[:references])
+          if target.nil?
+            raise ArgumentError, "foreign_key_field :#{name} on #{self.name} references unknown model " \
+                                 "'#{opts[:references]}' (load it before create_table)"
+          end
+          keys = target.primary_key_fields
+          if keys.length != 1
+            raise ArgumentError, "#{self.name}.#{name}: the referenced model #{target.name} has a composite " \
+                                 "primary key; a foreign_key_field constraint needs a single-column key."
+          end
+          { column: get_db_column(name), ref_table: target.table_name,
+            ref_column: target.get_db_column(keys.first), on_delete: opts[:on_delete], target: target }
+        end
+      end
+
+      # DB columns of every foreign_key_field that gets an index (ADR-0122):
+      # all of them, except index: false and a foreign key that is the key.
+      def foreign_key_index_columns
+        field_definitions.filter_map do |name, opts|
+          next unless opts[:foreign_key] && opts[:index] != false && !opts[:primary_key]
+
+          get_db_column(name)
         end
       end
 
@@ -1088,6 +1170,17 @@ module Tina4
             false
           end
         end
+
+      # Firebird has no auto-increment column type. An auto_increment PK left
+      # nil inserts NULL and the engine rejects it. On the INSERT path only,
+      # draw the id from the table's generator (get_next_id creates it on first
+      # use) and set it, as the Python master does. Drawn OUTSIDE the
+      # transaction below: get_next_id commits the generator itself.
+      if !is_update && auto_increment && pk_value.nil? &&
+         self.class.db.get_database_type.to_s.downcase == "firebird"
+        new_id = self.class.db.get_next_id(self.class.table_name, pk_column: self.class.get_db_column(pk).to_s)
+        __send__("#{pk}=", new_id)
+      end
 
       begin
         # The column hashes are built INSIDE this begin (via the transaction

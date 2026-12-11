@@ -69,6 +69,13 @@ module Tina4
         # read back as its first 4096 bytes, silently. pymssql (the Python
         # master) sets the same maximum when it connects.
         @connection.execute("SET TEXTSIZE 2147483647").do
+        # A column declared without NULL / NOT NULL is NULLABLE, as the SQL
+        # standard and every other engine read it. A FreeTDS session starts with
+        # ANSI_NULL_DFLT_ON off, so every such column - each nullable column
+        # ORM.create_table or a migration writes - came out NOT NULL here, and an
+        # ON DELETE SET NULL foreign key could not even be created. pymssql (the
+        # Python master) turns it on when it connects; so does ODBC.
+        @connection.execute("SET ANSI_NULL_DFLT_ON ON").do
         @connection
       end
 

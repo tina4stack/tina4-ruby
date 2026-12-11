@@ -748,6 +748,22 @@ jobs:
           fi
           echo "remaining Firebird specs RAN against live Firebird and passed (0 pending)."
 
+      # ADR-0122: the foreign key contract and its DDL regressions run every
+      # engine; this job provisions only Firebird, so run their Firebird examples
+      # here (-e firebird matches "on firebird ..." and the Firebird-only cases)
+      # with the same 0-failure / 0-pending proof. The other engines run in `test`.
+      - name: Run the Firebird foreign key cases (no-silent-skip guard)
+        run: |
+          set -o pipefail
+          out=$(bundle exec rspec spec/foreign_key_contract_spec.rb spec/ddl_parity_regressions_spec.rb \
+            -e firebird --format documentation 2>&1 | tee /dev/stderr)
+          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
+            echo "::error::the Firebird foreign key cases did not report examples with 0 failures."; exit 1; }
+          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
+            echo "::error::the Firebird foreign key cases had pending examples - the live coverage did not run."; exit 1
+          fi
+          echo "Firebird foreign key cases RAN against live Firebird and passed (0 pending)."
+
       # The binary-parameter spec runs every engine; this job provisions only
       # Firebird, so run just its Firebird examples (tagged firebird_watchdog)
       # here, with the same 0-failure / 0-pending proof. The other engines run
