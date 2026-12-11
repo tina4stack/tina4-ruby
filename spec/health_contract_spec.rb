@@ -27,7 +27,6 @@ require "json"
 require "net/http"
 require "open3"
 require "socket"
-require "timeout"
 require "tmpdir"
 require_relative "support/shutdown_probe"
 require "tina4/cli"
@@ -243,12 +242,28 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
   end
 
   # Run the app and require it to REFUSE to start; return what it printed.
+  # A child that boots instead (the refusal is broken) is killed after
+  # 60 seconds, so a regression fails this case rather than hanging it.
   def boot_must_fail(env)
     dir = write_project
-    output, status = unbundled do
-      Timeout.timeout(90) { Open3.capture2e(child_env(ShutdownProbe.free_port, env), RbConfig.ruby, "app.rb", chdir: dir) }
+    log_path = File.join(dir, "boot.log")
+    pid = unbundled do
+      spawn(child_env(ShutdownProbe.free_port, env), RbConfig.ruby, "app.rb",
+            chdir: dir, out: log_path, err: log_path, **ProcessGroup.spawn_options)
     end
-    expect(status.success?).to be(false), "the server started although it must refuse to:\n#{output}"
+    deadline = monotonic + 60
+    status = nil
+    while status.nil? && monotonic < deadline
+      _pid, status = Process.waitpid2(pid, Process::WNOHANG)
+      sleep 0.1 if status.nil?
+    end
+    if status.nil?
+      ProcessGroup.kill(pid)
+      Process.wait(pid)
+    end
+    output = File.read(log_path, mode: "rb").force_encoding(Encoding::UTF_8).scrub
+    expect(status).not_to be_nil, "the server started although it must refuse to:\n#{output}"
+    expect(status.success?).to be(false), "the server exited 0 although it must refuse to start:\n#{output}"
     output
   ensure
     FileUtils.rm_rf(dir) if dir
