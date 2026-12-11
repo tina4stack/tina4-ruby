@@ -7,6 +7,7 @@
 
 
 require "cgi/escape"
+require_relative "coep"
 
 module Tina4
   class Middleware
@@ -876,6 +877,8 @@ module Tina4
   #   TINA4_REFERRER_POLICY     — Referrer-Policy (default: strict-origin-when-cross-origin)
   #   TINA4_PERMISSIONS_POLICY  — Permissions-Policy (default: camera=(), microphone=(), geolocation=())
   #   TINA4_COOP                — Cross-Origin-Opener-Policy (default: same-origin-allow-popups)
+  #   TINA4_COEP                — Cross-Origin-Embedder-Policy (default: unset = no header;
+  #                               require-corp | credentialless | unsafe-none)
   class SecurityHeadersMiddleware
     class << self
       # Register this middleware in the default chain (secure-by-default).
@@ -917,7 +920,9 @@ module Tina4
           # for full isolation, unsafe-none to opt out. Secure-context only (https
           # and http://localhost), inert elsewhere.
           ["Cross-Origin-Opener-Policy", ENV["TINA4_COOP"] || "same-origin-allow-popups"]
-        ]
+          # Cross-Origin-Embedder-Policy is opt-in (ADR-0097): present only when
+          # TINA4_COEP names a value the browser recognises.
+        ] + [Tina4::Coep.resolve].compact.map { |value| ["Cross-Origin-Embedder-Policy", value] }
       end
 
       def before_security(request, response)
