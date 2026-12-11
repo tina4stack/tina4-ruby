@@ -672,9 +672,11 @@ The genuine technical limits — keep them:
    abbreviations. Verbose names, lean code.
 
 3. **The framework is smart** — It handles type conversion automatically:
-   - Return a Hash/Array → JSON response
-   - Return a String → HTML/text response
-   - Return an Integer → status code only
+   - Return a Hash, an Array, an ORM model or a `DatabaseResult` → strict JSON
+   - Return a String → `text/plain`, even when it starts with `<`: use `response.html(...)` or
+     `response.render(...)` for markup
+   - Return an Integer, a Float, `true` or `false` → a JSON value (`404` is the body, never a status)
+   - Return `nil` → the response as the handler left it, or 204 when it never touched it
    - Receive a JSON POST body → automatically parsed into `request.body` (a Hash with String keys)
    - No manual `JSON.generate` / `to_json` needed — `response.json(model)` serialises ORM objects,
      Arrays of models, and `DatabaseResult` for you.

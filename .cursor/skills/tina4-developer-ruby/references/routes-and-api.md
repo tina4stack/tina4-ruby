@@ -58,9 +58,12 @@ there is no `HTTP_INTERNAL_SERVER_ERROR`.
 The framework infers what you want. Inside a handler, either **return** a value or **call** a
 `response.*` method:
 
-- Return a **Hash/Array** → JSON response (`Content-Type: application/json`)
-- Return a **String** → HTML if it starts with `<`, otherwise plain text
-- Return an **Integer** → status code only
+- Return a **Hash**, an **Array**, an ORM model or a `DatabaseResult` → strict JSON
+  (`Content-Type: application/json`). The type decides, never the content (ADR-0050)
+- Return a **String** → `text/plain; charset=utf-8`, even when it starts with `<`. Use
+  `response.html(...)` or `response.render(...)` for markup
+- Return an **Integer**, a **Float**, `true` or `false` → a JSON value (`404` is the body, never a status)
+- Return `nil` → the response as the handler left it, or 204 when it never touched it
 - `response.json(data, status = 200)` → JSON (serialises ORM models, Arrays of models, and
   `DatabaseResult` automatically)
 - `response.text(content, status = 200)` → `text/plain`
@@ -232,8 +235,9 @@ your forms submit without any CSRF check.
 Built-in. CORS is **deny by default** (ADR-0018), in development too: with `TINA4_CORS_ORIGINS` unset no
 `Access-Control-Allow-Origin` is sent and the browser blocks cross-origin calls. List the origins you
 allow, e.g. `TINA4_CORS_ORIGINS=http://localhost:5173,https://app.example.com` (`*` allows any, and is
-then never paired with credentials). Same-origin requests need nothing. Or add headers per response:
-`response.add_cors_headers(origin: "https://app.example.com", credentials: true)`.
+then never paired with credentials). Same-origin requests need nothing. There is no per-response
+helper: `response.add_cors_headers` was removed with ADR-0050, so CORS always comes from the
+middleware and `TINA4_CORS_ORIGINS`.
 
 ## Rate Limiting
 
