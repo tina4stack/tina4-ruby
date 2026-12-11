@@ -153,6 +153,8 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
       (want["header_values"] || {}).each { |name, value| expect(one_header(headers, name)).to eq(value), "#{where}: #{name}" }
       (want["headers_present"] || []).each { |name| expect(one_header(headers, name)).not_to be_nil, "#{where}: missing #{name}" }
       (want["headers_absent"] || []).each { |name| expect(one_header(headers, name)).to be_nil, "#{where}: present #{name}" }
+      cookie_names = (headers["set-cookie"] || []).map { |v| v.split("=", 2).first.strip }
+      (want["cookies_present"] || []).each { |name| expect(cookie_names).to include(name), "#{where}: no Set-Cookie for #{name}" }
       next unless want["logged"]
 
       wanted = "#{MwContract::PROBE_CLASS[scope]}.#{kase["given"]["phase"]}_probe"
@@ -189,8 +191,12 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
   before(:each) do
     [MwContract::GlobalW1, MwContract::GlobalProbe, MwContract::GlobalW2,
      MwContract::PreMatchW1, MwContract::PreMatchProbe, MwContract::PreMatchW2].each { |klass| Tina4::Router.use(klass) }
-    handler = proc do |_request, response|
+    handler = proc do |request, response|
       response.header("X-Handler", "ran")
+      extra = MwContract::BY_PATH.dig(request.path.to_s.split("/").last, "given", "handler_sets") || {}
+      response.header(*extra["header"]) if extra["header"]
+      response.cookie(*extra["cookie"]) if extra["cookie"]
+      response.header("Content-Disposition", extra["content_disposition"]) if extra["content_disposition"]
       response.json({ "handler" => "ran" }, 200)
     end
     MwContract::BY_PATH.each_key do |id|
@@ -206,7 +212,7 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
     expect(missing).to eq([])
     expect(MwContract::FIXTURE["_comment"].join("\n")).to include("tina4-ruby/spec/fixtures/middleware_contract.json")
     expect(MwContract::FIXTURE["scopes"]).to eq(%w[route global pre_match])
-    expect(MwContract::CASES.size).to eq(22)
+    expect(MwContract::CASES.size).to eq(23)
   end
 
   # ── before-hook-result-table ───────────────────────────────────────────────
@@ -299,5 +305,9 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
 
   it "mwa08 an after hook replaces the response after its own before hook refused" do
     run_case("MW-A08")
+  end
+
+  it "mwa09 a clean 500 from an after hook keeps the fields the request set and drops the failed body's" do
+    run_case("MW-A09")
   end
 end

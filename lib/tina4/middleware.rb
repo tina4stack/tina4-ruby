@@ -222,6 +222,11 @@ module Tina4
         # return an unconditional {"error":"Internal Server Error","status":500}.
         # `request` is optional only for backward compatibility; the dispatcher
         # always passes it, and without it the JSON envelope is used.
+        # The 500 replaces the representation, not the response: the old body's
+        # Content-Disposition goes (it would save the error page as the
+        # download); every other field set so far - a cookie, the request id,
+        # security and CORS headers - stays. Same rule in all four frameworks.
+        response.drop_representation_fields! if response.respond_to?(:drop_representation_fields!)
         request_id = Tina4::Log.get_request_id || ""
         json_body = { error: true, code: "INTERNAL_SERVER_ERROR", message: "Internal Server Error", status: 500, request_id: request_id }
         accept = request.respond_to?(:headers) ? (request.headers["accept"] || "") : ""

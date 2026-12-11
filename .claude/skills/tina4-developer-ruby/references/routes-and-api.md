@@ -108,8 +108,18 @@ match everything). A bare `*` or `*path` segment is a catch-all: `request.params
 
 Cross-cutting concerns (auth, logging) come in two Ruby forms.
 
-**Class-based (global)** — define static `before_*` / `after_*` methods returning
-`[request, response]`; halt by returning a response with a 4xx status or a literal `false`:
+**Class-based (global)** — define static `before_*` / `after_*` methods. What each returns decides
+what happens next (ADR-0045):
+
+- `before_*`: return a `Tina4::Response` to answer and stop (any status, so a redirect works too),
+  `false` to refuse with a 403, or `nil` to continue. `[request, response]` also continues, but it
+  does not swap objects: change the request and response in place. A response left at 400 or more
+  after the hook stops the chain. Anything else is a logged 500.
+- `after_*`: change the response in place and return `nil`, or return a `Tina4::Response` to
+  replace it. Returning `[request, response]`, `false` or anything else is a logged 500. Every
+  `after_*` runs, whatever an earlier one returned.
+
+A Ruby method returns its last expression, so end every hook with `nil` on purpose.
 
 ```ruby
 # src/middleware/auth_check.rb
@@ -120,9 +130,14 @@ class AuthCheck
     # page with {{ form_token() }}). Checking only that the header is present,
     # or gating on valid_token alone, lets either through.
     auth = Tina4::Auth.authenticate_request(request.headers)
-    return [request, response.json({ error: "Unauthorized" }, 401)] unless auth
+    return response.json({ error: "Unauthorized" }, 401) unless auth   # a Response answers and stops
     request.user = auth
-    [request, response]
+    nil                                                                 # nil continues
+  end
+
+  def self.after_stamp(request, response)
+    response.header("X-Served-By", "tina4")
+    nil                                                                 # keep the response
   end
 end
 

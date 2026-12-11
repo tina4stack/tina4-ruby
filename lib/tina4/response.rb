@@ -338,6 +338,16 @@ module Tina4
       signature == @baseline
     end
 
+    # Forget the field that describes the current body before an error page
+    # replaces it (the framework's negotiated 500). Content-Type and
+    # Content-Length follow the new body; Content-Disposition would save the
+    # error page as the download. Every other field - a cookie, the request id,
+    # security and CORS headers - stays, in all four frameworks.
+    def drop_representation_fields!
+      remove_header("content-disposition")
+      self
+    end
+
     # Take over another builder's whole state (a middleware hook that hands
     # back a different Response).
     def adopt!(other)
