@@ -282,19 +282,11 @@ module Tina4
       # Returns [halt?, response].
       def apply_before_result(result, request, response, label)
         return [true, result] if result.is_a?(Tina4::Response)
+        return [true, refuse(request, response)] if result == false
+        # Fail closed: a hook that left 400 or more has refused the request.
+        return [status_of(response).to_i >= 400, response] if result.nil? || own_pair?(result, request, response)
 
-        if result == false
-          refuse(request, response)
-          return [true, response]
-        end
-
-        if result.nil? || own_pair?(result, request, response)
-          status = status_of(response)
-          return [status.is_a?(Integer) && status >= 400, response]
-        end
-
-        protocol_error(response, label, result, "before", request)
-        [true, response]
+        [true, protocol_error(response, label, result, "before", request)]
       end
 
       # ── THE AFTER-HOOK RETURN-VALUE TABLE (ADR-0045) ────────────────────────
@@ -310,7 +302,6 @@ module Tina4
         return response if result.nil?
 
         protocol_error(response, label, result, "after", request)
-        response
       end
 
       # The framework's own [request, response] pair. A pair carrying any other
