@@ -176,8 +176,7 @@ module Tina4
     # the framework's own OPTIONS support and force every operator to
     # hand-register CORS exceptions for every introspection client.
     def cors_preflight(ctx)
-      return nil unless ctx.method == "OPTIONS"
-      return nil unless ctx.env["HTTP_ORIGIN"] || ctx.env["HTTP_ACCESS_CONTROL_REQUEST_METHOD"]
+      return nil unless ctx.method == "OPTIONS" && Tina4::CorsMiddleware.preflight_request?(ctx.env)
 
       # Carry the resource's REAL method set as Allow (RFC 9110 s9.3.7) so a
       # preflight answers the same question a bare OPTIONS does, on top of the

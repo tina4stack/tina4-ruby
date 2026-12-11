@@ -520,6 +520,12 @@ module Tina4
       # CSRF and the auth gate.
       Tina4::DefaultRateLimiter.attach_from_env
 
+      # CORS: the six TINA4_CORS_* settings are resolved once, here, after .env:
+      # a value that cannot work - '*' with credentials included - raises
+      # Tina4::CorsConfigError naming it and stops the boot (ADR-0048). The
+      # policy is applied to every response by the dispatch pipeline.
+      Tina4::CorsMiddleware.load!
+
       # Auto-attach CSRF protection when TINA4_CSRF is enabled (OFF by default).
       # Mirrors the Python master's attach_csrf_from_env -- the env flag is the
       # switch; unset means no CSRF gate. Idempotent, so a re-init is safe.
