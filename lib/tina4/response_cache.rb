@@ -118,9 +118,10 @@ module Tina4
     end
 
     # Middleware hook — captures the response body and stores it after the
-    # route handler runs.
+    # route handler runs. Returns nil: an after hook that keeps the response
+    # returns nothing (ADR-0045 after table); the response is changed in place.
     def after_cache(request, response)
-      return [request, response] unless enabled?
+      return nil unless enabled?
 
       # Read the tags using the SAME mechanism before_cache wrote them with.
       # before_cache keys the write on respond_to?(:[]=), so read the same way:
@@ -133,7 +134,7 @@ module Tina4
         method = request.instance_variable_get(:@_cache_method)
         url = request.instance_variable_get(:@_cache_url)
       end
-      return [request, response] if method.nil? || url.nil?
+      return nil if method.nil? || url.nil?
 
       status = if response.respond_to?(:status_code)
                  response.status_code
@@ -155,13 +156,13 @@ module Tina4
 
       # This response came OUT of the cache; re-storing it would also overwrite
       # its X-Cache: HIT header with MISS.
-      return [request, response] if header_value(response, "X-Cache") == "HIT"
+      return nil if header_value(response, "X-Cache") == "HIT"
 
       internal_store(method, url, status.to_i, content_type.to_s, body, request: request, response: response)
       # The handler ran (cache miss) — annotate the response so clients can
       # see this was a fresh response and how long it will be cached.
       set_cache_headers(response, "MISS", @ttl)
-      [request, response]
+      nil
     end
 
     # ── Class-level hooks, so `middleware: [Tina4::ResponseCache]` works ──
@@ -184,9 +185,14 @@ module Tina4
 
       # @param request [Object]
       # @param response [Object]
-      # @return [Array] the [request, response] pair
+      # Stores the response through the shared instance and returns nil: an
+      # after hook that keeps the response returns nil (ADR-0045 after table; a
+      # returned pair would be a protocol error and a 500).
+      #
+      # @return [nil]
       def after_response_cache(request, response)
         Tina4.cache_instance.after_cache(request, response)
+        nil
       end
     end
 
