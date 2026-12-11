@@ -6,19 +6,13 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 
-require "json"
-require "uri"
+require_relative "cors_policy"
 
 module Tina4
-  # A TINA4_CORS_* setting holds a value that cannot work (ADR-0048). Raised by
-  # Tina4.initialize! with a message naming the setting, so the server never
-  # starts with it; '*' with credentials names both settings.
-  class CorsConfigError < StandardError; end
-
   # CORS policy — reads config from env, computes the response headers.
   #
-  # ONE POLICY, RESOLVED AT STARTUP (ADR-0048). Tina4.initialize! calls load!
-  # after .env is loaded: the six TINA4_CORS_* settings are validated then and a
+  # ONE POLICY, RESOLVED AT STARTUP (ADR-0048). Tina4.initialize! sets config
+  # from Tina4::CorsPolicy.resolve after .env is loaded: the six TINA4_CORS_* settings are validated then and a
   # value that cannot work raises CorsConfigError. Every request uses that one
   # policy; changing the environment afterwards changes nothing. An allowed
   # actual response carries Access-Control-Expose-Headers
@@ -51,16 +45,14 @@ module Tina4
   # those field names do NOT belong in Vary.
   module CorsMiddleware
     class << self
-      # The policy every request uses: the one load! resolved at startup, or -
-      # for an app that never ran Tina4.initialize! - resolved on first use.
-      def config
-        @config ||= resolve_policy
-      end
+      # Tina4.initialize! sets the policy it resolved after .env
+      # (Tina4::CorsPolicy.resolve raises CorsConfigError for a value that cannot work).
+      attr_writer :config
 
-      # Resolve and validate the policy now (Tina4.initialize!, after .env).
-      # Raises CorsConfigError naming the setting when a value cannot work.
-      def load!
-        @config = resolve_policy
+      # The policy every request uses: the one set at startup, or - for an app
+      # that never ran Tina4.initialize! - resolved on first use.
+      def config
+        @config ||= Tina4::CorsPolicy.resolve
       end
 
       def reset!
@@ -121,10 +113,7 @@ module Tina4
         headers["access-control-allow-methods"] = config[:methods]
         headers["access-control-allow-headers"] = config[:headers]
         headers["access-control-max-age"]       = config[:max_age]
-        # What browser code may read off the ACTUAL response (ADR-0048).
-        unless preflight || config[:expose_headers].to_s.empty?
-          headers["access-control-expose-headers"] = config[:expose_headers]
-        end
+        headers.merge!(Tina4::CorsPolicy.expose(config, preflight))
 
         if credentials?
           if origin == "*"
@@ -223,135 +212,6 @@ module Tina4
       end
 
       private
-
-      TRUE_VALUES = %w[true 1 yes on].freeze
-      FALSE_VALUES = %w[false 0 no off].freeze
-      MAX_AGE_LIMIT = 9_007_199_254_740_991 # the largest integer every runtime holds exactly
-      TOKEN = /\A[!#$%&'*+.^_`|~0-9A-Za-z-]+\z/
-
-      # Read and validate the six TINA4_CORS_* settings into one frozen policy.
-      #
-      # An unset key, or one that is empty, takes its default. A list takes a
-      # comma-separated string or a JSON array of strings; an empty entry is an
-      # error, never dropped. Origins are stored as scheme://host[:port].
-      def resolve_policy(source = ENV)
-        raw = ->(key) { (value = source[key]).nil? || value.strip.empty? ? nil : value }
-
-        origins = []
-        if (value = raw.call("TINA4_CORS_ORIGINS"))
-          setting_list("TINA4_CORS_ORIGINS", value).each do |entry|
-            origin = configured_origin(entry)
-            if origin.nil?
-              raise CorsConfigError, "TINA4_CORS_ORIGINS entry '#{entry}' is not an origin: write it as " \
-                                     "scheme://host[:port] (http or https, no path, query or wildcard host), " \
-                                     "or null, or '*' on its own."
-            end
-            origins << origin unless origins.include?(origin)
-          end
-          if origins.include?("*") && origins.length > 1
-            raise CorsConfigError, "TINA4_CORS_ORIGINS='#{value}' is not valid: '*' allows every origin and must " \
-                                   "be the only entry. List the origins, or use '*' alone."
-          end
-        end
-
-        tokens = lambda do |key, default, what|
-          value = raw.call(key)
-          return default if value.nil?
-
-          unique = []
-          setting_list(key, value).each do |item|
-            if !TOKEN.match?(item) || (key == "TINA4_CORS_EXPOSE_HEADERS" && item == "*")
-              raise CorsConfigError, "#{key} entry '#{item}' is not #{what}."
-            end
-            unique << item unless unique.any? { |seen| seen.casecmp?(item) }
-          end
-          unique.join(", ")
-        end
-
-        methods = tokens.call("TINA4_CORS_METHODS", "GET, POST, PUT, PATCH, DELETE, OPTIONS", "an HTTP method name")
-        headers = tokens.call("TINA4_CORS_HEADERS", "Content-Type,Authorization,X-Request-ID", "a header name")
-        expose = tokens.call("TINA4_CORS_EXPOSE_HEADERS", "X-Request-ID", "a header name ('*' is not accepted here)")
-
-        credentials = false
-        if (value = raw.call("TINA4_CORS_CREDENTIALS"))
-          flag = value.strip.downcase
-          unless TRUE_VALUES.include?(flag) || FALSE_VALUES.include?(flag)
-            raise CorsConfigError, "TINA4_CORS_CREDENTIALS='#{value}' is not valid: set it to true or false."
-          end
-
-          credentials = TRUE_VALUES.include?(flag)
-        end
-
-        max_age = 86_400
-        if (value = raw.call("TINA4_CORS_MAX_AGE"))
-          digits = value.strip
-          unless digits.match?(/\A[0-9]+\z/) && digits.to_i <= MAX_AGE_LIMIT
-            raise CorsConfigError, "TINA4_CORS_MAX_AGE='#{value}' is not valid: set it to a whole number of " \
-                                   "seconds, 0 or more."
-          end
-
-          max_age = digits.to_i
-        end
-
-        if credentials && origins == ["*"]
-          raise CorsConfigError, "TINA4_CORS_ORIGINS='*' with TINA4_CORS_CREDENTIALS=true cannot work: the Fetch " \
-                                 "Standard refuses Access-Control-Allow-Origin: * on a credentialed request. List " \
-                                 "the exact origins instead, e.g. TINA4_CORS_ORIGINS=https://app.example.com, or " \
-                                 "set TINA4_CORS_CREDENTIALS=false."
-        end
-
-        {
-          # Default is EMPTY, not "*" — deny by default (ADR-0018).
-          origins: origins.join(","),
-          methods: methods,
-          headers: headers,
-          expose_headers: expose,
-          max_age: max_age.to_s,
-          credentials: credentials.to_s
-        }.freeze
-      end
-
-      # A list setting: a JSON array of strings, or a comma-separated string.
-      def setting_list(key, value)
-        text = value.strip
-        items = if text.start_with?("[")
-                  parsed = begin
-                    JSON.parse(text)
-                  rescue JSON::ParserError
-                    nil
-                  end
-                  unless parsed.is_a?(Array) && parsed.all? { |item| item.is_a?(String) }
-                    raise CorsConfigError, "#{key}='#{value}' is not valid: a list in [...] must be a JSON array of strings."
-                  end
-
-                  parsed
-                else
-                  text.split(",", -1)
-                end
-        items = items.map(&:strip)
-        if items.include?("")
-          raise CorsConfigError, "#{key}='#{value}' is not valid: it has an empty entry. Remove the extra comma."
-        end
-
-        items
-      end
-
-      # scheme://host[:port] for a configured origin, "*" or "null", or nil when it is not one.
-      def configured_origin(entry)
-        return entry if ["*", "null"].include?(entry)
-        return nil if entry.match?(/[*?#@\s]/)
-
-        uri = URI.parse(entry)
-        scheme = uri.scheme.to_s.downcase
-        return nil unless %w[http https].include?(scheme) && uri.host && !uri.host.empty?
-        return nil unless ["", "/"].include?(uri.path.to_s) && uri.query.nil? && uri.fragment.nil? && uri.userinfo.nil?
-
-        host = uri.host.downcase
-        port = uri.port
-        port.nil? || port == DEFAULT_PORTS[scheme] ? "#{scheme}://#{host}" : "#{scheme}://#{host}:#{port}"
-      rescue URI::Error
-        nil
-      end
 
       # Resolve the origin to send, or nil for none.
       #

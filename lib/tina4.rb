@@ -524,7 +524,7 @@ module Tina4
       # a value that cannot work - '*' with credentials included - raises
       # Tina4::CorsConfigError naming it and stops the boot (ADR-0048). The
       # policy is applied to every response by the dispatch pipeline.
-      Tina4::CorsMiddleware.load!
+      Tina4::CorsMiddleware.config = Tina4::CorsPolicy.resolve
 
       # Auto-attach CSRF protection when TINA4_CSRF is enabled (OFF by default).
       # Mirrors the Python master's attach_csrf_from_env -- the env flag is the

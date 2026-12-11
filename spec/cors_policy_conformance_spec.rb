@@ -129,7 +129,7 @@ RSpec.describe "CORS policy conformance" do
   # Whatever the app answers with such a setting, it never emits the pair.
   it "wildcard never pairs with credentials" do
     configure("*", "true")
-    expect { Tina4::CorsMiddleware.load! }
+    expect { Tina4::CorsPolicy.resolve }
       .to raise_error(Tina4::CorsConfigError, /TINA4_CORS_ORIGINS.*TINA4_CORS_CREDENTIALS/)
     headers = request("GET", EVIL_ORIGIN)
     expect(headers["access-control-allow-credentials"]).to be_nil,
