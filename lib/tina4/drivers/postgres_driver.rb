@@ -77,6 +77,28 @@ module Tina4
         @connection&.close
       end
 
+      # The ADR-0046 readiness probe, bounded by the driver itself: the
+      # statement goes out with libpq's non-blocking send_query and the answer
+      # is waited for on the socket only until +deadline+. A link that died is
+      # reopened first, and that connect is capped at the same deadline
+      # (DatabaseAdapter.connect_timeout_seconds). At the deadline the
+      # connection is abandoned - closed and forgotten, so the next statement
+      # reconnects - rather than left mid-query, where it would block forever
+      # against a blackholed server and be handed to the next borrower busy.
+      def readiness_probe(deadline = nil)
+        reconnect if connection_dead?
+        conn = @connection
+        conn.send_query(READINESS_SQL)
+        await_readiness_answer(conn, deadline)
+        while (result = conn.get_result)
+          result.check
+        end
+        true
+      rescue Exception # rubocop:disable Lint/RescueException -- abandon the link, then re-raise
+        abandon_connection
+        raise
+      end
+
       # A forked child must never speak on the parent's session (ADR-0074):
       # point this copy of the socket at /dev/null, so freeing the connection
       # sends its terminate message nowhere.
@@ -140,6 +162,27 @@ module Tina4
       # The SERVER's transaction status from the last ReadyForQuery - a local
       # read, no round trip. A transaction opened with raw SQL ("BEGIN")
       # leaves @in_transaction false but is not idle here.
+      # Wait for the probe's answer until +deadline+ (monotonic), or raise.
+      def await_readiness_answer(conn, deadline)
+        loop do
+          conn.consume_input
+          return unless conn.is_busy
+
+          left = deadline && (deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC))
+          if left && (left <= 0 || conn.socket_io.wait_readable(left).nil?)
+            raise Tina4::DatabaseConnectionError, "PostgreSQL did not answer the readiness probe in time"
+          end
+        end
+      end
+
+      def abandon_connection
+        @connection&.close
+      rescue StandardError
+        nil
+      ensure
+        @connection = nil
+      end
+
       def connection_idle?
         !@connection.nil? && @connection.transaction_status == PG::PQTRANS_IDLE
       end

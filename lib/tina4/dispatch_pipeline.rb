@@ -59,6 +59,7 @@ module Tina4
     # headers survive a 401 (ADR-0012), and static resolution happens inside
     # `match_route`'s not-found fallback because routes beat files (ADR-0010).
     REQUEST_STAGES = %i[
+      system_route
       reset_request_caches
       cors_preflight
       websocket_upgrade
@@ -148,7 +149,7 @@ module Tina4
     DispatchContext = Struct.new(
       :env, :method, :path, :started_at,
       :pre_request, :pre_response, :matched_pattern, :matched,
-      :bypass_response_stages, :security_exempt,
+      :bypass_response_stages, :security_exempt, :system_route,
       keyword_init: true
     )
 
@@ -156,6 +157,20 @@ module Tina4
 
     # ── REQUEST STAGES ───────────────────────────────────────────────
     # Each returns a Rack triple to answer the request, or nil to pass.
+
+    # Health and readiness, answered FIRST (ADR-0046): before the request
+    # caches, CORS, the session, every application middleware (pre-match,
+    # global, group and route), the auth gate and route matching, so no
+    # application code can turn a probe into a 503 or shadow it. The answer
+    # still meets framework transport - the request id (#call), the security
+    # headers and the request log - none of which can change its status.
+    # apply_cors skips it (a system path never gets CORS headers) and
+    # compress_and_tag gives its no-store body no ETag.
+    def system_route(ctx)
+      triple = Tina4::Health.answer(ctx.env)
+      ctx.system_route = true if triple
+      triple
+    end
 
     # Request-scoped query cache boundary (v3.13.23). Tina4 Ruby runs a
     # long-running Rack server, so the request-scoped DB cache (default-on)
@@ -452,8 +467,15 @@ module Tina4
 
     # Split out of compress_and_tag (metrics/6b): whether this response earns
     # a content-hash ETag - no validator set already, a non-empty body, a 200.
+    # A no-store response gets no validator either: nothing may keep it, so
+    # nothing can revalidate it, and a health probe answered 304 from an old
+    # ETag is a healthy answer for the wrong moment (ADR-0046).
     def should_tag_etag?(headers, body, status)
-      !headers["etag"] && !body.empty? && status == 200
+      !headers["etag"] && !body.empty? && status == 200 && !no_store?(headers)
+    end
+
+    def no_store?(headers)
+      headers.any? { |name, value| name.to_s.casecmp?("cache-control") && value.to_s.downcase.include?("no-store") }
     end
 
     # Answer a matching conditional GET with a 304 that PRESERVES whichever
@@ -582,6 +604,8 @@ module Tina4
     # A preflight already carries them from #cors_preflight, so re-applying
     # would be harmless but wasteful - policy_headers is idempotent either way.
     def apply_cors(ctx, response)
+      return nil if ctx.system_route # ADR-0046: a probe is never decorated
+
       status, headers, body = response
       new_headers = headers.dup
       Tina4::CorsMiddleware.apply_headers(new_headers, ctx.env)

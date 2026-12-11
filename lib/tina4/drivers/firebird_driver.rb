@@ -13,6 +13,9 @@ module Tina4
       include Tina4::DatabaseAdapter
       attr_reader :connection
 
+      # Firebird has no FROM-less SELECT (the ADR-0046 readiness probe).
+      READINESS_SQL = "SELECT 1 AS ready FROM RDB$DATABASE"
+
       # Raised when a statement that returns values from a WRITE
       # (INSERT/UPDATE/DELETE ... RETURNING, or EXECUTE PROCEDURE with outputs)
       # is read through fetch/fetch_one. See #execute_query.

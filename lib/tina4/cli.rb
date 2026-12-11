@@ -884,13 +884,17 @@ module Tina4
       root_dir = Dir.pwd
       Tina4.initialize!(root_dir)
 
-      # Built-in routes (health, Frond live). Shared with Tina4.run! so the two
-      # entry points cannot drift again -- they did, and app.rb served 404 on
-      # /health for it. register! is idempotent, so calling it here is safe.
+      # Built-in routes (Frond live). Shared with Tina4.run! so the two entry
+      # points cannot drift again -- they did, and app.rb served 404 on /health
+      # for it. Idempotent, so calling it here is safe.
       Tina4.register_builtin_routes!
 
       # Load route files
       load_routes(root_dir)
+
+      # Every route is registered now: fix the health/readiness settings, refuse
+      # an app route on a reserved path, start the uptime clock (ADR-0046).
+      Tina4::Health.boot!
 
       # File watching is handled by the Rust CLI (tina4 serve). The framework
       # only needs POST /__dev/api/reload to update the mtime counter for browser polling.
@@ -4429,6 +4433,11 @@ module Tina4
           # (--managed) or this is set. A container has no CLI supervising it.
           ENV TINA4_OVERRIDE_CLIENT=true
           ENV TINA4_DEBUG=false
+
+          # Liveness for Docker and Swarm: GET /health with the image's own Ruby
+          # (no curl or wget), exit 0 only on a 2xx, inside the 3s timeout.
+          # Kubernetes uses its own probes: /health for liveness, /ready for readiness.
+          HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["ruby", "-rnet/http", "-e", "begin; r = Net::HTTP.start('127.0.0.1', 7147, open_timeout: 1, read_timeout: 1.5) { |h| h.get('/health') }; exit(r.is_a?(Net::HTTPSuccess) ? 0 : 1); rescue StandardError; exit 1; end"]
 
           # Start the server on all interfaces
           CMD ["bundle", "exec", "tina4ruby", "start", "-p", "7147", "-h", "0.0.0.0", "--production"]
