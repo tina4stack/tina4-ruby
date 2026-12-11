@@ -375,8 +375,10 @@ RSpec.describe "Rate limit contract (ADR-0049)" do
 
   it "a rejected attempt consumes no token" do
     server = start("TINA4_RATE_LIMIT" => "1", "TINA4_RATE_WINDOW" => "1")
-    first = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     expect(http(server, "GET", "/rl/page")[0]).to eq(200)
+    # Timed from the answer, not the send: the token was taken before it, so a
+    # slow (loaded) server cannot make the wait look too short.
+    first = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     refused = 0
     while Process.clock_gettime(Process::CLOCK_MONOTONIC) - first < 0.6
       expect(http(server, "GET", "/rl/page")[0]).to eq(429)
