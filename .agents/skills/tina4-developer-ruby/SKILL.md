@@ -720,6 +720,14 @@ The genuine technical limits — keep them:
    ```
    The response object is a **`Tina4::APIResponse`** (all caps `API`, not `ApiResponse`).
 
+8. **Index every foreign key column yourself: PostgreSQL won't, and Tina4 doesn't.**
+   `foreign_key_field` wires the relationship accessors and stops there: Tina4 writes no
+   index, no `REFERENCES` and no `ON DELETE` clause on any engine. PostgreSQL never indexes a
+   referencing column, even when the constraint is there, so every join on that column and every
+   delete of a parent row scans the whole child table. Put the index in a migration beside the
+   table, and add the constraint there too when the database must refuse orphan rows. The example
+   is in `references/data-and-orm.md`.
+
 ### Authentication — Secure by Default, Don't Reach for `.no_auth` Blindly
 
 **Tina4 is secure by default.** GET routes are public; **POST/PUT/PATCH/DELETE already require a
