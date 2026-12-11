@@ -108,37 +108,26 @@ module Tina4
         !state.nil? && state.used
       end
 
-      # Mark a Rack response that carries a cookie-bound token as never
-      # cacheable, and set the cookie when this request minted it. Returns the
-      # new triple, or nil when the response carries no such token.
-      def apply(env, response, secret)
-        state = Thread.current[STATE_KEY]
-        return nil if state.nil? || !state.used || !response.is_a?(Array)
-
-        status, headers, body = response
+      # The headers of a response that carries a cookie-bound token: any
+      # Cache-Control is replaced with no-store, so no cache keeps the page.
+      def no_store(headers)
         headers = headers.reject { |name, _| name.to_s.casecmp("cache-control").zero? }
         headers["cache-control"] = "no-store"
-        add_cookie(headers, cookie_line(env, state.value, secret)) if state.issue
-        [status, headers, body]
+        headers
       end
 
-      private
+      # The Set-Cookie line for the cookie this request minted, or nil when the
+      # request kept a valid incoming cookie (or rendered no cookie-bound token).
+      def cookie_line(env, secret)
+        state = Thread.current[STATE_KEY]
+        return nil if state.nil? || !state.issue
 
-      def cookie_line(env, value, secret)
-        attributes = ["#{COOKIE_NAME}=#{sign(value, secret)}", "Path=/", "HttpOnly", "SameSite=Lax"]
+        attributes = ["#{COOKIE_NAME}=#{sign(state.value, secret)}", "Path=/", "HttpOnly", "SameSite=Lax"]
         attributes << "Secure" if Tina4::Request.secure_scheme?(env)
         attributes.join("; ")
       end
 
-      def add_cookie(headers, line)
-        existing = headers["set-cookie"]
-        headers["set-cookie"] =
-          case existing
-          when nil, "" then line
-          when Array then existing + [line]
-          else "#{existing}\n#{line}"
-          end
-      end
+      private
 
       def incoming_cookie(env)
         prefix = "#{COOKIE_NAME}="

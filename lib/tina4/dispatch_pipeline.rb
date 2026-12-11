@@ -670,9 +670,13 @@ module Tina4
     # Set the signed CSRF cookie a cookie-bound form token needs, and mark the
     # response as never cacheable (ADR-0119).
     def csrf_cookie(ctx, response)
-      return nil unless Tina4::CsrfCookie.in_use?
+      return nil unless Tina4::CsrfCookie.in_use? && response.is_a?(Array)
 
-      Tina4::CsrfCookie.apply(ctx.env, response, Tina4::Auth.hmac_secret.to_s)
+      status, headers, body = response
+      headers = Tina4::CsrfCookie.no_store(headers)
+      line = Tina4::CsrfCookie.cookie_line(ctx.env, Tina4::Auth.hmac_secret.to_s)
+      add_set_cookie(headers, line) if line
+      [status, headers, body]
     end
 
     # Save the session and set the cookie if a session was used.
