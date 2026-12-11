@@ -33,6 +33,17 @@ A handler now builds one response object; nothing reaches the socket until the a
 - Fixed: a model inside a structure handed to `JSON.generate` (or `[model].to_json`) raised `ArgumentError`, because `ORM#to_json` did not take the `JSON::State` Ruby passes.
 - The customer feedback relay (`POST /__feedback/api/turn`) forwards the agent's reply as it came: its status, its Content-Type and its exact bytes. It used to parse the reply and write it again, which changed spacing, key order and integers past 2^53, and under strict JSON would have turned some replies into a 500. A reply with a status outside 200-599 or an unusable Content-Type is a 502.
 
+### Breaking: a bad shutdown timeout stops the boot (ADR-0047)
+
+- **`TINA4_SHUTDOWN_TIMEOUT` must be a positive number of seconds.** `0`, a negative number, or anything that is not a plain decimal (`abc`, `30s`, `1e3`, `1_000`, `Infinity`) now stops the boot with a message naming the variable, on the built-in server and under Puma. It used to log a warning and drain for 30 seconds. Migrate: set a positive number (fractions are fine, `7.5`), or remove the variable for the 30-second default.
+- **`TINA4_SHUTDOWN_TIMEOUT=0` no longer means close immediately.** Ruby honoured an explicit `0` as "drop every in-flight request on the first signal"; it is now a boot error like any other non-positive value. Migrate: use a small positive budget such as `0.5` if you want a near-immediate stop.
+- **The timeout is the whole shutdown budget, split in two.** In-flight requests drain for `timeout - reserve`; the hooks, the database close and the final log flush then get a guaranteed reserve of `min(5s, timeout / 4)`, so a slow request can no longer eat the cleanup time. With the default 30s, requests drain for 25s. Puma's `force_shutdown_after` is now the drain (it was the whole timeout), and Tina4's cleanup runs inside the reserve after Puma returns.
+
+### Added
+
+- **`Tina4.on_shutdown { ... }`** (or `Tina4.on_shutdown(callable)`) runs a block when the process shuts down gracefully. Hooks run once, newest first, before Tina4 closes its own resources, so the database is still open; one that raises is logged and the next still runs, and one still running when the budget ends is abandoned. It returns a handle whose `remove` takes the registration back, and registering once shutdown has started raises. `Tina4.shutting_down?` says whether it has started. Both work on the built-in server and under Puma.
+- Shutdown logs the same events in all four frameworks: `shutdown_started`, `shutdown_timeout` (the drain deadline cut work off), `shutdown_resource_error` and `shutdown_completed outcome=drained|forced`.
+
 ### Fixed
 
 - PostgreSQL stores binary bytes with NUL bytes through a bound parameter. An ASCII-8BIT String (or one that is not valid in its encoding) bound through `execute` or an ORM save raised `ArgumentError: string contains null byte`; it now goes to the server as a binary `bytea` parameter, the way the Python master sends `bytes`, and comes back as the same ASCII-8BIT bytes. Text still binds as text.

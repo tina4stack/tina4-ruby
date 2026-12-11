@@ -356,8 +356,9 @@ RSpec.describe "Graceful shutdown", :slow do
 
   # ── The drain is BOUNDED ───────────────────────────────────────────────
   #
-  # 1s timeout against a 6s handler. The in-flight request is expected to be cut
-  # short here — that is the whole point of a bound.
+  # 1s timeout (a 0.75s drain, ADR-0047) against a 6s handler. The in-flight
+  # request is expected to be cut short here — that is the whole point of a
+  # bound.
   it "TINA4_SHUTDOWN_TIMEOUT bounds the drain" do
     server = GracefulShutdownProbe.boot(slow_seconds: 6.0, shutdown_timeout: 1)
     begin
@@ -383,35 +384,10 @@ RSpec.describe "Graceful shutdown", :slow do
     end
   end
 
-  # An unparseable TINA4_SHUTDOWN_TIMEOUT used to go through String#to_i, which
-  # turns "abc" into 0 - a silent zero-second drain that force-closes every
-  # in-flight request on the first signal. It must warn and fall back to 30
-  # instead, so this asserts the BEHAVIOUR (the request still drains), not just
-  # the log line.
-  it "an invalid TINA4_SHUTDOWN_TIMEOUT warns and still drains" do
-    server = GracefulShutdownProbe.boot(slow_seconds: 2.0, shutdown_timeout: "not-a-number")
-    begin
-      request = server.start_request(GracefulShutdownProbe::SLOW_PATH)
-      server.wait_until_handling!
-      server.signal("TERM")
-      response = request.value
-      status = server.wait_for_exit(25)
-
-      expect(response[:status]).to eq(200),
-                                   "an invalid timeout silently became a 0s drain and cut the " \
-                                   "in-flight request: #{response.inspect}\n#{server.log}"
-      expect(status&.exitstatus).to eq(0)
-      # Format-agnostic (Decision 3): with TINA4_DEBUG=false this server logs
-      # JSON by default, where the value's quotes are JSON-escaped
-      # (\"not-a-number\") rather than literal — check for the setting name
-      # and the bad value as two substrings rather than one literal-quoted
-      # string, so this doesn't pin one specific log format.
-      expect(server.log).to include("TINA4_SHUTDOWN_TIMEOUT").and(include("not-a-number")),
-                            "the fallback must name the bad value\n#{server.log}"
-    ensure
-      server.destroy!
-    end
-  end
+  # A malformed, zero or negative TINA4_SHUTDOWN_TIMEOUT no longer warns and
+  # drains for 30s: it stops the boot naming the variable (ADR-0047). The
+  # superseded "warns and still drains" example lived here; the boot refusal is
+  # proven by spec/shutdown_contract_spec.rb (SD-V10..SD-V12).
 
   # ── A teardown step that THROWS during shutdown still exits 0 ───────────
   #
@@ -425,13 +401,14 @@ RSpec.describe "Graceful shutdown", :slow do
   # (logs/tina4.log) OPENS fine at boot (a writable file, so the child boots and
   # serves), then - while the server is idle - it is replaced by a real
   # DIRECTORY, so the FIRST write during shutdown hits EISDIR and raises. That
-  # first write is initiate_shutdown's own "Shutdown signal received" line,
-  # emitted on the trap handler's thread BEFORE the listener closes: without the
-  # guard the raise kills that thread, stop_accepting never runs, the listening
-  # socket stays open and the process HANGS on SIGTERM (the harness then SIGKILLs
-  # it - a signaled, non-zero death). guard_teardown degrades the write failure
-  # (best-effort Tina4::Log.error, falling back to $stderr) and lets
-  # stop_accepting and the drain still run, so the child exits 0.
+  # first write is the coordinator's shutdown_started line (ADR-0047), emitted
+  # on the trap handler's thread BEFORE the listener closes, then
+  # stop_accepting's own log line: without the guards the raise kills that
+  # thread, stop_accepting never runs, the listening socket stays open and the
+  # process HANGS on SIGTERM (the harness then SIGKILLs it - a signaled,
+  # non-zero death). The coordinator's log writes never raise (a failing sink
+  # degrades to $stderr) and guard_teardown degrades every other step, so
+  # stop_accepting, the drain and the cleanup still run and the child exits 0.
   #
   # Gate by construction: EISDIR on a directory is deterministic and
   # permission-independent (it bites root too). Remove guard_teardown and this

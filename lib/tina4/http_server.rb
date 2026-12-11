@@ -164,6 +164,23 @@ module Tina4
       end
     end
 
+    # The drain deadline passed: close every connection still open (a request
+    # still being served included), so its client sees the connection end now
+    # instead of waiting on a handler the process is about to leave behind.
+    def abort_connections
+      @lock.synchronize do
+        @connections.each_key do |socket|
+          @connections[socket] = :closed
+          begin
+            socket.close
+          rescue IOError, SystemCallError
+            # already closed
+          end
+        end
+        @slot_freed.broadcast
+      end
+    end
+
     def running?
       @running
     end

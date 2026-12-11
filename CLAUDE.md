@@ -880,6 +880,16 @@ Tina4::Background.stop_all(timeout: 2.0)
 
 For long-running named services (cron, daemon, interval), use `Tina4::ServiceRunner` instead — it supports cron patterns, retries, and discovery from a `services/` folder.
 
+### Graceful shutdown (ADR-0047)
+
+```ruby
+handle = Tina4.on_shutdown { flush_metrics }   # or Tina4.on_shutdown(callable)
+handle.remove                                  # takes back that one registration
+Tina4.shutting_down?                           # true from the signal onward
+```
+
+`TINA4_SHUTDOWN_TIMEOUT` (default 30) is the TOTAL budget from the signal: requests drain for `timeout - min(5, timeout/4)`, then the hooks run newest first while the database is still open, then Tina4 closes its databases and, last, logging. A hook that raises is logged (`shutdown_resource_error`) and the next still runs; registering after shutdown began raises. `0`, a negative or a malformed value (`abc`, `1e3`, `30s`) stops the boot naming the variable. Under Puma, `force_shutdown_after` gets the drain and the hooks run after Puma returns. Contract runner: `spec/shutdown_contract_spec.rb`.
+
 ### Migration
 
 ```ruby
