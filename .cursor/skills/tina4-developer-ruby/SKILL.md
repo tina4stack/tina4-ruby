@@ -720,6 +720,14 @@ The genuine technical limits — keep them:
    ```
    The response object is a **`Tina4::APIResponse`** (all caps `API`, not `ApiResponse`).
 
+8. **A foreign key field makes no foreign key in the database, PostgreSQL included.**
+   `foreign_key_field` wires the relationship accessors and stops there: Tina4 writes no
+   `REFERENCES` or `ON DELETE` clause on any engine, and PostgreSQL won't add one for you. Without
+   a constraint, a parent row can be deleted under its children and a foreign key column can
+   point at nothing. When the database must enforce the link, write the constraint in a
+   migration, and on PostgreSQL index the column in the same migration, since PostgreSQL never
+   indexes a referencing column by itself. The example is in `references/data-and-orm.md`.
+
 ### Authentication — Secure by Default, Don't Reach for `.no_auth` Blindly
 
 **Tina4 is secure by default.** GET routes are public; **POST/PUT/PATCH/DELETE already require a
