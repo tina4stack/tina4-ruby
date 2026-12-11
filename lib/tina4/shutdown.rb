@@ -58,7 +58,8 @@ module Tina4
     # frameworks. Float() accepts a superset (1e3, 1_000, 0x10, a leading +),
     # so it never decides.
     DECIMAL = /\A[0-9]+(?:\.[0-9]+)?\z/n
-    ASCII_SPACE = /\A[ \t\r\n]+|[ \t\r\n]+\z/n
+    # Bytes trimmed from TINA4_SHUTDOWN_TIMEOUT: ASCII space, tab, CR and LF only.
+    ASCII_SPACE_BYTES = [32, 9, 13, 10].freeze
 
     # A cleanup step is never given less than this, even when the budget is
     # already spent: a forced drain still owes the hooks a chance to run.
@@ -294,7 +295,7 @@ module Tina4
       # Raises ShutdownConfigError naming the variable for anything that is not
       # a plain positive decimal number of seconds.
       def resolve_budget(raw = ENV[ENV_NAME])
-        text = raw.nil? ? "" : raw.to_s.b.gsub(ASCII_SPACE, "")
+        text = trim_ascii_space(raw)
         if text.empty?
           timeout = DEFAULT_TIMEOUT
         else
@@ -307,6 +308,17 @@ module Tina4
         end
         reserve = [MAX_RESERVE_SECONDS, timeout / 4].min
         Budget.new(timeout, reserve, timeout - reserve)
+      end
+
+      # Trim ASCII space, tab, CR and LF from both ends. A byte loop, not an
+      # anchored regex: CodeQL flags that as polynomial backtracking.
+      def trim_ascii_space(raw)
+        bytes = raw.to_s.b
+        start = 0
+        stop = bytes.bytesize
+        start += 1 while start < stop && ASCII_SPACE_BYTES.include?(bytes.getbyte(start))
+        stop -= 1 while stop > start && ASCII_SPACE_BYTES.include?(bytes.getbyte(stop - 1))
+        bytes.byteslice(start, stop - start)
       end
 
       # The drain for a server whose graceful-timeout knob takes whole seconds.
