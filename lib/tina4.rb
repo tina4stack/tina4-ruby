@@ -733,26 +733,27 @@ module Tina4
 
     # Boot the production server (Puma) with Tina4's shutdown contract wired in.
     #
-    # Feature 9's OUTCOMES are the framework's contract whichever server owns
+    # Feature 39's OUTCOMES are the framework's contract whichever server owns
     # the socket; the MECHANISM differs per server. Puma already stops
     # accepting and drains in-flight requests properly, so that is CONFIGURED,
-    # not reimplemented:
+    # not reimplemented (ADR-0047):
     #
-    #   * TINA4_SHUTDOWN_TIMEOUT -> Puma's force_shutdown_after. Puma's default
-    #     is :forever, so before this the documented env var meant NOTHING on
-    #     the path operators actually run.
+    #   * Puma's force_shutdown_after gets the DRAIN (TINA4_SHUTDOWN_TIMEOUT
+    #     minus the cleanup reserve), not the total: the hooks and the resource
+    #     close run after Puma returns and need the reserve left over. Puma
+    #     takes fractional seconds, so the drain is passed exactly.
     #   * raise_exception_on_sigterm false -> Puma's default is true, which
     #     re-raises SignalException after the graceful stop and terminates the
     #     process BY the signal. The contract is a clean exit 0.
     #
-    # What Puma cannot know about is ours, and runs in the ensure: live
-    # WebSocket peers get RFC 6455 1001, background tasks stop, and every
-    # database connection is closed. Nothing but Tina4 knows those connections
-    # exist, so without this they leaked on every production shutdown.
+    # What Puma cannot know about is ours, and runs in the ensure inside the
+    # reserve: the Tina4.on_shutdown hooks (newest first, database still open),
+    # RFC 6455 1001 to live WebSocket peers, background tasks, and every
+    # database connection. Tina4 installs no INT/TERM trap here: Puma owns them.
     def start_puma_server(app, host:, port:)
-      # Puma owns INT/TERM here, so Tina4 installs no handlers of its own.
+      # A bad TINA4_SHUTDOWN_TIMEOUT stops the boot before Puma binds.
+      budget = Tina4::Shutdown.boot_budget!
       Tina4::Shutdown.setup(trap_signals: false)
-      shutdown_timeout = Tina4::Shutdown.timeout
 
       config = Puma::Configuration.new do |user_config|
         user_config.bind "tcp://#{host}:#{port}"
@@ -762,16 +763,19 @@ module Tina4
         user_config.environment "production"
         user_config.log_requests false
         user_config.quiet
-        user_config.force_shutdown_after shutdown_timeout
+        user_config.force_shutdown_after budget.drain_seconds
         user_config.raise_exception_on_sigterm false
       end
 
       print_banner(host: host, port: port, server_name: "puma")
-      Tina4::Log.info("Production server: puma (TINA4_SHUTDOWN_TIMEOUT=#{shutdown_timeout}s)")
+      seconds = ->(value) { Tina4::Shutdown.format_seconds(value) }
+      Tina4::Log.info("Production server: puma (TINA4_SHUTDOWN_TIMEOUT=#{seconds.(budget.timeout_seconds)}s " \
+                      "drain_seconds=#{seconds.(budget.drain_seconds)} " \
+                      "reserve_seconds=#{seconds.(budget.reserve_seconds)})")
       begin
         Puma::Launcher.new(config).run
       ensure
-        Tina4::Shutdown.release_resources
+        Tina4::Shutdown.complete_after_external_drain("puma")
       end
     end
 
@@ -910,6 +914,23 @@ module Tina4
     #   Tina4.background(method(:health_check), interval: 30.0)
     def background(callback = nil, interval: 1.0, &block)
       Tina4::Background.register(callback, interval: interval, &block)
+    end
+
+    # Run the block (or callable) when this process shuts down gracefully
+    # (ADR-0047). Hooks run once, newest first, before Tina4 closes its own
+    # resources, so the database is still open; one that raises is logged and
+    # the next still runs. Returns a handle whose #remove takes the
+    # registration back; registering once shutdown has begun raises.
+    #
+    #   handle = Tina4.on_shutdown { flush_metrics }
+    #   handle.remove
+    def on_shutdown(callable = nil, &block)
+      Tina4::Shutdown.on_shutdown(callable, &block)
+    end
+
+    # True once this process has begun its graceful shutdown.
+    def shutting_down?
+      Tina4::Shutdown.shutting_down?
     end
 
     # DI container shortcuts
