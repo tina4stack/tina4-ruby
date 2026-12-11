@@ -110,9 +110,9 @@ RSpec.describe "TestMiddlewareDefinitionOrder (M1)" do
         def before_mike(req, resp);  [req, resp]; end
         def before_alpha(req, resp); [req, resp]; end
 
-        def after_zulu(req, resp);  [req, resp]; end
-        def after_mike(req, resp);  [req, resp]; end
-        def after_alpha(req, resp); [req, resp]; end
+        def after_zulu(req, resp);  nil; end
+        def after_mike(req, resp);  nil; end
+        def after_alpha(req, resp); nil; end
       end
     end
   end
@@ -260,7 +260,7 @@ RSpec.describe "TestMiddlewareThrow (M2)" do
       define_singleton_method(:trace) { ran }
       class << self
         def after_boom(_req, _resp); trace << :boom; raise "kaboom"; end
-        def after_log(req, resp);    trace << :log; [req, resp]; end
+        def after_log(req, resp);    trace << :log; nil; end
       end
     end
 
@@ -310,7 +310,7 @@ RSpec.describe "TestAfterOn4xxRule (M2)" do
         # after_headers must still run on the 4xx short-circuit path.
         def after_headers(req, resp)
           resp.add_header("x-audited", "yes")
-          [req, resp]
+          nil
         end
       end
     end

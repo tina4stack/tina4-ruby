@@ -8,6 +8,12 @@ https://tina4.com/ruby/36-releases
 
 ## Unreleased (3.13.171)
 
+### A public form page stores no session (ADR-0119)
+
+- `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. The CSRF middleware refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
+- A response carrying a cookie-bound token is sent `Cache-Control: no-store`, replacing any `Cache-Control` the route set, and `ResponseCache` never stores it.
+- Upgrading: forms rendered before the upgrade keep working (their session was stored and lives until it expires). During a rolling upgrade, an anonymous form rendered by 3.13.171 and posted to an older instance is refused with 403.
+
 ### Response types (ADR-0050): one buffered response, strict JSON, explicit types
 
 A handler now builds one response object; nothing reaches the socket until the after-middleware has run. These change what your routes send, so read the migration lines.
@@ -38,6 +44,18 @@ A handler now builds one response object; nothing reaches the socket until the a
 - PostgreSQL stores binary bytes with NUL bytes through a bound parameter. An ASCII-8BIT String (or one that is not valid in its encoding) bound through `execute` or an ORM save raised `ArgumentError: string contains null byte`; it now goes to the server as a binary `bytea` parameter, the way the Python master sends `bytes`, and comes back as the same ASCII-8BIT bytes. Text still binds as text.
 - MSSQL reads a `VARBINARY(MAX)`, `NVARCHAR(MAX)` or other (MAX) value whole. FreeTDS cut every such value to its first 4096 bytes without an error; the driver now sets `TEXTSIZE` to the maximum on connect, as pymssql does. MSSQL binds an invalid-UTF-8 String as bytes too.
 - `ORM#load("filter", params)` works on Firebird and MSSQL. It appended a literal `LIMIT 1`, a syntax error on both.
+
+### Added
+
+- **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends
+  no header, as before. `require-corp`, `credentialless` or `unsafe-none` is sent as written on
+  every response the security headers reach (routed, static, 404); with `TINA4_COOP=same-origin`
+  that makes the page cross-origin isolated, which `SharedArrayBuffer` and WASM threads need.
+  Any other value sends no header and logs one warning naming it. Proven by `spec/coep_contract_spec.rb` on a
+  real server.
+- **`ormcollection_contract.json` (ADR-0064).** The shared fixture ADR-0064 owed now drives
+  `spec/ormcollection_contract_spec.rb` against a real SQLite file and real PostgreSQL. No behaviour change: all
+  four frameworks already agreed on every call.
 
 ### Changed
 
