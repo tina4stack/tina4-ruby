@@ -170,6 +170,13 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
         Tina4::Readiness.register("gamma") { raise "db.internal.example:5432 password=hunter2" }
       end
       Tina4::Readiness.register("delta") { "yes" } if modes.include?("malformed")
+      if modes.include?("hang")
+        Tina4::Readiness.register("hang") do
+          record_hit("hang", Struct.new(:path).new("started"))
+          sleep 30
+          true
+        end
+      end
       LIVE = Tina4::Database.new(ENV["TEST_PG_URL"]) if modes.include?("pg")
       MONGO = Tina4::Database.new(ENV["TEST_MONGO_URL"]) if modes.include?("mongo")
       DEAD = Tina4::Database.new(ENV["TEST_DEAD_URL"], pool: 1) if modes.include?("dead_db")
@@ -648,6 +655,19 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
       started = monotonic
       expect(ready(server.port)[0]).to eq(503)
       expect(monotonic - started).to be < 3.5
+    end
+
+    it "a hung check is joined by the next probe, not started again" do
+      # Without this, a dependency that hangs pins one more thread per probe.
+      server = serve("TEST_READY_MODES" => "hang", "TEST_HITS_FILE" => hits_file, "TINA4_READINESS_TIMEOUT" => "0.5")
+      3.times do
+        started = monotonic
+        status, body, = ready(server.port)
+        expect(status).to eq(503)
+        expect(body["checks"]["hang"]["status"]).to eq("error")
+        expect(monotonic - started).to be < 2.5
+      end
+      expect(hits).to eq(["hang started"])
     end
 
     it "every invalid timeout in the fixture is refused" do
