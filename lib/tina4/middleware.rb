@@ -7,6 +7,7 @@
 
 
 require "cgi/escape"
+require_relative "coep"
 
 module Tina4
   class Middleware
@@ -682,6 +683,9 @@ module Tina4
   #     session_id passes only when the request session's id resolves and is
   #     equal; a token with no session_id passes only when the request has no
   #     session at all (see .session_binding_holds?).
+  #   - Cookie binding (ADR-0119): a token with a csrf_cookie claim (rendered
+  #     for a visitor with no session) passes only with a tina4_csrf cookie the
+  #     server signed whose value matches the claim (Tina4::CsrfCookie).
   #   - Every rejection is HTTP 403 with the CSRF_INVALID envelope
   #     ({error:true, code:"CSRF_INVALID", message:, status:403}) via
   #     response.error -- byte-identical to Python/PHP/Node.
@@ -789,6 +793,18 @@ module Tina4
 
         # 12. Session binding -- a token is accepted only on the session it was
         #     minted for (see .session_binding_holds?).
+        # A token rendered for a visitor with no session is bound to the signed
+        # tina4_csrf cookie (ADR-0119): it passes only with a cookie the server
+        # signed whose value matches the token's binding.
+        if payload.key?(Tina4::CsrfCookie::BINDING_CLAIM)
+          cookies = request.respond_to?(:cookies) ? request.cookies : {}
+          cookie = cookies.is_a?(Hash) ? cookies[Tina4::CsrfCookie::COOKIE_NAME] : nil
+          unless Tina4::CsrfCookie.binding_holds?(payload[Tina4::CsrfCookie::BINDING_CLAIM], cookie, secret.to_s)
+            return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
+          end
+          return [request, response] if payload["session_id"].to_s.empty?
+        end
+
         unless session_binding_holds?(payload["session_id"], current_session_id(request))
           return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
         end
@@ -817,15 +833,12 @@ module Tina4
       # binding off.
       #
       # An UNBOUND token passes only when the request has no session at all.
-      # Frond binds every token it renders during a request to that request's
-      # session, and every dispatched request has one (a fresh session is kept
-      # by the _tina4_csrf marker, so a page rendered before the visitor had a
-      # session still posts back under the same id). An unbound token therefore
-      # comes only from a render outside a request or a hand-minted token, and
-      # accepting it on a request that has a session would let any visitor
-      # replay it against any other for its whole lifetime. With no session at
-      # all there is nothing to bind to, and Frond itself mints unbound tokens
-      # then, so the form keeps working.
+      # Frond binds every token it renders during a request: to the visitor's
+      # session when it has one, else to the signed tina4_csrf cookie
+      # (ADR-0119, checked before this). An unbound token therefore comes only
+      # from a render outside a request or a hand-minted token, and accepting
+      # it on a request that has a session would let any visitor replay it
+      # against any other for its whole lifetime.
       def session_binding_holds?(token_session_id, current_id)
         claim = token_session_id.to_s
         return current_id.nil? if claim.empty?
@@ -909,40 +922,7 @@ module Tina4
           ["Cross-Origin-Opener-Policy", ENV["TINA4_COOP"] || "same-origin-allow-popups"]
           # Cross-Origin-Embedder-Policy is opt-in (ADR-0097): present only when
           # TINA4_COEP names a value the browser recognises.
-        ] + [resolve_coep].compact.map { |value| ["Cross-Origin-Embedder-Policy", value] }
-      end
-
-      # The Cross-Origin-Embedder-Policy value to send, or nil to send none (ADR-0097).
-      #
-      # TINA4_COEP is an opt-in with no default: unset or blank sends no header, so
-      # a default app embeds cross-origin images, scripts and frames exactly as
-      # before. Set it to require-corp or credentialless (with TINA4_COOP=same-origin)
-      # and the page becomes crossOriginIsolated, which SharedArrayBuffer and WASM
-      # threads need; unsafe-none is sent as written.
-      #
-      # Any other value sends NO header and logs one warning per distinct value. A
-      # browser reads an unrecognised COEP as unsafe-none anyway, so sending it
-      # would only make the response look isolated when it is not; refusing a boot
-      # or a request over a header would be worse.
-      def resolve_coep
-        value = ENV["TINA4_COEP"].to_s.strip
-        return nil if value.empty?
-        # The values a browser recognises, matched exactly as the browser matches them.
-        return value if %w[require-corp credentialless unsafe-none].include?(value)
-
-        (@coep_invalid_warned ||= {})[value] ||= warn_invalid_coep(value)
-        nil
-      end
-
-      # One warning per distinct invalid TINA4_COEP value; logging never breaks a request.
-      def warn_invalid_coep(value)
-        message = "TINA4_COEP=\"#{value}\" is not a Cross-Origin-Embedder-Policy value, so no " \
-          "Cross-Origin-Embedder-Policy header is sent. Use require-corp, credentialless or unsafe-none."
-        Tina4::Log.warning(message)
-        true
-      rescue StandardError
-        warn(message)
-        true
+        ] + [Tina4::Coep.resolve].compact.map { |value| ["Cross-Origin-Embedder-Policy", value] }
       end
 
       def before_security(request, response)

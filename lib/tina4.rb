@@ -14,6 +14,8 @@ require_relative "tina4/debug"  # backward compat alias
 require_relative "tina4/env"
 require_relative "tina4/port_probe" # bind-only free-port probe (find_available_port)
 require_relative "tina4/csp"  # per-response CSP nonce (ADR-0088) — before response
+require_relative "tina4/coep" # opt-in Cross-Origin-Embedder-Policy (ADR-0097)
+require_relative "tina4/csrf_cookie"  # signed CSRF cookie for anonymous form tokens (ADR-0119)
 require_relative "tina4/sqlite_path_resolver"
 require_relative "tina4/row_symbolizer"
 require_relative "tina4/router"

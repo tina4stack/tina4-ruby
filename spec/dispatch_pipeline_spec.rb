@@ -61,8 +61,11 @@ RSpec.describe "Dispatch pipeline contract" do
     # bodyless_status (ADR-0050) runs after conditional_get - which can make a
     # 304 - and before head_strip: a 204/205/304 leaves with no body and no
     # representation fields on every branch, static and swagger included.
-    expect(Tina4::DispatchPipeline::ALWAYS_STAGES).to eq(%i[compress_and_tag conditional_get bodyless_status
-                                                             head_strip apply_cors security_headers])
+    # csrf_cookie (ADR-0119) runs first, after every after-hook, so no route
+    # Cache-Control reopens a page carrying a cookie-bound form token.
+    expect(Tina4::DispatchPipeline::ALWAYS_STAGES).to eq(%i[csrf_cookie compress_and_tag conditional_get
+                                                             bodyless_status head_strip apply_cors
+                                                             security_headers])
     expect(Tina4::DispatchPipeline::RESPONSE_STAGES).to eq(%i[
       dev_inspector_capture
       request_log
