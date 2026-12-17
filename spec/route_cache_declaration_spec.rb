@@ -33,6 +33,7 @@ RSpec.describe "Route cache declaration (cache_contract.json)" do
   declared_ttl = values.fetch("declared_ttl")
   default_ttl = values.fetch("default_ttl")
   response_max_age = values.fetch("response_max_age")
+  hit_wait_seconds = values.fetch("hit_wait_seconds")
 
   def get(path)
     Net::HTTP.start("127.0.0.1", @port, open_timeout: 5, read_timeout: 15) do |http|
@@ -104,6 +105,11 @@ RSpec.describe "Route cache declaration (cache_contract.json)" do
       r.html(Tina4::Frond.new.render_string("{{ form_token_value() }}"))
     end.cache(declared_ttl)
     Tina4::Router.get("#{base}/plain") { |_q, r| r.json({ "calls" => count.call("plain") }) }
+    Tina4::Router.get("#{base}/ttl-clock") { |_q, r| r.json({ "calls" => count.call("ttl-clock") }) }.cache(declared_ttl)
+    Tina4::Router.get("#{base}/miss-lifetime") do |_q, r|
+      r.header("Cache-Control", "max-age=#{response_max_age}")
+      r.json({ "calls" => count.call("miss-lifetime") })
+    end.cache(declared_ttl)
     Tina4::Router.get("#{base}/listed-then-cache", middleware: ["ResponseCache"]) do |_q, r|
       r.json({ "calls" => count.call("listed-then-cache") })
     end.cache
@@ -190,6 +196,34 @@ RSpec.describe "Route cache declaration (cache_contract.json)" do
       expect(hit["X-Cache"]).to eq("HIT"), name
       expect(calls(hit)).to eq(calls(first)), "#{name}: the handler ran again"
       expect(hit["X-Cache-TTL"].to_i).to be_between(low, high), "#{name}: TTL #{hit['X-Cache-TTL']}"
+    end
+  end
+
+  # -- x-cache-ttl-reports-the-entry-lifetime ---------------------------------
+
+  it "a miss reports the lifetime the entry was stored with" do
+    miss = get("#{@base}/miss-lifetime")
+    expect(miss["X-Cache"]).to eq("MISS")
+    expect(miss["X-Cache-TTL"]).to eq(response_max_age.to_s)
+  end
+
+  it "a hit reports the seconds the entry has left" do
+    miss = get("#{@base}/ttl-clock")
+    expect(miss["X-Cache"]).to eq("MISS")
+    expect(miss["X-Cache-TTL"]).to eq(declared_ttl.to_s)
+    sleep hit_wait_seconds
+    hit = get("#{@base}/ttl-clock")
+    expect(hit["X-Cache"]).to eq("HIT")
+    expected = declared_ttl - hit_wait_seconds
+    expect(hit["X-Cache-TTL"].to_i).to be_between(expected - 1, expected)
+    expect(calls(hit)).to eq(1)
+  end
+
+  it "a response the cache does not store carries no x cache header" do
+    2.times do
+      response = get("#{@base}/no-store")
+      expect(response["X-Cache"]).to be_nil
+      expect(response["X-Cache-TTL"]).to be_nil
     end
   end
 

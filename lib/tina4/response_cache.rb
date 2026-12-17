@@ -97,7 +97,7 @@ module Tina4
       if hit
         if response.respond_to?(:call)
           new_response = response.call(hit.body, hit.status_code, hit.content_type)
-          set_cache_headers(new_response, "HIT", remaining_ttl(hit.expires_at))
+          set_cache_headers(new_response, "HIT", remaining_ttl(hit.expires_at).round)
           # Returning the Response OBJECT is what short-circuits. Returning the
           # [request, response] pair only REBINDS and continues, so the handler
           # ran anyway and the cache never saved a single call -- while still
@@ -158,10 +158,12 @@ module Tina4
       # its X-Cache: HIT header with MISS.
       return nil if header_value(response, "X-Cache") == "HIT"
 
-      internal_store(method, url, status.to_i, content_type.to_s, body, request: request, response: response)
-      # The handler ran (cache miss) — annotate the response so clients can
-      # see this was a fresh response and how long it will be cached.
-      set_cache_headers(response, "MISS", @ttl)
+      stored_ttl = internal_store(method, url, status.to_i, content_type.to_s, body, request: request, response: response)
+      # X-Cache: MISS only when the response was stored, with the lifetime it
+      # was stored for (the TTL cut to the response's own freshness lifetime).
+      # A response the cache did not store carries neither header (ADR-0020,
+      # x-cache-ttl-reports-the-entry-lifetime: Python's rule, four-way).
+      set_cache_headers(response, "MISS", stored_ttl) if stored_ttl
       nil
     end
 
@@ -415,7 +417,8 @@ module Tina4
     end
 
     # Stamp X-Cache / X-Cache-TTL on a response. `state` is "HIT" or "MISS";
-    # `ttl` is the remaining (HIT) or configured (MISS) TTL in seconds.
+    # `ttl` is the seconds left, rounded (HIT), or the lifetime the entry was
+    # stored for (MISS, sent only when the response was stored).
     # Parity with Python/PHP/Node ResponseCache, which set the same two
     # headers (no Cache-Control). No-op for responses that don't carry a
     # mutable headers hash (e.g. test doubles).
@@ -488,6 +491,7 @@ module Tina4
     end
 
     # Internal: store a response in the cache. Used by middleware hooks only.
+    # Returns the TTL the entry was stored for, or nil when it was not stored.
     def internal_store(method, url, status_code, content_type, body, ttl: nil, request: nil, response: nil)
       return unless enabled?
       return unless method == "GET"
@@ -527,6 +531,7 @@ module Tina4
       else
         backend_set(key, entry_data, effective_ttl)
       end
+      effective_ttl
     end
 
     # ── RFC 9111 conformance (shared-cache rules) ──────────────
