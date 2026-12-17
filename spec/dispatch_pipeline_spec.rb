@@ -30,8 +30,12 @@ RSpec.describe "Dispatch pipeline contract" do
   # ── The stage list is DATA ───────────────────────────────────────
 
   it "the pipeline declares its stages in order" do
+    # rate_limit (ADR-0049) runs before everything that does work for the
+    # client - preflight, dev routes, matching and the auth gate - so a 404,
+    # a bare OPTIONS and a failed sign-in all count.
     expect(Tina4::DispatchPipeline::REQUEST_STAGES).to eq(%i[
       reset_request_caches
+      rate_limit
       cors_preflight
       websocket_upgrade
       dev_routes
@@ -63,9 +67,12 @@ RSpec.describe "Dispatch pipeline contract" do
     # representation fields on every branch, static and swagger included.
     # csrf_cookie (ADR-0119) runs first, after every after-hook, so no route
     # Cache-Control reopens a page carrying a cookie-bound form token.
+    # rate_limit_headers runs LAST (ADR-0049): the X-RateLimit-* fields are
+    # framework-owned, so nothing a route or an earlier stage set under those
+    # names reaches the wire.
     expect(Tina4::DispatchPipeline::ALWAYS_STAGES).to eq(%i[csrf_cookie compress_and_tag conditional_get
                                                              bodyless_status head_strip apply_cors
-                                                             security_headers])
+                                                             security_headers rate_limit_headers])
     expect(Tina4::DispatchPipeline::RESPONSE_STAGES).to eq(%i[
       dev_inspector_capture
       request_log
