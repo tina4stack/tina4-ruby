@@ -201,6 +201,7 @@ RSpec.describe "Graph data layer (Feature 139)" do
         a = @graph.add_node(label, { "name" => "Grace" })
         out = @graph.update_node(a.id, { "city" => "New York", "born" => 1906, "navy" => true })
         expect(out).to be_a(Tina4::GraphNode)
+        expect(out.id).to eq(a.id)
         expect(out.properties).to include("name" => "Grace", "city" => "New York",
                                           "born" => 1906, "navy" => true)
         got = @graph.get_node(a.id).properties
