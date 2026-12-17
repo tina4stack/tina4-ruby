@@ -256,25 +256,38 @@ middleware and `TINA4_CORS_ORIGINS`.
 
 ## Rate Limiting
 
-Built-in, and switched on by setting `TINA4_RATE_LIMIT`: `Tina4.initialize!` then attaches the
-global limiter, no code needed. `TINA4_RATE_LIMIT=100` allows 100 requests per window per client
-address, and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). The policy is read once,
-at boot.
+Built-in and off by default (ADR-0049). `TINA4_RATE_LIMIT=true` turns it on at 240 requests per
+60 seconds per client address; a number sets the limit (`TINA4_RATE_LIMIT=100`), and
+`TINA4_RATE_WINDOW` sets the window in seconds (default 60, decimals allowed). `Tina4.initialize!`
+reads the policy once, at boot; no code is needed.
 
-- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches limiting off, including any
-  `RateLimiterMiddleware` you attached, and says so once in the log.
-- Any other value that is not a positive whole number stops the boot with a
-  `Tina4::RateLimitConfigError` naming the setting.
-- The global limiter counts every request before route matching and before the auth gate, so a 404
-  and a failed sign-in count too. To slow down sign-in guessing, rely on this global limiter
-  (`TINA4_RATE_LIMIT`): a `Tina4::RateLimiterMiddleware` attached to one route
-  (`middleware: [Tina4::RateLimiterMiddleware]`) gives that route its own count, after the auth gate,
-  and never sees a refused token.
-- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`)
-  are never counted.
-- The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
-  Behind a proxy or load balancer, list it there, or every client shares one limit.
-- `Tina4::RateLimiter` (in `lib/tina4/rate_limiter.rb`): `RateLimiter#check(ip)` performs the check.
-  Addresses whose window has passed are swept once a window.
-- Known limitation until Feature 35 (ADR-0049): counts are kept per process, so each Puma cluster
-  worker counts on its own.
+- It is a token bucket: the limit is the burst, and tokens come back at limit/window a second. A
+  refused request takes no token.
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`, or unset) leaves it off; `false`/`off` also stand
+  down any `Tina4::RateLimiterMiddleware` you attached, and say so once in the log.
+- A value that cannot work stops the boot with a `Tina4::RateLimitConfigError` naming the setting:
+  the limit, the window, `TINA4_RATE_LIMIT_URL` and `TINA4_TRUSTED_PROXIES` are all checked.
+- One process counts in memory (`TINA4_RATE_LIMIT_URL=memory://`, the default). Several workers
+  share one quota through Redis or Valkey:
+  `TINA4_RATE_LIMIT_URL=redis://:password@redis:6379/0?prefix=my-app`. Limiting on with
+  `memory://` and `WEB_CONCURRENCY` above 1 stops the boot, because each worker would count on its
+  own. If Redis stops answering, requests are let through, one error is logged a minute, and
+  `Tina4::RateLimiter.degraded?` reports it until Redis is back.
+- Every request counts before route matching and before the auth gate, so a 404 and a failed
+  sign-in count too. To slow down sign-in guessing, rely on this global limiter: a
+  `Tina4::RateLimiterMiddleware` attached to a route (`middleware: [Tina4::RateLimiterMiddleware]`)
+  uses the same buckets and never counts a request twice.
+- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`,
+  `TINA4_READINESS_PATH` or `/__ready`, `/ready`, exact paths only) and a CORS preflight are never
+  counted.
+- The client address is `request.ip`, which honours `X-Forwarded-For` only from proxies listed in
+  `TINA4_TRUSTED_PROXIES` (exact addresses or CIDR ranges, as a comma list or a JSON array). A
+  malformed forwarded chain is ignored and the proxy's own address is used. Behind a proxy or load
+  balancer, list it there, or every client shares one limit.
+- Every allowed response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+  `X-RateLimit-Reset` (the Unix time the bucket is full again); a route cannot overwrite them. A
+  refusal is a 429 with `Retry-After`, `Cache-Control: no-store` and the body
+  `{"error":"Too Many Requests","status":429,"retry_after":17}`.
+- `Tina4::RateLimiter.new(limit: 10, window: 60)` is a route's own limit with its own buckets, on
+  top of the global one: `limiter.check(ip)` takes one token and returns
+  `{ allowed:, limit:, remaining:, reset:, retry_after:, window: }`.
