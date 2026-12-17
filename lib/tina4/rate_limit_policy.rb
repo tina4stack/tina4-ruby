@@ -95,6 +95,7 @@ module Tina4
           previous
         end
         old&.close
+        Tina4::RateLimiter.register_readiness(policy)
         log_loaded(policy, env, workers)
         policy
       end

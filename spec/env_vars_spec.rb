@@ -121,9 +121,11 @@ RSpec.describe "TINA4 environment variables (v3.12.4 parity)" do
       end
     end
 
-    it "prepends a leading slash if missing" do
+    # ADR-0046: a value that needs repair is refused, never repaired - a
+    # probe pointed at a path nobody serves fails quietly in production.
+    it "refuses a path without a leading slash instead of repairing it" do
       with_env("TINA4_HEALTH_PATH" => "ping") do
-        expect(Tina4::Health.path).to eq("/ping")
+        expect { Tina4::Health.path }.to raise_error(Tina4::SystemRouteError, /TINA4_HEALTH_PATH/)
       end
     end
   end

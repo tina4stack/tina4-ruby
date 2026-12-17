@@ -257,7 +257,11 @@ module Tina4
       env = build_env(method, target, version, headers, body_bytes, listener, peer)
       keep_alive = keep_alive?(version, headers)
 
-      if Tina4::Shutdown.shutting_down?
+      # No new application request starts once shutdown has begun (ADR-0047).
+      # Health and readiness still answer on a connection the server accepted
+      # earlier (ADR-0046): liveness 200, readiness its draining 503. Either
+      # way the connection then closes, because the server is no longer running.
+      if Tina4::Shutdown.shutting_down? && !Tina4::Health.system_path?(env["PATH_INFO"])
         send_error(socket, 503, "Service shutting down")
         return :close
       end

@@ -38,6 +38,17 @@ module Tina4
       ip.to_s.empty? ? UNKNOWN_KEY : "ip:#{ip}"
     end
 
+    # A shared provider is an ACTIVATED dependency, so it gates readiness
+    # (ADR-0046 decision D): the framework "rate_limit" check is an error
+    # while the limiter is degraded. It reads the flag only - no network
+    # call - so it can never be the slow part of a probe. Process memory is
+    # never unreachable, so memory:// registers nothing.
+    def self.register_readiness(policy)
+      return unless policy.enabled && Tina4::RateLimitPolicy.parse_url(policy.url).scheme != "memory"
+
+      Tina4::Readiness.register_framework("rate_limit") { !degraded? }
+    end
+
     # ── the instance API ──────────────────────────────────────────────────────
 
     # RateLimiter.new (no numbers) is the global policy: it delegates to the
