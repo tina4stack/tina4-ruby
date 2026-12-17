@@ -759,11 +759,17 @@ module Tina4
         # (pre-check the system catalogue for a duplicate column), and CREATE
         # TABLE on Firebird/MSSQL (pre-check the table exists). Only a genuine
         # already-exists is skipped — every other error still raises.
-        skip_reason = should_skip_for_firebird(stmt) || should_skip_create_table(stmt)
+        #
+        # tina4: ADR-0122 - CREATE INDEX IF NOT EXISTS on MySQL/MSSQL/Firebird
+        # (none of which parse it): skipped when the catalogue already has the
+        # index, else run with the IF NOT EXISTS stripped.
+        skip_reason = should_skip_for_firebird(stmt) || should_skip_create_table(stmt) ||
+                      Tina4::ForeignKeyIndex.skip_create_index(@db, stmt)
         if skip_reason
           Tina4::Log.info("Migration #{File.basename(file)}: #{skip_reason}")
           next
         end
+        stmt = Tina4::ForeignKeyIndex.rewrite_create_index(@db, stmt)
         # db.execute() now RAISES on a SQL error (it no longer returns false),
         # so a bad statement throws straight up to run_migration's rescue, which
         # records the migration as failed and surfaces the error. The old

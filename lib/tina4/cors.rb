@@ -6,8 +6,18 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 
+require_relative "cors_policy"
+
 module Tina4
   # CORS policy — reads config from env, computes the response headers.
+  #
+  # ONE POLICY, RESOLVED AT STARTUP (ADR-0048). Tina4.initialize! sets config
+  # from Tina4::CorsPolicy.resolve after .env is loaded: the six TINA4_CORS_* settings are validated then and a
+  # value that cannot work raises CorsConfigError. Every request uses that one
+  # policy; changing the environment afterwards changes nothing. An allowed
+  # actual response carries Access-Control-Expose-Headers
+  # (TINA4_CORS_EXPOSE_HEADERS, default X-Request-ID); a preflight and a
+  # refusal carry none.
   #
   # DENY BY DEFAULT (ADR-0018). With TINA4_CORS_ORIGINS unset, NO
   # Access-Control-Allow-Origin is emitted and the browser's own CORS check
@@ -21,6 +31,7 @@ module Tina4
   # Ruby emitted exactly that pair before 2026-07-31 (measured through the real
   # Rack app): the credentials header was written unconditionally from config,
   # with no wildcard guard, while Python, PHP and Node all guarded it.
+  # The resolved policy refuses the pair at startup.
   #
   # VARY: ORIGIN whenever the ACAO value is COMPUTED from the request's Origin,
   # i.e. whenever an allow-list is configured, on a MISS as well as a match.
@@ -34,8 +45,14 @@ module Tina4
   # those field names do NOT belong in Vary.
   module CorsMiddleware
     class << self
+      # Tina4.initialize! sets the policy it resolved after .env
+      # (Tina4::CorsPolicy.resolve raises CorsConfigError for a value that cannot work).
+      attr_writer :config
+
+      # The policy every request uses: the one set at startup, or - for an app
+      # that never ran Tina4.initialize! - resolved on first use.
       def config
-        @config ||= load_config
+        @config ||= Tina4::CorsPolicy.resolve
       end
 
       def reset!
@@ -65,7 +82,7 @@ module Tina4
       # This is the ONE place the policy is computed. preflight_response and
       # apply_headers both call it, so the preflight path and the normal
       # response path can never drift apart the way two implementations do.
-      def policy_headers(env = {})
+      def policy_headers(env = {}, preflight: false)
         allowed = allowed_origins
         request_origin = env["HTTP_ORIGIN"]
 
@@ -96,6 +113,7 @@ module Tina4
         headers["access-control-allow-methods"] = config[:methods]
         headers["access-control-allow-headers"] = config[:headers]
         headers["access-control-max-age"]       = config[:max_age]
+        headers.merge!(Tina4::CorsPolicy.expose(config, preflight))
 
         if credentials?
           if origin == "*"
@@ -135,7 +153,7 @@ module Tina4
       # browser does the blocking, and inventing a 403 here would be a second
       # behaviour change for no gain.
       def preflight_response(env = {}, allow: nil)
-        headers = policy_headers(env)
+        headers = policy_headers(env, preflight: true)
         # An unknown path yields "" - the same shape the bare-OPTIONS branch
         # uses - so a client can tell "nothing here" from "not told".
         headers["allow"] = Array(allow).join(", ") unless allow.nil?
@@ -145,7 +163,7 @@ module Tina4
       # Apply CORS headers to a response headers hash, merging Vary rather than
       # clobbering a value another layer already set.
       def apply_headers(response_headers, env = {})
-        policy_headers(env).each do |name, value|
+        policy_headers(env, preflight: preflight_request?(env)).each do |name, value|
           response_headers[name] = if name == "vary"
                                      merge_vary(response_headers["vary"], value)
                                    else
@@ -153,6 +171,13 @@ module Tina4
                                    end
         end
         response_headers
+      end
+
+      # Whether the request is answered as a preflight - the same test the
+      # dispatch pipeline's preflight fast path uses.
+      def preflight_request?(env)
+        env["REQUEST_METHOD"] == "OPTIONS" &&
+          !!(env["HTTP_ORIGIN"] || env["HTTP_ACCESS_CONTROL_REQUEST_METHOD"])
       end
 
       # Check if a given origin is allowed by the configured policy.
@@ -165,7 +190,7 @@ module Tina4
       end
 
       def credentials?
-        %w[true 1 yes].include?(config[:credentials].to_s.downcase)
+        %w[true 1 yes on].include?(config[:credentials].to_s.downcase)
       end
 
       # Whether the request's Origin is the request's OWN origin
@@ -187,17 +212,6 @@ module Tina4
       end
 
       private
-
-      def load_config
-        {
-          # Default is EMPTY, not "*" — deny by default (ADR-0018).
-          origins: ENV["TINA4_CORS_ORIGINS"] || "",
-          methods: ENV["TINA4_CORS_METHODS"] || "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-          headers: ENV["TINA4_CORS_HEADERS"] || "Content-Type,Authorization,X-Request-ID",
-          max_age: ENV["TINA4_CORS_MAX_AGE"] || "86400",
-          credentials: ENV["TINA4_CORS_CREDENTIALS"] || "false"
-        }.freeze
-      end
 
       # Resolve the origin to send, or nil for none.
       #

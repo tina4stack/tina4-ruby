@@ -18,6 +18,7 @@ require_relative "port_takeover"
 require_relative "batch_spawn" # Tina4::BatchSpawn - runs a tina4.cmd client with its arguments intact
 require_relative "env"       # Tina4::Env.is_truthy -- resolve_config runs before lib/tina4 loads
 require_relative "executable_path" # Tina4::ExecutablePath.find - PATH lookup, PATHEXT-aware
+require_relative "foreign_key_index" # Tina4::ForeignKeyIndex.index_name - fk index names (ADR-0122)
 
 module Tina4
   class CLI
@@ -183,6 +184,18 @@ module Tina4
       "text"     => { orm: "string_field",  sql: "TEXT",         default: "''" },
       "datetime" => { orm: "string_field",  sql: "TIMESTAMP",         default: "NULL" },
       "blob"     => { orm: "string_field",  sql: "BLOB",         default: "NULL" },
+      # tina4: ADR-0122 - <column>:fk:<Model>[:<action>]; see #parse_fk_specs.
+      "fk"       => { orm: "foreign_key_field", sql: "INTEGER",  default: "NULL" },
+    }.freeze
+
+    # The fourth part of an fk field spec: the ON DELETE action, which is also
+    # the opt-in to a real FOREIGN KEY constraint (ADR-0122). Spec spelling ->
+    # SQL keyword.
+    FK_ACTIONS = {
+      "cascade" => "CASCADE",
+      "set_null" => "SET NULL",
+      "restrict" => "RESTRICT",
+      "no_action" => "NO ACTION",
     }.freeze
 
     def self.start(argv)
@@ -648,11 +661,60 @@ module Tina4
         part = part.strip
         if part.include?(":")
           name, type = part.split(":", 2)
-          [name.strip, type.strip.downcase]
+          type = type.strip.downcase
+          # The model and action of an fk spec are read by #parse_fk_specs.
+          type = "fk" if type.start_with?("fk:")
+          [name.strip, type]
         elsif !part.empty?
           [part.strip, "string"]
         end
       end.compact
+    end
+
+    # "author_id:fk:Author[:cascade]" -> { "author_id" => ["Author", "cascade"] }.
+    #
+    # tina4: ADR-0122. The model keeps its case. The optional fourth part is the
+    # ON DELETE action and the opt-in to a real constraint: cascade, set_null,
+    # restrict or no_action. Anything else - or a missing model - raises
+    # ArgumentError, so a generator refuses before it writes a file.
+    def parse_fk_specs(fields_str)
+      specs = {}
+      fields_str.to_s.split(",").each do |part|
+        bits = part.strip.split(":").map(&:strip)
+        next if bits.length < 2 || bits[1].downcase != "fk"
+
+        if bits.length < 3 || bits[2].empty?
+          raise ArgumentError, "'#{part.strip}': an fk field needs a model, e.g. #{bits[0]}:fk:Author"
+        end
+        action = nil
+        if bits.length > 3
+          action = bits[3].downcase
+          unless FK_ACTIONS.key?(action) && bits.length == 4
+            raise ArgumentError, "'#{part.strip}': unknown foreign key action '#{bits[3]}'; " \
+                                 "use one of: #{FK_ACTIONS.keys.join(', ')}"
+          end
+        end
+        specs[bits[0]] = [bits[2], action]
+      end
+      specs
+    end
+
+    # The model-file line for an fk field spec.
+    def fk_field_line(fname, model, action)
+      opts = action ? ", constraint: true, on_delete: :#{action}" : ""
+      %(  foreign_key_field :#{fname}, references: "#{model}"#{opts})
+    end
+
+    # True when a migration in ./migrations already creates +table+.
+    def migration_creates_table?(table)
+      return false unless Dir.exist?("migrations")
+
+      pattern = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?#{Regexp.escape(table)}\b/i
+      Dir.glob(File.join("migrations", "*.sql")).any? do |file|
+        next false if file.end_with?(".down.sql")
+
+        File.read(file, encoding: "UTF-8", invalid: :replace, undef: :replace).match?(pattern)
+      end
     end
 
     # Canonical AI-FILL placeholder block for a LOGIC-shaped stub.
@@ -2220,6 +2282,9 @@ module Tina4
 
     def generate_model(name, flags, emit_test: true)
       fields = fields_or_default(flags["fields"])
+      # ADR-0122: an fk spec with an unknown action is refused here, before any
+      # file is written (the run's write ledger rolls back anything else).
+      fk_specs = parse_fk_specs(flags["fields"])
       # announce: this is where the table is born, so a reserved-word pluralise
       # (Order -> orders) or a forced reserved --table-name speaks up (#123).
       table = resolve_table(name, flags, announce: true)
@@ -2228,6 +2293,10 @@ module Tina4
       # Build field lines
       field_lines = ["  integer_field :id, primary_key: true, auto_increment: true"]
       fields.each do |fname, ftype|
+        if ftype == "fk" && fk_specs.key?(fname)
+          field_lines << fk_field_line(fname, *fk_specs[fname])
+          next
+        end
         info = FIELD_TYPE_MAP[ftype] || FIELD_TYPE_MAP["string"]
         field_lines << "  #{info[:orm]} :#{fname}"
       end
@@ -2263,7 +2332,7 @@ module Tina4
       end
 
       # Co-emit a real SQLite roundtrip spec next to the model.
-      emit_model_test(name, table, fields) if emit_test
+      emit_model_test(name, table, fields, fk_specs) if emit_test
     end
 
     # ── Generator: route ─────────────────────────────────────────────────
@@ -2482,6 +2551,8 @@ module Tina4
       # test + page route all key off it.
       table = resolve_table(name, flags)
       is_public = flags["public"] ? true : false
+      # ADR-0122: refuse an fk spec with an unknown action before anything is written.
+      fk_specs = parse_fk_specs(flags["fields"])
 
       puts "\n  Generating CRUD for #{name}...\n"
 
@@ -2501,7 +2572,8 @@ module Tina4
 
       # 4. Test — secure-by-default gate test (behavioural, real TestClient).
       #    Keyed off the table, matching the AutoCrud routes + the route file.
-      generate_test(table, { "model" => name, "secure_writes" => true, "public" => is_public })
+      generate_test(table, { "model" => name, "secure_writes" => true, "public" => is_public,
+                             "fk_specs" => fk_specs })
 
       puts "\n  CRUD generation complete for #{name}."
       puts "  Run: tina4ruby migrate"
@@ -2569,6 +2641,8 @@ module Tina4
 
     def generate_migration(name, flags = {}, fields_override: nil, table_override: nil,
                            emit_test: true, description: nil)
+      # ADR-0122: refuse an fk spec with an unknown action before anything is written.
+      fk_specs = parse_fk_specs((flags || {})["fields"])
       # ADR-0063: `generate_timestamp` is the shared memoised `Time.now` for
       # this cmd_generate run; the resolution's `migration_path` uses the SAME
       # value, so envelope and disk agree.
@@ -2627,11 +2701,34 @@ module Tina4
         end
         col_lines << "    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
 
+        # tina4: ADR-0122 - every fk column is indexed; a fourth part in the
+        # spec opts in to a real FOREIGN KEY with that ON DELETE action. The
+        # referenced table is the one `generate model <Model>` would create.
+        index_lines = []
+        fields.each do |fname, ftype|
+          next unless ftype == "fk" && fk_specs.key?(fname)
+
+          model, action = fk_specs[fname]
+          ref_table = resolve_table(model, {})
+          if action
+            clause = "    FOREIGN KEY (#{fname}) REFERENCES #{ref_table} (id)"
+            clause += " ON DELETE #{FK_ACTIONS[action]}" unless action == "no_action"
+            col_lines << clause
+          end
+          index_lines << "CREATE INDEX IF NOT EXISTS #{Tina4::ForeignKeyIndex.index_name(table, fname)} " \
+                         "ON #{table} (#{fname});"
+          next if ref_table == table || migration_creates_table?(ref_table)
+
+          puts "  ! #{fname} references #{ref_table}, and no migration creates it yet. " \
+               "Generate #{model} first, or this migration will fail on PostgreSQL, MySQL and MSSQL."
+        end
+
         # ADR-0063: `-- tina4:edit` marker for the SQL scanner (mirrors `# tina4:edit`
         # in Ruby files). The scanner regex accepts both comment prefixes.
         up_sql = "CREATE TABLE IF NOT EXISTS #{table} (\n" \
                  "    -- tina4:edit  add columns beyond id + created_at\n" \
                  "#{col_lines.join(",\n")}\n);"
+        up_sql += "\n\n#{index_lines.join("\n")}" unless index_lines.empty?
         down_sql = "-- tina4:edit  mirror the CREATE's added columns in the rollback\n" \
                    "DROP TABLE IF EXISTS #{table};"
       else
@@ -2737,6 +2834,7 @@ module Tina4
       # JWT via Tina4::Auth.get_token / valid_token signed with real RSA keys).
       if model && flags["secure_writes"]
         model_snake = to_snake_case(model)
+        parent_requires, parent_tables = fk_parent_setup(model, flags["fk_specs"])
         posture = flags["public"] ? "open (--public)" : "gated"
         write_examples =
           if flags["public"]
@@ -2771,7 +2869,7 @@ module Tina4
           # table is bound in before(:each), so the create path is exercised for real.
           require "spec_helper"
           require "tmpdir"
-          require_relative "../src/orm/#{model_snake}"
+          require_relative "../src/orm/#{model_snake}"#{parent_requires}
 
           RSpec.describe "#{model} CRUD (reads public, writes #{posture})" do
             let(:client) { Tina4::TestClient.new }
@@ -2786,7 +2884,7 @@ module Tina4
               # A stray API key would authorise every write regardless of the JWT.
               @prior_api_key = ENV.delete("TINA4_API_KEY")
               Tina4.bind_database(Tina4::Database.new("sqlite:///" + File.join(@dir, "test.db")))
-              #{model}.create_table
+              #{parent_tables}#{model}.create_table
               # `load` (not require) re-registers the routes after spec_helper's
               # after(:each) Router.clear! wipes them between examples.
               load File.expand_path("../src/routes/#{snake}.rb", __dir__)
@@ -3606,11 +3704,23 @@ module Tina4
         "bool" => "true", "boolean" => "true",
         "datetime" => '"2020-01-01 00:00:00"',
         "blob" => '"x"',
+        "fk" => "nil", # NULL satisfies a foreign key, with or without the constraint
       }.fetch((field_type || "string").to_s.downcase, '"sample"')
     end
 
+    # ADR-0122: a constrained foreign key needs its parent's table first, or
+    # create_table refuses. The require lines and create_table calls a generated
+    # spec puts before +model+.create_table, one per referenced model of a field
+    # that opted in (a plain fk needs no parent table).
+    def fk_parent_setup(model, fk_specs)
+      parents = (fk_specs || {}).values.select { |_m, action| action }.map(&:first).uniq - [model]
+      requires = parents.map { |m| %(\nrequire_relative "../src/orm/#{to_snake_case(m)}") }.join
+      tables = parents.map { |m| "#{m}.create_table\n    " }.join
+      [requires, tables]
+    end
+
     # model -> real SQLite roundtrip (create / read back / missing -> nil).
-    def emit_model_test(model, table, fields)
+    def emit_model_test(model, table, fields, fk_specs = {})
       # Reuse the single DEFAULT_FIELDS constant rather than re-stating the
       # literal, so the co-emitted spec can never describe a shape the model
       # does not actually have.
@@ -3620,24 +3730,25 @@ module Tina4
       # (avoids datetime/bool/float equality pitfalls on the read-back).
       string_field = fields.find { |_f, t| %w[string str text].include?((t || "string").to_s.downcase) }
       value_assert = string_field ? %(\n      expect(fetched.#{string_field[0]}).to eq("sample")) : ""
+      parent_requires, parent_tables = fk_parent_setup(model, fk_specs)
       content = <<~RUBY
         # frozen_string_literal: true
         #
         # Real ORM roundtrip spec for #{model} — no mocks, real SQLite.
         #
-        # Generated with src/orm/#{table}.rb by `tina4ruby generate model #{model}`.
+        # Generated with src/orm/#{to_snake_case(model)}.rb by `tina4ruby generate model #{model}`.
         # The model scaffold is working code, so this passes on generation: it
         # binds a real on-disk SQLite database, creates the table, saves a row and
         # reads it back.
         require "spec_helper"
         require "tmpdir"
-        require_relative "../src/orm/#{table}"
+        require_relative "../src/orm/#{to_snake_case(model)}"#{parent_requires}
 
         RSpec.describe "#{model} model (real SQLite)" do
           before(:each) do
             @dir = Dir.mktmpdir("#{table}_model")
             Tina4.bind_database(Tina4::Database.new("sqlite:///" + File.join(@dir, "test.db")))
-            #{model}.create_table
+            #{parent_tables}#{model}.create_table
           end
 
           after(:each) { FileUtils.rm_rf(@dir) }
