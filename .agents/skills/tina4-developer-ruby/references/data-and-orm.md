@@ -183,13 +183,38 @@ post   = Post.find_by_id(1)
 author = post.user         # the post's author (belongs_to)
 ```
 
-**Index the foreign key column: nothing does it for you.** `foreign_key_field` is read-side only: it
-wires the accessors, and Tina4 writes no index, no `REFERENCES` and no `ON DELETE` clause on any
-engine. PostgreSQL won't fill the gap. It never indexes a referencing column, even when you add
-the constraint by hand, so without the index every join on `user_id`, and every delete of a user,
-scans the whole posts table. That's quick on a seed database and slow in production. Write the
-index in a migration, and add the constraint in the same migration when the database must refuse
-orphan rows.
+`has_one`, `has_many`, and `belongs_to` are all available. Prevent N+1 with eager loading:
+`User.all(include: ["posts"])` or `User.find(1, include: ["posts"])`.
+
+**The column is indexed; the constraint is opt-in.** When `create_table` or a migration from
+`tina4 generate model` builds the table, every `foreign_key_field` column gets an index named
+`idx_<table>_<column>`, on every engine. Pass `index: false` to leave it out. Tina4 writes no
+`REFERENCES` and no `ON DELETE` unless the field asks for one:
+
+```ruby
+class Post < Tina4::ORM
+  integer_field :id, primary_key: true, auto_increment: true
+  foreign_key_field :user_id, references: User, constraint: true, on_delete: :cascade
+  string_field  :title
+end
+```
+
+`on_delete:` takes `:cascade`, `:set_null`, `:restrict` or `:no_action` (the default; the
+strings `"cascade"`, `"set null"` and so on work too), and only with `constraint: true`: on its
+own it raises `ArgumentError` when the class is defined. The database now refuses a `user_id`
+that points at nothing, and deleting a user deletes their posts. Create the users table before
+the posts table, or `create_table` returns `false` and names the missing table. Firebird keeps
+its no-foreign-key rule: `constraint: true` raises `Tina4::ForeignKeyNotSupportedError` there,
+while the index still applies.
+
+The generator takes the same choice: `tina4 generate model Post --fields
+"title:string,user_id:fk:User"` indexes the column, and `user_id:fk:User:cascade` adds the
+constraint too (`set_null`, `restrict` and `no_action` work the same way).
+
+A table that already exists, or one built from hand-written DDL, gets none of this. PostgreSQL
+never indexes a referencing column, so every join on `user_id`, and every delete of a user, scans
+the whole posts table. Add the index in a migration, and the constraint too when the database
+must refuse orphan rows:
 
 ```sql
 -- migrations/000005_posts_user_id.sql
@@ -198,11 +223,6 @@ CREATE INDEX idx_posts_user_id ON posts (user_id);
 ALTER TABLE posts ADD CONSTRAINT fk_posts_user
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
 ```
-
-Leave out `ON DELETE CASCADE` if a user's posts should block the delete instead.
-
-`has_one`, `has_many`, and `belongs_to` are all available. Prevent N+1 with eager loading:
-`User.all(include: ["posts"])` or `User.find(1, include: ["posts"])`.
 
 ## Soft Delete
 
