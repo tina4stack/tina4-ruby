@@ -38,6 +38,7 @@
 require "spec_helper"
 require "socket"
 require "securerandom"
+require "tmpdir"
 
 RSpec.describe "Race-safe get_next_id contract (feature 16)" do
   CONCURRENCY_NIC = 24
@@ -286,6 +287,85 @@ RSpec.describe "Race-safe get_next_id contract (feature 16)" do
       ensure
         db.execute("DROP TABLE #{table}") rescue nil
         db.close
+      end
+    end
+  end
+
+  # ── nextid-seeds-from-existing-rows: every real engine ───────────────────
+  # A table that already holds rows (loaded by raw SQL, a migration, an import)
+  # must not hand out an id it already has: the first get_next_id on it returns
+  # MAX(pk) + 1. Firebird used to create its generator at 0, so the first id was
+  # 1 and the insert collided with an existing row. Parity with the Python
+  # master's test_first_next_id_on_a_table_with_rows_continues_after_the_max_id.
+
+  SEED_ENGINES_NIC = %w[sqlite postgres mysql mssql firebird].freeze
+
+  def open_seed_engine(engine)
+    case engine
+    when "sqlite"
+      Tina4::Database.new("sqlite:///#{File.join(Dir.tmpdir, "rb_nid_seed_#{Process.pid}.db")}")
+    when "firebird"
+      url = ENV["TINA4_TEST_FIREBIRD_URL"]
+      skip "[needs:firebird] TINA4_TEST_FIREBIRD_URL not set (needs a live Firebird)" if url.nil? || url.empty?
+      Tina4::Database.new(url, username: ENV.fetch("TINA4_TEST_FIREBIRD_USERNAME", "SYSDBA"),
+                               password: ENV.fetch("TINA4_TEST_FIREBIRD_PASSWORD", "masterkey"))
+    else
+      prefix, port, database, user, password = {
+        "postgres" => ["PG", "55432", "tina4_rb", "tina4", "tina4"],
+        "mysql" => ["MYSQL", "3306", "tina4_test", "tina4", "tina4"],
+        "mssql" => ["MSSQL", "1433", "tina4_test", "sa", "TinaSQL123!Secure"]
+      }.fetch(engine)
+      host = ENV.fetch("TINA4_TEST_#{prefix}_HOST", "127.0.0.1")
+      port = ENV.fetch("TINA4_TEST_#{prefix}_PORT", port).to_i
+      unless self.class.tcp_reachable?(host, port)
+        skip "[needs:#{engine}] #{engine} unreachable at #{host}:#{port} (set TINA4_TEST_#{prefix}_*)"
+      end
+      Tina4::Database.new("#{engine}://#{host}:#{port}/#{ENV.fetch("TINA4_TEST_#{prefix}_DB", database)}",
+                          username: ENV.fetch("TINA4_TEST_#{prefix}_USERNAME", user),
+                          password: ENV.fetch("TINA4_TEST_#{prefix}_PASSWORD", password))
+    end
+  end
+
+  # Drop the table and whatever counter get_next_id made for it.
+  def drop_seed_artifacts(db, engine, table)
+    statements = ["DROP TABLE #{table}"]
+    statements << case engine
+                  when "firebird" then "DROP SEQUENCE GEN_#{table.upcase}_ID"
+                  when "postgres" then "DROP SEQUENCE IF EXISTS #{table}_id_seq"
+                  else "DELETE FROM tina4_sequences WHERE seq_name = '#{table}.id'"
+                  end
+    statements.each do |sql|
+      db.execute(sql)
+      db.commit
+    rescue StandardError
+      db.rollback rescue nil
+    end
+  end
+
+  describe "seeding from existing rows" do
+    SEED_ENGINES_NIC.each do |engine|
+      it "first next id on a table with rows continues after the max id on #{engine}" do
+        db = open_seed_engine(engine)
+        table = "nid_seed_#{SecureRandom.hex(4)}"
+        begin
+          db.execute("CREATE TABLE #{table} (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(20))")
+          db.commit
+          (1..5).each { |i| db.execute("INSERT INTO #{table} (id, name) VALUES (?, ?)", [i, "row#{i}"]) }
+          db.commit
+
+          first = db.get_next_id(table)
+          second = db.get_next_id(table)
+          expect([first, second]).to eq([6, 7]), "#{engine}: first next id #{first}, then #{second}"
+
+          # The id really is free: inserting it succeeds and there are now six rows.
+          db.execute("INSERT INTO #{table} (id, name) VALUES (?, ?)", [first, "new"])
+          db.commit
+          row = db.fetch_one("SELECT COUNT(*) AS n FROM #{table}")
+          expect(row.values.first.to_i).to eq(6), "#{engine}: the new row did not land"
+        ensure
+          drop_seed_artifacts(db, engine, table)
+          db.close
+        end
       end
     end
   end

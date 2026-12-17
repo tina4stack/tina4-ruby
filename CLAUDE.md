@@ -268,8 +268,10 @@ db.get_next_id(table, pk_column: "id", generator_name: nil) -> Integer
     #   LAST_INSERT_ID() on the SAME connection (per-connection, race-safe).
     # MSSQL: single UPDATE ... OUTPUT inserted.current_value.
     # PostgreSQL: auto-creates a sequence if missing, uses nextval() (atomic).
-    # Firebird: uses GEN_ID generator (atomic). Seeding is atomic
-    #   insert-if-absent from MAX(pk); raises on error (never falls back to 1).
+    # Firebird: uses GEN_ID generator (atomic). The generator is created on
+    #   first use seeded from MAX(pk) (CREATE SEQUENCE ... START WITH MAX+1), so
+    #   a table that already holds rows never gets back an id it has; an
+    #   existing generator is left alone.
 db.start_transaction
 db.commit    # RAISES on a failed commit (captures db.get_error) and RETAINS the
              # transaction pin so a follow-up rollback lands on the same
@@ -1431,7 +1433,7 @@ Response headers (ADR-0068): `Response#header`, `#add_header`, `#redirect`, an e
 - SameSite=Lax default on session cookies (`TINA4_SESSION_SAMESITE`)
 - `tina4 deploy docker` generates Dockerfile and .dockerignore
 - Demos: none ship with the framework. They live in tina4stack/tina4-demos (`ruby/` folder), and the welcome page links to them (see `demos/README.md`)
-- Race-safe `get_next_id` with atomic sequence table (`tina4_sequences`) for SQLite/MySQL/MSSQL; PostgreSQL auto-creates sequences
+- Race-safe `get_next_id` with atomic sequence table (`tina4_sequences`) for SQLite/MySQL/MSSQL; PostgreSQL auto-creates sequences; Firebird creates `GEN_<TABLE>_ID` on first use seeded from `MAX(pk)`, so a table that already holds rows never gets back an id it has
 - Frond template engine optimizations: pre-compiled regexes, lazy loop context (copy-on-write), filter chain caching, path split caching, inline common filters (11-15% speedup)
 - SSE/Streaming via `response.stream()` — Server-Sent Events support for real-time data push. Pass a generator/Enumerator; framework handles chunked transfer encoding, `text/event-stream` content type, and connection keep-alive. Hardened: a streaming source that raises mid-stream (generator/block error) or a client disconnect (IOError/EPIPE/ECONNRESET on the socket) is caught — chunks emitted before the failure are still delivered, the error is logged, and the stream ends cleanly so the worker never crashes
 - WSDL/SOAP security (`lib/tina4/wsdl.rb`): a SOAP message containing a `<!DOCTYPE>` (DTD) is rejected with a `Client` fault ("DOCTYPE declarations are not allowed in SOAP messages") **before** parsing — SOAP 1.1 §3 forbids DTDs (enforced on both `process_soap` and the legacy `Service#handle_soap_request`). The parser (`Tina4::WSDL::XmlParser`, which replaced REXML) has no DTD or entity support at all and accepts UTF-8 only: a UTF-16 body, invalid UTF-8, or an entity other than the five predefined ones is a `Client` "Malformed XML" fault, as in Python. (A UTF-16 body used to hide its DOCTYPE from the byte regex while REXML parsed the DTD and expanded its entities.) An operation that raises returns a `Server` fault whose `<faultstring>` is the real cause **only** in debug mode (`TINA4_DEBUG`); in production it is a generic "Internal server error" and the real cause is logged via `Tina4::Log.error` — a resolver exception never leaks internal state to a SOAP client
