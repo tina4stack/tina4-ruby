@@ -194,6 +194,21 @@ RSpec.describe "Graph data layer (Feature 139)" do
         expect(@graph.get_node(a.id)).to be_nil
       end
 
+      # graph-update-node-new-keys
+      it "graph-update-node-new-keys: update_node adds several keys the node lacks" do
+        # Ultipa 6.3 refused a SET of two or more keys a node lacks when the same
+        # statement returned properties(n) ("write conflict"); the update must land.
+        a = @graph.add_node(label, { "name" => "Grace" })
+        out = @graph.update_node(a.id, { "city" => "New York", "born" => 1906, "navy" => true })
+        expect(out).to be_a(Tina4::GraphNode)
+        expect(out.properties).to include("name" => "Grace", "city" => "New York",
+                                          "born" => 1906, "navy" => true)
+        got = @graph.get_node(a.id).properties
+        expect(got).to include("name" => "Grace", "city" => "New York",
+                               "born" => 1906, "navy" => true)
+        @graph.delete_node(a.id)
+      end
+
       # graph-neighbors
       it "graph-neighbors: neighbors returns connected nodes for a direction and edge type; unmatched is empty" do
         a = @graph.add_node(label, { "name" => "Ada" })
