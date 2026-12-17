@@ -162,7 +162,9 @@ Tina4::Router.get "/dashboard", template: "dashboard.twig" do |request, response
 end
 
 # Route chain methods (each returns the route): .secure, .no_auth, .no_csrf,
-# .role(*names), .can(*perms), .cache, .middleware(*mw), .max_body_size(n)
+# .role(*names), .can(*perms), .cache / .cache(ttl), .middleware(*mw), .max_body_size(n)
+# .cache puts the GET route behind the ResponseCache (no middleware needed); ttl defaults
+# to TINA4_CACHE_TTL (60). A listed ResponseCache is reused, a given ttl replaces it.
 Tina4::Router.post("/api/files") { |request, response| ... }.no_auth.max_body_size(150 * 1024 * 1024)
 Tina4::Router.post("/api/ping", max_body_size: 1024) { |request, response| ... }.no_auth
 ```

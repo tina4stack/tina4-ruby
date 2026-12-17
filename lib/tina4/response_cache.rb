@@ -97,7 +97,7 @@ module Tina4
       if hit
         if response.respond_to?(:call)
           new_response = response.call(hit.body, hit.status_code, hit.content_type)
-          set_cache_headers(new_response, "HIT", remaining_ttl(hit.expires_at))
+          set_cache_headers(new_response, "HIT", remaining_ttl(hit.expires_at).round)
           # Returning the Response OBJECT is what short-circuits. Returning the
           # [request, response] pair only REBINDS and continues, so the handler
           # ran anyway and the cache never saved a single call -- while still
@@ -136,38 +136,50 @@ module Tina4
       end
       return nil if method.nil? || url.nil?
 
-      status = if response.respond_to?(:status_code)
-                 response.status_code
-               elsif response.respond_to?(:status)
-                 response.status
-               else
-                 200
-               end
-      content_type = if response.respond_to?(:content_type)
-                       response.content_type
-                     else
-                       "application/json"
-                     end
-      body = if response.respond_to?(:body)
-               response.body.to_s
-             else
-               response.to_s
-             end
-
       # This response came OUT of the cache; re-storing it would also overwrite
       # its X-Cache: HIT header with MISS.
       return nil if header_value(response, "X-Cache") == "HIT"
 
-      internal_store(method, url, status.to_i, content_type.to_s, body, request: request, response: response)
-      # The handler ran (cache miss) — annotate the response so clients can
-      # see this was a fresh response and how long it will be cached.
-      set_cache_headers(response, "MISS", @ttl)
+      status, content_type, body = response_parts(response)
+      stored_ttl = internal_store(method, url, status.to_i, content_type.to_s, body, request: request, response: response)
+      # X-Cache: MISS only when the response was stored, with the lifetime it
+      # was stored for (the TTL cut to the response's own freshness lifetime).
+      # A response the cache did not store carries neither header (ADR-0020,
+      # x-cache-ttl-reports-the-entry-lifetime: Python's rule, four-way).
+      set_cache_headers(response, "MISS", stored_ttl) if stored_ttl
       nil
     end
 
     # ── Class-level hooks, so `middleware: [Tina4::ResponseCache]` works ──
 
     class << self
+      # A cached route's middleware list with exactly ONE response cache on it,
+      # for Route#cache and Route#middleware. With no cache listed (the class, an
+      # instance, or a "ResponseCache[:ttl]" spec) the spec is appended:
+      # "ResponseCache" uses TINA4_CACHE_TTL (default 60). With one or more
+      # listed, one is kept in the first one's place and the rest are dropped:
+      # a declared +ttl+ makes it "ResponseCache:<ttl>"; without one, a listed
+      # cache with its own TTL beats the bare "ResponseCache" a declaration added.
+      def attach_to(middleware, ttl = nil)
+        spec = ttl.nil? ? "ResponseCache" : "ResponseCache:#{Integer(ttl)}"
+        listed = middleware.each_index.select { |i| middleware_entry?(middleware[i]) }
+        return middleware.dup + [spec] if listed.empty?
+
+        kept = ttl ? spec : middleware[listed.find { |i| middleware[i] != "ResponseCache" } || listed.first]
+        middleware.each_with_index.filter_map do |mw, i|
+          next mw unless listed.include?(i)
+
+          kept if i == listed.first
+        end
+      end
+
+      # Whether a route middleware entry is the response cache.
+      def middleware_entry?(middleware)
+        return middleware.partition(":").first == "ResponseCache" if middleware.is_a?(::String)
+
+        middleware == self || middleware.is_a?(self)
+      end
+
       # Middleware.discover_methods walks klass.singleton_class and calls
       # klass.send(name, ...) -- it finds CLASS methods only. before_cache and
       # after_cache are INSTANCE methods, so attaching the class discovered no
@@ -387,8 +399,21 @@ module Tina4
       !(value.nil? || value == false || value == "")
     end
 
+    # The status, content type and body after_cache stores, read off whatever
+    # response object the pipeline hands it.
+    def response_parts(response)
+      status = if response.respond_to?(:status_code) then response.status_code
+               elsif response.respond_to?(:status) then response.status
+               else 200
+               end
+      content_type = response.respond_to?(:content_type) ? response.content_type : "application/json"
+      body = response.respond_to?(:body) ? response.body.to_s : response.to_s
+      [status, content_type, body]
+    end
+
     # Stamp X-Cache / X-Cache-TTL on a response. `state` is "HIT" or "MISS";
-    # `ttl` is the remaining (HIT) or configured (MISS) TTL in seconds.
+    # `ttl` is the seconds left, rounded (HIT), or the lifetime the entry was
+    # stored for (MISS, sent only when the response was stored).
     # Parity with Python/PHP/Node ResponseCache, which set the same two
     # headers (no Cache-Control). No-op for responses that don't carry a
     # mutable headers hash (e.g. test doubles).
@@ -461,6 +486,7 @@ module Tina4
     end
 
     # Internal: store a response in the cache. Used by middleware hooks only.
+    # Returns the TTL the entry was stored for, or nil when it was not stored.
     def internal_store(method, url, status_code, content_type, body, ttl: nil, request: nil, response: nil)
       return unless enabled?
       return unless method == "GET"
@@ -500,6 +526,7 @@ module Tina4
       else
         backend_set(key, entry_data, effective_ttl)
       end
+      effective_ttl
     end
 
     # ── RFC 9111 conformance (shared-cache rules) ──────────────
