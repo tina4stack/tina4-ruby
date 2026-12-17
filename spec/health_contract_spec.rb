@@ -130,9 +130,11 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
           [request, response]
         end
 
-        def self.after_record(request, response)
+        # ADR-0045: an after hook returns nil to keep the response (the
+        # [request, response] pair there is a protocol error and a 500).
+        def self.after_record(request, _response)
           record_hit("after", request)
-          [request, response]
+          nil
         end
       end
 

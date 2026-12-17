@@ -95,19 +95,9 @@ module Tina4
           previous
         end
         old&.close
-        register_readiness(policy)
+        Tina4::RateLimiter.register_readiness(policy)
         log_loaded(policy, env, workers)
         policy
-      end
-
-      # A shared provider is an ACTIVATED dependency, so it gates readiness
-      # (ADR-0046 decision D): the framework "rate_limit" check is an error
-      # while the limiter is degraded. It reads the flag only - no network
-      # call - so it can never be the slow part of a probe.
-      def register_readiness(policy)
-        return unless policy.enabled && parse_url(policy.url).scheme != "memory"
-
-        Tina4::Readiness.register_framework("rate_limit") { !Tina4::RateLimiter.degraded? }
       end
 
       # The policy read at boot. Before a boot (a script, or a spec that drives
