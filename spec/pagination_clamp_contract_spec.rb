@@ -51,6 +51,8 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
   PGCLAMP_USER = ENV.fetch("TINA4_TEST_PG_USERNAME", "tina4")
   PGCLAMP_PASS = ENV.fetch("TINA4_TEST_PG_PASSWORD", "tina4")
   PGCLAMP_DB   = ENV.fetch("TINA4_TEST_PG_DB", "tina4_rb")
+  # The offset ceiling, 2^53-1 - the same in all four frameworks.
+  PGCLAMP_MAX_OFFSET = 9_007_199_254_740_991
 
   def self.pgclamp_reachable?(host, port)
     Socket.tcp(host, port, connect_timeout: 2) { true }
@@ -83,6 +85,11 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     end
     db.execute(ddl)
     5.times { |i| db.execute("INSERT INTO page_clamp_widget (name) VALUES (?)", ["w#{i}"]) }
+  end
+
+  # Top the seeded five rows up to `total` (w5, w6, ...).
+  def add_rows(total)
+    (5...total).each { |i| @db.execute("INSERT INTO page_clamp_widget (name) VALUES (?)", ["w#{i}"]) }
   end
 
   def register(db)
@@ -155,6 +162,81 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     end
   end
 
+  # Slug the release audit greps for: per_page_zero_on_page_path_clamps_to_one
+  shared_examples "per page zero on page path clamps to one" do
+    it "per page zero on page path clamps to one" do
+      # The page path has its own floor: ?page=2&per_page=0 is page 2 of a
+      # one-row page (the second row); a negative per_page never derives a
+      # negative offset.
+      %w[0 -5].each do |bad|
+        response = client.get("/api/page_clamp_widget?page=2&per_page=#{bad}&sort=id")
+        expect(response.status).to eq(200), "per_page=#{bad} must not error (got #{response.status}): #{response.body}"
+
+        body = response.json
+        expect(body["per_page"]).to eq(1), "per_page=#{bad} -> per_page #{body['per_page']}"
+        expect(body["limit"]).to eq(1), "per_page=#{bad} -> limit #{body['limit']}"
+        expect(body["page"]).to eq(2), "per_page=#{bad} -> page #{body['page']}"
+        expect(body["offset"]).to eq(1), "per_page=#{bad} -> offset #{body['offset']}"
+        expect(body["records"].map { |r| r["name"] }).to eq(["w1"])
+        expect(body["total"]).to eq(5)
+      end
+    end
+  end
+
+  # Slug the release audit greps for: offset_with_zero_limit_is_not_an_error
+  shared_examples "offset with zero limit is not an error" do
+    it "offset with zero limit is not an error" do
+      add_rows(10)
+      response = client.get("/api/page_clamp_widget?offset=7&limit=0&sort=id")
+      expect(response.status).to eq(200), "offset=7&limit=0 must not error (got #{response.status}): #{response.body}"
+
+      body = response.json
+      expect(body["limit"]).to eq(1)
+      expect(body["offset"]).to eq(7)
+      expect(body["page"]).to eq(8)
+      expect(body["records"].map { |r| r["name"] }).to eq(["w7"])
+      expect(body["total"]).to eq(10)
+    end
+  end
+
+  # Slug the release audit greps for: non_numeric_limit_falls_back_to_default
+  shared_examples "non numeric limit falls back to default" do
+    it "non numeric limit falls back to default" do
+      # ?limit=abc is the default page of 10, as in Python ("abc".to_i is 0,
+      # which used to floor to a one-row page).
+      add_rows(12)
+      response = client.get("/api/page_clamp_widget?limit=abc")
+      expect(response.status).to eq(200), "limit=abc must not error (got #{response.status}): #{response.body}"
+
+      body = response.json
+      expect(body["limit"]).to eq(10)
+      expect(body["per_page"]).to eq(10)
+      expect(body["offset"]).to eq(0)
+      expect(body["records"].length).to eq(10)
+      expect(body["total"]).to eq(12)
+    end
+  end
+
+  # Slug the release audit greps for: huge_offset_clamps
+  shared_examples "huge offset clamps" do
+    it "huge offset clamps" do
+      # An offset past 2^53-1, sent directly or derived from a huge ?page=, is
+      # clamped to 9007199254740991 instead of reaching the driver.
+      %w[offset page].each do |param|
+        query = "#{param}=99999999999999999999&limit=10"
+        response = client.get("/api/page_clamp_widget?#{query}")
+        expect(response.status).to eq(200), "#{query} must not error (got #{response.status}): #{response.body}"
+
+        body = response.json
+        expect(body["offset"]).to eq(PGCLAMP_MAX_OFFSET), "#{query} -> offset #{body['offset']}"
+        expect(body["limit"]).to eq(10)
+        expect(body["page"]).to eq((PGCLAMP_MAX_OFFSET / 10) + 1), "#{query} -> page #{body['page']}"
+        expect(body["records"]).to eq([])
+        expect(body["total"]).to eq(5)
+      end
+    end
+  end
+
   context "sqlite" do
     around do |example|
       Dir.mktmpdir("tina4_pageclamp") do |tmp_dir|
@@ -170,6 +252,10 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     include_examples "oversized per page is capped"
     include_examples "negative offset clamps to zero"
     include_examples "zero or negative limit clamps to one"
+    include_examples "per page zero on page path clamps to one"
+    include_examples "offset with zero limit is not an error"
+    include_examples "non numeric limit falls back to default"
+    include_examples "huge offset clamps"
   end
 
   context "postgres" do
@@ -191,5 +277,9 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     include_examples "oversized per page is capped"
     include_examples "negative offset clamps to zero"
     include_examples "zero or negative limit clamps to one"
+    include_examples "per page zero on page path clamps to one"
+    include_examples "offset with zero limit is not an error"
+    include_examples "non numeric limit falls back to default"
+    include_examples "huge offset clamps"
   end
 end
