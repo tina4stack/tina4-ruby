@@ -95,15 +95,15 @@ module CacheClearContract
   # Read/write a key OUTSIDE the tina4 prefix, over the backend's own real
   # connection, so the negative cases can prove another tenant survived.
   def outsider_set(backend, key, value)
-    backend.send(:resp_command, "SET", key, value)
+    backend.send(:resp_exchange, "SET", key, value)
   end
 
   def outsider_get(backend, key)
-    backend.send(:resp_command, "GET", key)
+    backend.send(:resp_exchange, "GET", key)
   end
 
   def outsider_delete(backend, key)
-    backend.send(:resp_command, "DEL", key)
+    backend.send(:resp_exchange, "DEL", key)
   end
 
   def memcached_outsider_set(backend, key, value)
@@ -191,14 +191,14 @@ RSpec.describe "cache clear invalidates" do
     # the 64KB the old single-recv reader could hold. A reader that truncates
     # returns a SHORT list here and fails before the clear is even attempted,
     # so a truncated reply can never masquerade as a successful clear below.
-    before = backend.send(:resp_command, "KEYS", CacheClearContract.bulk_pattern(marker))
+    before = backend.send(:resp_exchange, "KEYS", CacheClearContract.bulk_pattern(marker))
     expect(before.size).to eq(count),
                            "the KEYS multi-bulk reply came back with #{before.size} of #{count} entries - " \
                            "a reply larger than one socket read is being truncated instead of assembled"
 
     backend.clear
 
-    survivors = backend.send(:resp_command, "KEYS", CacheClearContract.bulk_pattern(marker))
+    survivors = backend.send(:resp_exchange, "KEYS", CacheClearContract.bulk_pattern(marker))
     expect(survivors).to be_empty,
                          "#{survivors.size} of #{count} entries survived clear() - the SCAN cursor loop " \
                          "stopped after the first page instead of walking the whole keyspace"

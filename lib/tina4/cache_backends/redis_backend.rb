@@ -60,11 +60,12 @@ module Tina4
         raw = if @client
                 begin
                   @client.get(full_key)
-                rescue StandardError
+                rescue StandardError => e
+                  warn_swallowed("get", e)
                   nil
                 end
               elsif @use_raw
-                resp_command("GET", full_key)
+                resp_command("get", "GET", full_key)
               end
 
         if raw.nil?
@@ -89,13 +90,14 @@ module Tina4
             else
               @client.set(full_key, serialized)
             end
-          rescue StandardError
+          rescue StandardError => e
+            warn_swallowed("set", e)
           end
         elsif @use_raw
           if ttl > 0
-            resp_command("SETEX", full_key, ttl.to_s, serialized)
+            resp_command("set", "SETEX", full_key, ttl.to_s, serialized)
           else
-            resp_command("SET", full_key, serialized)
+            resp_command("set", "SET", full_key, serialized)
           end
         end
       end
@@ -105,11 +107,12 @@ module Tina4
         if @client
           begin
             @client.del(full_key) > 0
-          rescue StandardError
+          rescue StandardError => e
+            warn_swallowed("delete", e)
             false
           end
         elsif @use_raw
-          resp_command("DEL", full_key) == "1"
+          resp_command("delete", "DEL", full_key) == "1"
         else
           false
         end
@@ -134,10 +137,8 @@ module Tina4
       def clear
         @hits = 0
         @misses = 0
-        return scan_delete_with_client if @client
-        return unless @use_raw
-
-        scan_delete_with_raw_resp
+        walk_prefixed_keys("clear") { |keys, sock| delete_batch(keys, sock) }
+        nil
       end
 
       # Report OUR entries, counted with a scoped SCAN.
@@ -148,7 +149,7 @@ module Tina4
       # number (a dashboard, db.cache_stats, an operator checking whether a
       # clear worked) was reading a constant.
       def stats
-        { hits: @hits, misses: @misses, size: scan_count, backend: @name }
+        { hits: @hits, misses: @misses, size: walk_prefixed_keys("stats") { |_keys, _sock| nil }, backend: @name }
       end
 
       def name
@@ -184,8 +185,11 @@ module Tina4
       end
 
       # Real AUTH+PING handshake so wrong credentials also fall back to file.
+      # It talks to the socket directly, not through resp_command: a probe that
+      # fails is the factory's to report ("falling back to 'file'"), not a
+      # swallowed operation, so it must not log "serving fail-open".
       def probe
-        resp_command("PING") == "PONG"
+        resp_exchange("PING") == "PONG"
       rescue StandardError
         false
       end
@@ -207,7 +211,12 @@ module Tina4
       # single recv(65536) and string-split the result, which silently truncated
       # any bulk value or multi-bulk reply bigger than that buffer - so a large
       # cached entry came back corrupt and a key scan came back short.
-      def resp_read(sock)
+      # A RESP error reply (the "-" prefix, e.g. WRONGTYPE) still returns nil -
+      # the caller stays fail-open - but its message is pushed onto the optional
+      # +error_out+ array so the caller can log the swallowed backend error
+      # instead of losing it silently. The callers that do not care (the
+      # AUTH/SELECT handshake, the recursive multi-bulk read) omit it.
+      def resp_read(sock, error_out = nil)
         line = sock.gets("\r\n")
         return nil if line.nil?
 
@@ -215,7 +224,9 @@ module Tina4
         body = line[1..].to_s.chomp
         case prefix
         when "+", ":" then body
-        when "-" then nil
+        when "-"
+          error_out << body if error_out
+          nil
         when "$" then resp_read_bulk(sock, body.to_i)
         when "*" then resp_read_array(sock, body.to_i)
         else body
@@ -246,108 +257,118 @@ module Tina4
       # per command.
       def resp_session
         sock = TCPSocket.new(@host, @port)
-        # SO_RCVTIMEO bounds the raw syscalls; IO#timeout (Ruby 3.2+) is the one
-        # that bounds the BUFFERED gets/read this class now uses, so a server
-        # that accepts the connection and never replies cannot hang a request.
-        sock.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVTIMEO, [5, 0].pack("l_2"))
-        sock.timeout = 5 if sock.respond_to?(:timeout=)
-
-        if @password
-          sock.write(@username ? resp_encode("AUTH", @username, @password) : resp_encode("AUTH", @password))
-          unless resp_read(sock) == "OK"
-            sock.close
-            raise IOError, "redis AUTH rejected"
-          end
-        end
-
-        if @db != 0
-          sock.write(resp_encode("SELECT", @db))
-          resp_read(sock)
+        begin
+          # SO_RCVTIMEO bounds the raw syscalls; IO#timeout (Ruby 3.2+) is the
+          # one that bounds the BUFFERED gets/read this class uses, so a server
+          # that accepts the connection and never replies cannot hang a request.
+          sock.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVTIMEO, [5, 0].pack("l_2"))
+          sock.timeout = 5 if sock.respond_to?(:timeout=)
+          resp_authenticate(sock)
+          # A rejected SELECT raises: carrying on would serve database 0.
+          resp_call(sock, "SELECT", @db) if @db != 0
+        rescue StandardError
+          close_quietly(sock)
+          raise
         end
         sock
       end
 
-      # Send one command using the raw RESP protocol over TCP. Returns the
-      # decoded reply: a String for simple/bulk/integer replies, nil for a nil
-      # reply or an error, and an Array for a multi-bulk reply.
-      def resp_command(*args)
-        sock = nil
-        begin
-          sock = resp_session
-          sock.write(resp_encode(*args))
-          resp_read(sock)
-        rescue StandardError
-          nil
-        ensure
-          close_quietly(sock)
-        end
+      def resp_authenticate(sock)
+        return unless @password
+
+        sock.write(@username ? resp_encode("AUTH", @username, @password) : resp_encode("AUTH", @password))
+        raise IOError, "redis AUTH rejected" unless resp_read(sock) == "OK"
       end
 
-      # Walk every key under our PREFIX with a scoped SCAN cursor loop over ONE
-      # raw RESP connection, yielding each non-empty batch along with the open
-      # socket so a caller can act on the batch without reconnecting.
+      # Send one command on an open session and return its reply. A RESP error
+      # reply ("-WRONGTYPE ...", "-NOPERM ...") raises with the server's text,
+      # so a caller cannot mistake it for a nil and swallow it without a trace.
+      def resp_call(sock, *args)
+        sock.write(resp_encode(*args))
+        error_out = []
+        reply = resp_read(sock, error_out)
+        raise IOError, error_out.first unless error_out.empty?
+
+        reply
+      end
+
+      # One command over a fresh authenticated session. Raises on failure.
+      def resp_exchange(*args)
+        sock = resp_session
+        resp_call(sock, *args)
+      ensure
+        close_quietly(sock)
+      end
+
+      # Run one cache operation over raw RESP, fail-open. +op+ is the operation
+      # name the warning reports (get, set, delete), never the wire command.
+      # Returns the decoded reply: a String for simple/bulk/integer replies, nil
+      # for a nil reply or a failure, and an Array for a multi-bulk reply.
+      def resp_command(op, *args)
+        resp_exchange(*args)
+      rescue StandardError => e
+        warn_swallowed(op, e)
+        nil
+      end
+
+      # Walk every key under our PREFIX, yielding each non-empty batch with the
+      # open raw socket (nil on the gem transport). Returns how many keys were
+      # seen, or 0 when the walk fails.
+      #
+      # ONE walk drives clear and stats, on BOTH transports, so the two can never
+      # disagree about what this cache holds. A failure is swallowed here, once,
+      # and reported under the operation that asked: clear or stats.
       #
       # SCAN, not KEYS: clear runs on every write in persistent DB-cache mode,
       # and KEYS is O(N) and blocks the whole server for its duration. Redis's
       # own documentation says to prefer SCAN.
-      def each_prefixed_key_batch
-        sock = nil
-        begin
-          sock = resp_session
-          cursor = "0"
-          loop do
-            sock.write(resp_encode("SCAN", cursor, "MATCH", "#{PREFIX}*", "COUNT", "500"))
-            reply = resp_read(sock)
-            break unless reply.is_a?(Array) && reply.size == 2
-
-            cursor, keys = reply
-            yield(sock, keys) if keys.is_a?(Array) && !keys.empty?
-            break if cursor.nil? || cursor == "0"
-          end
-        rescue StandardError
-          nil
-        ensure
-          close_quietly(sock)
-        end
+      def walk_prefixed_keys(op, &on_batch)
+        @client ? walk_with_client(&on_batch) : walk_with_raw_resp(&on_batch)
+      rescue StandardError => e
+        warn_swallowed(op, e)
+        0
       end
 
-      # The same scoped walk over the `redis` gem client. scan(), not keys(),
-      # for the reason above.
-      def each_prefixed_key_batch_with_client
+      # The scoped walk over the `redis` gem client.
+      def walk_with_client
+        seen = 0
         cursor = "0"
         loop do
           cursor, keys = @client.scan(cursor, match: "#{PREFIX}*", count: 500)
-          yield(keys) if keys && !keys.empty?
+          if keys && !keys.empty?
+            seen += keys.size
+            yield(keys, nil)
+          end
           break if cursor.nil? || cursor.to_s == "0"
         end
-      rescue StandardError
-        nil
+        seen
       end
 
-      def scan_delete_with_client
-        each_prefixed_key_batch_with_client { |keys| @client.del(*keys) }
-      end
+      # The same walk over raw RESP: the whole cursor loop runs over ONE
+      # connection, so a DEL batch never reconnects. An error reply to SCAN or
+      # DEL raises (resp_call) instead of ending the walk as if it were empty.
+      def walk_with_raw_resp
+        seen = 0
+        sock = resp_session
+        cursor = "0"
+        loop do
+          reply = resp_call(sock, "SCAN", cursor, "MATCH", "#{PREFIX}*", "COUNT", "500")
+          break unless reply.is_a?(Array) && reply.size == 2
 
-      def scan_delete_with_raw_resp
-        each_prefixed_key_batch do |sock, keys|
-          sock.write(resp_encode("DEL", *keys))
-          resp_read(sock)
+          cursor, keys = reply
+          if keys.is_a?(Array) && !keys.empty?
+            seen += keys.size
+            yield(keys, sock)
+          end
+          break if cursor.nil? || cursor == "0"
         end
+        seen
+      ensure
+        close_quietly(sock)
       end
 
-      def scan_count
-        return scan_count_with_client if @client
-        return 0 unless @use_raw
-
-        total = 0
-        each_prefixed_key_batch { |_sock, keys| total += keys.size }
-        total
-      end
-
-      def scan_count_with_client
-        total = 0
-        each_prefixed_key_batch_with_client { |keys| total += keys.size }
-        total
+      def delete_batch(keys, sock)
+        sock ? resp_call(sock, "DEL", *keys) : @client.del(*keys)
       end
 
       def close_quietly(sock)

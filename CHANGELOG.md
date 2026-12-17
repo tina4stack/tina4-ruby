@@ -8,6 +8,10 @@ https://tina4.com/ruby/36-releases
 
 ## Unreleased (3.13.171)
 
+### A swallowed cache error is logged (ADR-0024)
+
+- A Redis/Valkey cache operation that hits a backend error still fails open (a miss, a no-op, `false`, a size of 0) and now logs a warning naming it: `Cache get failed; serving fail-open (backend error swallowed)`, for get, set, delete, clear and stats, on both the `redis` gem and the raw transport. At most one line per operation a minute; the next one says how many were held back. Building a backend that cannot be reached logs only the "falling back to 'file'" line. The raw transport no longer drops an error reply: a rejected `SELECT` makes the backend unavailable (it used to run on database 0), and an error reply to `SCAN` is logged instead of reading as an empty cache. Started by Schalk (SAB13711) in #255.
+
 ### `.cache` really caches
 
 - X-Cache: MISS and X-Cache-TTL are sent only when the response is stored, with the lifetime it was cached for; a HIT reports the seconds left.
