@@ -106,6 +106,10 @@ A handler now builds one response object; nothing reaches the socket until the a
 - **Keywords are context.** `Tina4::Log.warning("msg", error: "x")` logs `{"error": "x"}`, and keywords merge into an explicit context hash (a keyword wins over the same key). Without this, declaring `levels_back:` would have made every existing keyword call raise "unknown keyword". `levels_back:` itself never lands in context; a hash key called `"levels_back"` is ordinary data.
 - **The logger finds its own frames by file, not by method name.** An app method called `info` or `error` used to be skipped as if it were the logger: it was never stamped, and a facade that passed `levels_back: 1` named one frame too high. Both are fixed.
 
+### AutoCrud pagination bounds (PAGE-DEC-01)
+
+- The list endpoint now clamps the low end the way it already capped the high end. `?limit=0`, a negative `?limit=` or a zero or negative `?per_page=` gives a one-row page (it used to read the whole table, past the 100-row cap), a negative `?offset=` becomes 0, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=` (`?limit=abc`) now falls back to the default page of 10, as in Python; `"abc".to_i` made it a one-row page. Thanks to Schalk (SAB13711), who wrote the clamp.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes
