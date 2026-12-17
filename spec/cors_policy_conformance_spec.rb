@@ -124,10 +124,14 @@ RSpec.describe "CORS policy conformance" do
 
   # ------------------------------------------------ wildcard never + credentials
 
+  # ADR-0048: the pair is now refused when the policy is resolved (startup,
+  # proven end to end by cors_contract_spec.rb), not warned about and dropped.
+  # Whatever the app answers with such a setting, it never emits the pair.
   it "wildcard never pairs with credentials" do
     configure("*", "true")
+    expect { Tina4::CorsPolicy.resolve }
+      .to raise_error(Tina4::CorsConfigError, /TINA4_CORS_ORIGINS.*TINA4_CORS_CREDENTIALS/)
     headers = request("GET", EVIL_ORIGIN)
-    expect(headers["access-control-allow-origin"]).to eq("*")
     expect(headers["access-control-allow-credentials"]).to be_nil,
       "Access-Control-Allow-Origin: * with Access-Control-Allow-Credentials: true is " \
       "rejected by every browser - the framework must never emit the pair"
@@ -138,7 +142,6 @@ RSpec.describe "CORS policy conformance" do
     # credentials header was written unconditionally from config.
     configure("*", "true")
     headers = request("OPTIONS", EVIL_ORIGIN)
-    expect(headers["access-control-allow-origin"]).to eq("*")
     expect(headers["access-control-allow-credentials"]).to be_nil
   end
 
