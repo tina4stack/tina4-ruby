@@ -100,6 +100,12 @@ A handler now builds one response object; nothing reaches the socket until the a
 - **The policy is read once, after `.env`**, and every request uses it (it used to be read on the first request, after a handler could already have changed `ENV`); changing the environment while the app runs changes nothing.
 - **New: `Access-Control-Expose-Headers: X-Request-ID`** on an allowed cross-origin response (never on a preflight or a refusal), so browser code can read the request id. `TINA4_CORS_EXPOSE_HEADERS` changes the list.
 
+### Added: the logger can name a wrapper's caller
+
+- **`levels_back:` on every `Tina4::Log` event method** (`debug`, `info`, `warning`, `error`, `critical`). A logging helper passes `levels_back: 1` and the `function` field (`TINA4_LOG_FUNC=true`) names the helper's caller instead of the helper. The default of 0 stamps exactly as before, a negative value counts as 0, and a depth past the top of the stack leaves `function` out. A lambda or block counts as a frame, as in the other three frameworks (it used to be skipped, so a lambda wrapper named one frame too high). The value must be an `Integer`: `"1"`, `1.5`, `true` or `nil` raises `Tina4::LogArgumentError` naming `levels_back`, and nothing is written. Started by Schalk in #253.
+- **Keywords are context.** `Tina4::Log.warning("msg", error: "x")` logs `{"error": "x"}`, and keywords merge into an explicit context hash (a keyword wins over the same key). Without this, declaring `levels_back:` would have made every existing keyword call raise "unknown keyword". `levels_back:` itself never lands in context; a hash key called `"levels_back"` is ordinary data.
+- **The logger finds its own frames by file, not by method name.** An app method called `info` or `error` used to be skipped as if it were the logger: it was never stamped, and a facade that passed `levels_back: 1` named one frame too high. Both are fixed.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes

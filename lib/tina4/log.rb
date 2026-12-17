@@ -378,7 +378,18 @@ module Tina4
         (context || {}).merge(extra)
       end
 
+      # levels_back is an Integer (Decision 25: an invalid public argument
+      # raises the logger's argument error). "1", 1.5, true and nil all fail
+      # the same way, before anything is written.
+      def check_levels_back(levels_back)
+        return if levels_back.is_a?(Integer)
+
+        raise LogArgumentError.new("levels_back must be an integer, got #{levels_back.class}",
+                                   argument: "levels_back", accepted: ["integer"])
+      end
+
       def emit(level, message, context, levels_back = 0)
+        check_levels_back(levels_back)
         snap = ensure_snapshot
         console_ok = snap[:stdout_enabled] && LEVELS[level] >= LEVELS[snap[:level]]
         file_ok = snap[:file_enabled] && LEVELS[level] >= LEVELS[snap[:file_level]]
@@ -425,26 +436,33 @@ module Tina4
 
       # ── caller capture (Decision 16) ─────────────────────────────────
 
-      OWN_FRAMES = %w[resolve_caller_name build_event emit debug info warning error critical].freeze
+      # The logger's own frames are the ones in this file. They are matched by
+      # PATH, never by method name, so an application facade whose method is
+      # itself called `info` or `error` is an application frame like any other.
+      OWN_PATH = __FILE__
       NOISE_FRAME_RE = /\A(?:block(?: \(\d+ levels\))? in |<top \(required\)>|<main>)/.freeze
 
       def resolve_caller_name(levels_back = 0)
-        # OWN_FRAMES (and noise frames) are always skipped. `levels_back` then
-        # skips that many ADDITIONAL application frames above the direct caller,
-        # so a logging wrapper can pass levels_back: 1 and have the log name its
-        # own caller. Walking past the top yields nil, never an error. Default 0
-        # keeps the original behaviour.
+        # The logger's own frames are always skipped. `levels_back` then skips
+        # that many ADDITIONAL application frames above the direct caller, so a
+        # logging wrapper can pass levels_back: 1 and have the log name its own
+        # caller. Every application frame counts toward the skip, a lambda or
+        # block included (the Python reference); noise frames are refused only
+        # as the landing frame, where the walk moves on to the next one. A
+        # negative value counts as 0. Walking past the top yields nil, never an
+        # error. Default 0 keeps the original behaviour.
         skip = levels_back.positive? ? levels_back : 0
         locs = caller_locations(2, 16 + skip) || []
         locs.each do |loc|
-          label = loc.base_label.to_s
-          next if OWN_FRAMES.include?(label)
-          next if label.empty? || NOISE_FRAME_RE.match?(label)
+          next if loc.path == OWN_PATH
 
           if skip.positive?
             skip -= 1
             next
           end
+
+          label = loc.base_label.to_s
+          next if label.empty? || NOISE_FRAME_RE.match?(label)
 
           return label
         end

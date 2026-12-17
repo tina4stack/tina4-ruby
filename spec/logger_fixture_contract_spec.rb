@@ -33,6 +33,23 @@ require "spec_helper"
 # own literal assertions hold under real sink-aware routing; Decision 8's
 # independence is separately and explicitly proven by
 # "console and file levels route independently per Decision 8" below.
+
+# An application facade whose methods share the logger's method names. The
+# logger must tell its own frames apart by file, not by name.
+class LoggerFixtureAppLog
+  def self.info(message)
+    Tina4::Log.info(message, levels_back: 1) # stamp my caller, not me
+  end
+
+  def self.error(message)
+    Tina4::Log.error(message) # an app method called `error` logging directly
+  end
+end
+
+# A lambda wrapper defined at file scope, so its own frame is a noise frame
+# (`block in <top (required)>`) that still has to count as one frame.
+LOGGER_FIXTURE_LAMBDA_WRAPPER = ->(message) { Tina4::Log.info(message, levels_back: 1) }
+
 RSpec.describe "the structured logger shared-fixture contract" do
   # File.realpath resolves the /var -> /private/var symlink on macOS so this
   # matches what Dir.pwd reports after chdir (Log resolves paths from the
@@ -462,6 +479,98 @@ RSpec.describe "the structured logger shared-fixture contract" do
 
   def log_off_the_top
     Tina4::Log.info("off the top", levels_back: 999)
+  end
+
+  def first_caller_entry
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    yield
+    JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+  end
+
+  def handler_a
+    LoggerFixtureAppLog.info("through a facade")
+  end
+
+  def outer_a
+    handler_a
+  end
+
+  it "caller depth wrapper named like a log method names its caller" do
+    entry = first_caller_entry { outer_a }
+    expect(entry["function"]).to eq("handler_a") # not outer_a: the facade's `info` is one app frame
+  end
+
+  it "caller depth application function named like a log method is stamped" do
+    entry = first_caller_entry { LoggerFixtureAppLog.error("from an app method named error") }
+    expect(entry["function"]).to eq("error") # the app's own `error`, not skipped as a logger frame
+  end
+
+  def handler_b
+    LOGGER_FIXTURE_LAMBDA_WRAPPER.call("through a lambda")
+  end
+
+  def outer_b
+    handler_b
+  end
+
+  it "caller depth counts a lambda wrapper as a frame" do
+    entry = first_caller_entry { outer_b }
+    expect(entry["function"]).to eq("handler_b") # the lambda is one frame in the skip
+  end
+
+  def descend(n)
+    if n.zero?
+      Tina4::Log.info("deep", levels_back: 20) # skip all 20 descend frames
+    else
+      descend(n - 1)
+    end
+  end
+
+  def deep_top
+    descend(19) # 20 descend frames deep
+  end
+
+  it "caller depth reaches deep stacks" do
+    entry = first_caller_entry { deep_top }
+    expect(entry["function"]).to eq("deep_top") # 20 frames up, past any fixed frame cap
+  end
+
+  def negative_direct
+    Tina4::Log.info("negative", levels_back: -3)
+  end
+
+  def negative_outer
+    negative_direct
+  end
+
+  it "caller depth negative value clamps to zero" do
+    entry = first_caller_entry { negative_outer }
+    expect(entry["function"]).to eq("negative_direct") # -3 behaves as 0
+  end
+
+  def context_direct
+    Tina4::Log.info("payload", { "levels_back" => 7 })
+  end
+
+  def context_outer
+    context_direct
+  end
+
+  it "caller depth context field named levels_back stays data" do
+    entry = first_caller_entry { context_outer }
+    expect(entry["function"]).to eq("context_direct")         # the field did not move the stamp
+    expect(entry["context"]).to eq({ "levels_back" => 7 })    # it is logged as ordinary data
+  end
+
+  ["1", 1.5, true, nil].each do |bad|
+    it "caller depth non integer value raises an argument error (#{bad.inspect})" do
+      ENV["TINA4_LOG_FUNC"] = "true"
+      Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+      expect { Tina4::Log.info("never written", levels_back: bad) }
+        .to raise_error(Tina4::LogArgumentError) { |e| expect(e.argument).to eq("levels_back") }
+      expect(lines_of(File.join(tmpdir, "tina4.log"))).to eq([]) # rejected before anything is written
+    end
   end
 
   it "native scalar messages use json spelling" do

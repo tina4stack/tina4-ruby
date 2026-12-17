@@ -1001,11 +1001,11 @@ Tina4::Auth.public_key -> OpenSSL::PKey::RSA
 ### Log — Logging
 
 ```ruby
-Tina4::Log.info(message, *args)
-Tina4::Log.debug(message, *args)
-Tina4::Log.warning(message, *args)
-Tina4::Log.error(message, *args)
-Tina4::Log.critical(message, *args)  # HIGHEST severity (4, above error 3) — first-class, ALWAYS emits (subject only to the threshold); renders magenta. No opt-in toggle.
+Tina4::Log.info(message, context = {}, levels_back: 0, **extra)
+Tina4::Log.debug(message, context = {}, levels_back: 0, **extra)
+Tina4::Log.warning(message, context = {}, levels_back: 0, **extra)
+Tina4::Log.error(message, context = {}, levels_back: 0, **extra)
+Tina4::Log.critical(message, context = {}, levels_back: 0, **extra)  # HIGHEST severity (4, above error 3) — first-class, ALWAYS emits (subject only to the threshold); renders magenta. No opt-in toggle.
 Tina4::Log.enabled?(level) -> Boolean  # would a message at `level` pass the console TINA4_LOG_LEVEL? (String/Symbol, case-insensitive; reflects CONSOLE visibility only — the file records every level). "critical" is a first-class top level (severity 4), not an error alias — it passes at every threshold except none.
 # Severity ladder: debug(0) < info(1) < warning(2) < error(3) < critical(4); none = 5 (silences all).
 # Controlled by TINA4_LOG_LEVEL env var: [TINA4_LOG_ALL], [TINA4_LOG_DEBUG], [TINA4_LOG_INFO], [TINA4_LOG_CRITICAL], etc.
@@ -1016,6 +1016,25 @@ Tina4::Log.enabled?(level) -> Boolean  # would a message at `level` pass the con
 #   An explicit TINA4_LOG_OUTPUT=file/both OR an explicit TINA4_LOG_FILE path always wins and forces
 #   a file regardless of TINA4_DEBUG. Mirrors the Python master (v3.13.39).
 # Tina4::Debug is a backward-compat alias for Tina4::Log
+```
+
+**Context.** Pass it as a hash, as keywords, or both: `Log.warning("msg", error: "x")`
+logs `{"error": "x"}`, and `Log.info("msg", { "a" => 1 }, b: 2)` logs both keys (a
+keyword wins over the same key in the hash). `levels_back:` is reserved and never lands
+in context; a hash key called `"levels_back"` is ordinary data.
+
+**Caller stamp and `levels_back:`.** With `TINA4_LOG_FUNC=true` every event carries
+`function`, the application method that logged. The logger skips its own frames by file
+(`log.rb`), so an app method called `info` or `error` is stamped like any other. A
+logging helper passes `levels_back: 1` to name its caller instead of itself; a lambda or
+block counts as one frame. `0` is the default, a negative value counts as 0, and a depth
+past the top of the stack leaves `function` out. `levels_back` must be an `Integer`:
+`"1"`, `1.5`, `true` or `nil` raises `Tina4::LogArgumentError` (`argument == "levels_back"`)
+before anything is written.
+
+```ruby
+def audit(message) = Tina4::Log.info(message, levels_back: 1)
+def handler = audit("order saved")   # logs "function": "handler"
 ```
 
 ### Events — Observer pattern
