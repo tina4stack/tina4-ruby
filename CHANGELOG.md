@@ -12,6 +12,12 @@ https://tina4.com/ruby/36-releases
 
 - A Redis/Valkey cache operation that hits a backend error still fails open (a miss, a no-op, `false`, a size of 0) and now logs a warning naming it: `Cache get failed; serving fail-open (backend error swallowed)`, for get, set, delete, clear and stats, on both the `redis` gem and the raw transport. At most one line per operation a minute; the next one says how many were held back. Building a backend that cannot be reached logs only the "falling back to 'file'" line. The raw transport no longer drops an error reply: a rejected `SELECT` makes the backend unavailable (it used to run on database 0), and an error reply to `SCAN` is logged instead of reading as an empty cache. Started by Schalk (SAB13711) in #255.
 
+### `.cache` really caches
+
+- X-Cache: MISS and X-Cache-TTL are sent only when the response is stored, with the lifetime it was cached for; a HIT reports the seconds left.
+- `Router.get(...).cache` set a flag nothing read, so the route was never cached unless `ResponseCache` was also listed as middleware. Now `.cache` puts the route behind the response cache with no middleware listed. `.cache(ttl)` takes an optional TTL, and with none the TTL is `TINA4_CACHE_TTL` (default 60). It is the same `ResponseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that already lists `ResponseCache` keeps it, and a given TTL replaces it. The dev-admin route list now reports the declaration (it asked for a `cached?` method that did not exist, so every route read as uncached).
+- Upgrading: a route marked `.cache` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove `.cache` from any route whose GET response must be fresh on every request.
+
 ### Breaking: rate limiting settled (ADR-0049)
 
 The limiter stays off by default, as it was in Ruby; once on, it is one token bucket in the dispatcher, and what it accepts changed.
@@ -103,6 +109,16 @@ A handler now builds one response object; nothing reaches the socket until the a
 - **An invalid `TINA4_CORS_*` value stops startup** naming the setting: an origin with a path, query, userinfo or wildcard host, a scheme other than http(s), `*` beside other origins, an empty list entry (`a,,b`), a method or header name that is not a token, `*` in `TINA4_CORS_EXPOSE_HEADERS`, a credentials value other than true/false/1/0/yes/no/on/off, or a max-age that is not a whole number of seconds. A list may also be a JSON array (`["https://a.example","https://b.example"]`). A configured origin is compared as `scheme://host[:port]` lower-cased, so `https://App.Example:443/` matches the browser's `https://app.example`.
 - **The policy is read once, after `.env`**, and every request uses it (it used to be read on the first request, after a handler could already have changed `ENV`); changing the environment while the app runs changes nothing.
 - **New: `Access-Control-Expose-Headers: X-Request-ID`** on an allowed cross-origin response (never on a preflight or a refusal), so browser code can read the request id. `TINA4_CORS_EXPOSE_HEADERS` changes the list.
+
+### Added: the logger can name a wrapper's caller
+
+- **`levels_back:` on every `Tina4::Log` event method** (`debug`, `info`, `warning`, `error`, `critical`). A logging helper passes `levels_back: 1` and the `function` field (`TINA4_LOG_FUNC=true`) names the helper's caller instead of the helper. The default of 0 stamps exactly as before, a negative value counts as 0, and a depth past the top of the stack leaves `function` out. A lambda or block counts as a frame, as in the other three frameworks (it used to be skipped, so a lambda wrapper named one frame too high). The value must be an `Integer`: `"1"`, `1.5`, `true` or `nil` raises `Tina4::LogArgumentError` naming `levels_back`, and nothing is written. Started by Schalk in #253.
+- **Keywords are context.** `Tina4::Log.warning("msg", error: "x")` logs `{"error": "x"}`, and keywords merge into an explicit context hash (a keyword wins over the same key). Without this, declaring `levels_back:` would have made every existing keyword call raise "unknown keyword". `levels_back:` itself never lands in context; a hash key called `"levels_back"` is ordinary data.
+- **The logger finds its own frames by file, not by method name.** An app method called `info` or `error` used to be skipped as if it were the logger: it was never stamped, and a facade that passed `levels_back: 1` named one frame too high. Both are fixed.
+
+### AutoCrud pagination bounds (PAGE-DEC-01)
+
+- The list endpoint now clamps the low end the way it already capped the high end. `?limit=0`, a negative `?limit=` or a zero or negative `?per_page=` gives a one-row page (it used to read the whole table, past the 100-row cap), a negative `?offset=` becomes 0, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=` (`?limit=abc`) now falls back to the default page of 10, as in Python; `"abc".to_i` made it a one-row page. Thanks to Schalk (SAB13711), who wrote the clamp.
 
 ## 3.13.170 - 2026-12-05
 

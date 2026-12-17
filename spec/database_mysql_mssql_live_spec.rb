@@ -289,4 +289,26 @@ RSpec.describe "Live MSSQL round-trips (#262)" do
     ).records
     expect(rows.first[:active] ? true : false).to be true
   end
+
+  # SQL Server refuses a bare COMMIT/ROLLBACK with no open transaction, and the
+  # facade commits after every standalone write, so a write that succeeded used
+  # to leave "The COMMIT TRANSACTION request has no corresponding BEGIN
+  # TRANSACTION" in get_error, and an explicit commit after it raised. Both are
+  # no-ops with nothing open (parity with the Python master); a real
+  # transaction still commits and rolls back.
+  it "commits and rolls back cleanly with no transaction open" do
+    @db.execute("INSERT INTO _tina4_live_test (name) VALUES (?)", ["auto"])
+    expect(@db.get_error).to be_nil
+    expect { @db.commit }.not_to raise_error
+    expect { @db.rollback }.not_to raise_error
+
+    @db.start_transaction
+    @db.execute("INSERT INTO _tina4_live_test (name) VALUES (?)", ["undone"])
+    @db.rollback
+    @db.start_transaction
+    @db.execute("INSERT INTO _tina4_live_test (name) VALUES (?)", ["kept"])
+    @db.commit
+    names = @db.fetch("SELECT name FROM _tina4_live_test ORDER BY id").records.map { |r| r[:name] }
+    expect(names).to eq(%w[auto kept])
+  end
 end

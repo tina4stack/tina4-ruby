@@ -342,38 +342,61 @@ module Tina4
 
       # ── event methods (Decision 23, section 5) ───────────────────────
 
-      def debug(message, context = {})
-        emit("DEBUG", message, context)
+      def debug(message, context = {}, levels_back: 0, **extra)
+        emit("DEBUG", message, merge_context(context, extra), levels_back)
       end
 
-      def info(message, context = {})
-        emit("INFO", message, context)
+      def info(message, context = {}, levels_back: 0, **extra)
+        emit("INFO", message, merge_context(context, extra), levels_back)
       end
 
-      def warning(message, context = {})
-        emit("WARNING", message, context)
+      def warning(message, context = {}, levels_back: 0, **extra)
+        emit("WARNING", message, merge_context(context, extra), levels_back)
       end
 
-      def error(message, context = {})
-        emit("ERROR", message, context)
+      def error(message, context = {}, levels_back: 0, **extra)
+        emit("ERROR", message, merge_context(context, extra), levels_back)
       end
 
       # Critical -- the highest severity. Always emitted, subject only to
-      # the configured threshold.
-      def critical(message, context = {})
-        emit("CRITICAL", message, context)
+      # the configured threshold. `levels_back` skips extra caller frames,
+      # as on every event method.
+      def critical(message, context = {}, levels_back: 0, **extra)
+        emit("CRITICAL", message, merge_context(context, extra), levels_back)
       end
 
       private
 
-      def emit(level, message, context)
+      # Merge bare keyword arguments into the context hash, so a caller may
+      # pass context either as an explicit hash or as keywords -- matching the
+      # Python logger. `levels_back:` is a reserved keyword (the caller-depth
+      # control), so it never lands in context; an explicit context field named
+      # "levels_back" is left untouched as data.
+      def merge_context(context, extra)
+        return context if extra.nil? || extra.empty?
+
+        (context || {}).merge(extra)
+      end
+
+      # levels_back is an Integer (Decision 25: an invalid public argument
+      # raises the logger's argument error). "1", 1.5, true and nil all fail
+      # the same way, before anything is written.
+      def check_levels_back(levels_back)
+        return if levels_back.is_a?(Integer)
+
+        raise LogArgumentError.new("levels_back must be an integer, got #{levels_back.class}",
+                                   argument: "levels_back", accepted: ["integer"])
+      end
+
+      def emit(level, message, context, levels_back = 0)
+        check_levels_back(levels_back)
         snap = ensure_snapshot
         console_ok = snap[:stdout_enabled] && LEVELS[level] >= LEVELS[snap[:level]]
         file_ok = snap[:file_enabled] && LEVELS[level] >= LEVELS[snap[:file_level]]
         return unless console_ok || file_ok
 
         request_id = Thread.current[:tina4_request_id]
-        caller_name = snap[:caller_capture] ? resolve_caller_name : nil
+        caller_name = snap[:caller_capture] ? resolve_caller_name(levels_back) : nil
         event = build_event(level, message, request_id, caller_name, context)
 
         if console_ok
@@ -413,14 +436,32 @@ module Tina4
 
       # ── caller capture (Decision 16) ─────────────────────────────────
 
-      OWN_FRAMES = %w[resolve_caller_name build_event emit debug info warning error critical].freeze
+      # The logger's own frames are the ones in this file. They are matched by
+      # PATH, never by method name, so an application facade whose method is
+      # itself called `info` or `error` is an application frame like any other.
+      OWN_PATH = __FILE__
       NOISE_FRAME_RE = /\A(?:block(?: \(\d+ levels\))? in |<top \(required\)>|<main>)/.freeze
 
-      def resolve_caller_name
-        locs = caller_locations(2, 16) || []
+      def resolve_caller_name(levels_back = 0)
+        # The logger's own frames are always skipped. `levels_back` then skips
+        # that many ADDITIONAL application frames above the direct caller, so a
+        # logging wrapper can pass levels_back: 1 and have the log name its own
+        # caller. Every application frame counts toward the skip, a lambda or
+        # block included (the Python reference); noise frames are refused only
+        # as the landing frame, where the walk moves on to the next one. A
+        # negative value counts as 0. Walking past the top yields nil, never an
+        # error. Default 0 keeps the original behaviour.
+        skip = levels_back.positive? ? levels_back : 0
+        locs = caller_locations(2, 16 + skip) || []
         locs.each do |loc|
+          next if loc.path == OWN_PATH
+
+          if skip.positive?
+            skip -= 1
+            next
+          end
+
           label = loc.base_label.to_s
-          next if OWN_FRAMES.include?(label)
           next if label.empty? || NOISE_FRAME_RE.match?(label)
 
           return label

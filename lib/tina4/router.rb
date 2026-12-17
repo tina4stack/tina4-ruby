@@ -148,10 +148,17 @@ module Tina4
       self
     end
 
-    # Mark this route as cacheable.
-    # Returns self for chaining: Router.get("/path") { ... }.cache
-    def cache
-      @cached = true
+    # Serve this route through the response cache, with no middleware listed.
+    # Returns self for chaining: Router.get("/path") { ... }.cache / .cache(120)
+    #
+    # +ttl+ is the entry's lifetime in seconds; omitted, it is TINA4_CACHE_TTL
+    # (default 60). The route gets the same ResponseCache with all of its rules
+    # (ADR-0020, RFC 9111 freshness, ADR-0119). A ResponseCache the route already
+    # lists is used, not doubled; a given +ttl+ replaces it. Before 3.13.171 this
+    # set a flag nothing read, so a route declared cached was never cached.
+    def cache(ttl = nil)
+      @cached, @cache_ttl = true, ttl
+      @middleware = Tina4::ResponseCache.attach_to(@middleware, ttl)
       self
     end
 
@@ -187,7 +194,8 @@ module Tina4
     def middleware(*middleware_classes)
       return @middleware if middleware_classes.empty?
 
-      @middleware = @middleware.dup + middleware_classes
+      # A cached route keeps ONE response cache, whichever order it was given in.
+      @middleware = @cached ? Tina4::ResponseCache.attach_to(@middleware + middleware_classes, @cache_ttl) : @middleware.dup + middleware_classes
       self
     end
 

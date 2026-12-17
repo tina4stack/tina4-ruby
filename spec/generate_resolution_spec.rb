@@ -64,7 +64,13 @@ RSpec.describe "tina4ruby generate — resolution transparency" do
       expect(resolution["file_path"]).to eq("src/orm/order.rb")
       expect(resolution["migration_path"]).to match(%r{\Amigrations/\d{14}_create_orders\.sql\z})
       expect(resolution["routes"]).to eq(["/orders", "/orders/{id}"])
-      expect(resolution["test_paths"]).to include("spec/order_spec.rb")
+      # The test path names the spec generate model actually writes: the table
+      # name plus _model, like Python's tests/test_<table>_model.py. It used to
+      # print spec/order_spec.rb while writing spec/orders_model_spec.rb.
+      expect(resolution["test_paths"]).to eq(["spec/orders_model_spec.rb"])
+      resolution["test_paths"].each do |path|
+        expect(File.exist?(File.join(@project_root, path))).to be(true), "#{path} was named but not written"
+      end
 
       # The reserved_word_pluralize transformation MUST carry the four keys
       # a machine caller needs: kind, from, to, reason (+ an override hint).

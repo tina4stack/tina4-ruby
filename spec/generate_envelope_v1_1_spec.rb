@@ -150,7 +150,10 @@ RSpec.describe "tina4ruby generate — scaffolding envelope v1.1 (ADR-0063)" do
       expect(stderr).to include("Edit these lines:")
       expect(stderr).to include("Next:")
       # test_paths (v1 key) surfaces under the new `tests` line.
-      expect(stderr).to include("tests      spec/foo_spec.rb")
+      # It names the spec generate model writes (<table>_model_spec.rb), and
+      # that file is really there.
+      expect(stderr).to include("tests      spec/foo_model_spec.rb")
+      expect(File.exist?(File.join(@project_root, "spec", "foo_model_spec.rb"))).to be true
 
       # The Edit-these-lines block names the model file:line at the marker.
       expect(stderr).to match(%r{src/orm/foo\.rb:\d+\s+add fields beyond the default 'name'})

@@ -1539,6 +1539,45 @@ module Tina4
       close
     end
 
+    # GEN_ID(gen, 1) on Firebird, creating the generator seeded from MAX(pk)
+    # on first use (see firebird_create_seeded_generator).
+    def firebird_next_id(drv, gen_name, table, pk_column)
+      exists = drv.execute_query(
+        "SELECT COUNT(*) AS n FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME = ?",
+        [gen_name.upcase]
+      )
+      exists_row = exists.is_a?(Array) ? exists.first : nil
+      firebird_create_seeded_generator(drv, gen_name, table, pk_column) if row_value(exists_row, :n).to_i.zero?
+
+      rows = drv.execute_query("SELECT GEN_ID(#{gen_name}, 1) AS NEXT_ID FROM RDB$DATABASE")
+      row = rows.is_a?(Array) ? rows.first : nil
+      val = row_value(row, :NEXT_ID) || row_value(row, :next_id)
+      val&.to_i || 1
+    end
+
+    # Create the generator so its first value is MAX(pk) + 1. It used to be
+    # created at 0, so on a table that already held rows (raw SQL, a migration,
+    # an import) the first id (1) collided with an existing row. Firebird 4+
+    # hands out the START WITH value first. No rollback on either failure: a
+    # failed statement does not poison a Firebird transaction, and rolling back
+    # would discard a caller's open transaction. Parity with the Python master.
+    def firebird_create_seeded_generator(drv, gen_name, table, pk_column)
+      start_val = begin
+        max_rows = drv.execute_query("SELECT COALESCE(MAX(#{pk_column}), 0) AS max_id FROM #{table}")
+        max_row = max_rows.is_a?(Array) ? max_rows.first : nil
+        row_value(max_row, :max_id).to_i + 1
+      rescue StandardError
+        1 # no such table: a free-standing named sequence
+      end
+      begin
+        drv.execute("CREATE SEQUENCE #{gen_name} START WITH #{start_val}")
+      rescue StandardError
+        # A concurrent first caller created it - draw from theirs.
+      end
+    end
+
+    private :firebird_next_id, :firebird_create_seeded_generator
+
     def get_next_id(table, pk_column: "id", generator_name: nil)
       drv = current_driver
 
@@ -1551,21 +1590,9 @@ module Tina4
         return drv.get_next_id(table, pk_column)
       end
 
-      # Firebird — use generators
+      # Firebird — use generators, created on first use seeded from MAX(pk)
       if @driver_name == "firebird"
-        gen_name = generator_name || "GEN_#{table.upcase}_ID"
-
-        # Auto-create the generator if it does not exist
-        begin
-          drv.execute("CREATE GENERATOR #{gen_name}")
-        rescue
-          # Generator already exists — ignore
-        end
-
-        rows = drv.execute_query("SELECT GEN_ID(#{gen_name}, 1) AS NEXT_ID FROM RDB$DATABASE")
-        row = rows.is_a?(Array) ? rows.first : nil
-        val = row_value(row, :NEXT_ID) || row_value(row, :next_id)
-        return val&.to_i || 1
+        return firebird_next_id(drv, generator_name || "GEN_#{table.upcase}_ID", table, pk_column)
       end
 
       # PostgreSQL — try sequence first, auto-create if missing

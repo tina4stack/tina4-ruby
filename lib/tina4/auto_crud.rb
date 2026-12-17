@@ -17,6 +17,11 @@ module Tina4
     # query (?limit=1000000).
     MAX_PER_PAGE = 100
 
+    # The offset ceiling, 2^53-1: the largest integer every runtime in the
+    # family (JavaScript's Number included) holds exactly, inside PostgreSQL's
+    # bigint. A bigger offset is clamped to it rather than reaching the driver.
+    MAX_OFFSET = 9_007_199_254_740_991
+
     class << self
       # Track registered model classes
       def models
@@ -114,19 +119,27 @@ module Tina4
         # GET /api/{table} -- list all with pagination, filtering, sorting
         list_route = Tina4::Router.add("GET", "#{prefix}/#{table}", proc { |req, res|
           begin
-            per_page = (req.query["per_page"] || req.query["limit"] || 10).to_i
+            per_page = query_int(req.query["per_page"] || req.query["limit"], 10)
             # PAGE-DEC-01: cap an oversized ?per_page=/?limit= BEFORE it is used to
             # derive offset below, so the offset lines up with the size actually
             # used (a client can no longer request the whole table in one query).
-            per_page = [per_page, MAX_PER_PAGE].min
-            page     = (req.query["page"] || 1).to_i
+            # PAGE-DEC-01 completed (3.13.171): floor it at 1 as well, so ?limit=0
+            # can no longer bypass the cap (it read the whole table). A
+            # non-numeric value falls back to the default 10, as in Python.
+            per_page = [[per_page, MAX_PER_PAGE].min, 1].max
+            page     = query_int(req.query["page"], 1)
             # PAGE-DEC-01: clamp page < 1 -> page 1 BEFORE deriving offset, so
             # offset=(page-1)*per_page can never go negative (page=0/negative used
             # to hand PostgreSQL a negative OFFSET - a driver error - and silently
             # misbehave on SQLite, while the envelope reported page:0).
             page     = [page, 1].max
             limit    = per_page
-            offset   = req.query["offset"] ? req.query["offset"].to_i : (page - 1) * per_page
+            offset   = req.query["offset"] ? query_int(req.query["offset"], 0) : (page - 1) * per_page
+            # PAGE-DEC-01 completed: the offset is clamped to [0, MAX_OFFSET], so a
+            # negative ?offset= never reaches SQL (a hard error on PostgreSQL) and a
+            # huge one, or one derived from a huge ?page=, is clamped instead of
+            # overflowing the driver.
+            offset   = [[offset, 0].max, MAX_OFFSET].min
 
             # Filter support: ?filter[field]=value. ADR-0069: ANY bracket key is
             # captured and must resolve to a declared field (attribute or its
@@ -361,6 +374,13 @@ module Tina4
       alias_method :clear, :clear!
 
       private
+
+      # A query-string value as an Integer: a whole number (optional sign,
+      # surrounding spaces) or the default. "abc".to_i would be 0.
+      def query_int(value, default)
+        text = value.to_s.strip
+        text.match?(/\A[+-]?\d+\z/) ? text.to_i : default
+      end
 
       # CRUD-MASS-ASSIGNMENT: filter a write body down to writable columns
       # before it ever reaches `.new`/the setter loop. Only DECLARED fields
