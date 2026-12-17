@@ -39,6 +39,8 @@ require "tina4/dev"
 # lab's /tmp held ~55-59 `d<date>-<pid>-` entries per rspec process, growing
 # every run. See spec/support/spec_tmpdir.rb for the audit.
 require_relative "support/spec_tmpdir"
+# Before any spec can read Gem.path inside an unbundled block (see the file).
+require_relative "support/bundle_gem_path"
 SpecTmpdir.sandbox!            # BEFORE anything resolves a temp path
 at_exit { SpecTmpdir.reap }
 
