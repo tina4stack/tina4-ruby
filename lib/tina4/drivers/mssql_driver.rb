@@ -181,12 +181,18 @@ module Tina4
         @connection.execute("BEGIN TRANSACTION").do
       end
 
+      # COMMIT / ROLLBACK only when a transaction is open. SQL Server refuses a
+      # bare COMMIT with none ("no corresponding BEGIN TRANSACTION"), and the
+      # facade commits after every standalone (autocommitted) write, so that
+      # refusal landed in get_error and a warning after a write that succeeded.
+      # With nothing open this is a no-op, as it is for pymssql in the Python
+      # master and for every other Tina4 driver.
       def commit
-        @connection.execute("COMMIT").do
+        @connection.execute("IF @@TRANCOUNT > 0 COMMIT").do
       end
 
       def rollback
-        @connection.execute("ROLLBACK").do
+        @connection.execute("IF @@TRANCOUNT > 0 ROLLBACK").do
       end
 
       # v3.13.14 (#48): honour a schema-qualified name ("dbo.widget"); a bare
