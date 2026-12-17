@@ -257,6 +257,44 @@ RSpec.describe Tina4::Log do
     end
   end
 
+  # Keyword context (**extra). Declaring `levels_back:` made every event
+  # method take keywords, so bare keywords would otherwise raise "unknown
+  # keyword". They are context, merged into the context hash.
+  describe "keyword arguments as context" do
+    def first_entry
+      Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+      yield
+      JSON.parse(File.read(log_path).lines.first)
+    end
+
+    it "takes bare keywords as context" do
+      entry = first_entry { Tina4::Log.warning("msg", error: "x") }
+      expect(entry["context"]).to eq({ "error" => "x" })
+    end
+
+    it "merges keywords into an explicit context hash" do
+      entry = first_entry { Tina4::Log.info("msg", { "a" => 1 }, b: 2) }
+      expect(entry["context"]).to eq({ "a" => 1, "b" => 2 })
+    end
+
+    it "lets a keyword win over the same key in the context hash" do
+      entry = first_entry { Tina4::Log.error("msg", { "a" => 1 }, a: 2) }
+      expect(entry["context"]).to eq({ "a" => 2 })
+    end
+
+    it "never puts the levels_back keyword into context" do
+      entry = first_entry { Tina4::Log.info("msg", levels_back: 0, a: 1) }
+      expect(entry["context"]).to eq({ "a" => 1 })
+    end
+
+    it "works on every event method" do
+      Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir, level: "ALL")
+      %i[debug info warning error critical].each { |m| Tina4::Log.public_send(m, m.to_s, via: m.to_s) }
+      contexts = File.read(log_path).lines.map { |l| JSON.parse(l) }.to_h { |e| [e["message"], e["context"]] }
+      expect(contexts).to eq(%w[debug info warning error critical].to_h { |m| [m, { "via" => m }] })
+    end
+  end
+
   describe "stdout unbuffering (v3.13.14)" do
     it "sets $stdout.sync so docker logs sees output immediately" do
       original = $stdout.sync
