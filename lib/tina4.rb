@@ -29,6 +29,7 @@ require_relative "tina4/database"
 require_relative "tina4/database_result"
 require_relative "tina4/graph"
 require_relative "tina4/point"
+require_relative "tina4/foreign_key_index"
 require_relative "tina4/field_types"
 require_relative "tina4/model_collection"
 require_relative "tina4/orm"
@@ -625,6 +626,12 @@ module Tina4
       # listens. The dispatcher's rate_limit stage then counts each request
       # before CORS preflight, route matching and the auth gate.
       Tina4::RateLimitPolicy.load!
+
+      # CORS: the six TINA4_CORS_* settings are resolved once, here, after .env:
+      # a value that cannot work - '*' with credentials included - raises
+      # Tina4::CorsConfigError naming it and stops the boot (ADR-0048). The
+      # policy is applied to every response by the dispatch pipeline.
+      Tina4::CorsMiddleware.config = Tina4::CorsPolicy.resolve
 
       # Auto-attach CSRF protection when TINA4_CSRF is enabled (OFF by default).
       # Mirrors the Python master's attach_csrf_from_env -- the env flag is the

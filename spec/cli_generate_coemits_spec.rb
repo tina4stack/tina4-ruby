@@ -129,6 +129,22 @@ RSpec.describe "CLI generators co-emit a real green spec" do
     ["crud", [],
      ["generate", "crud", "Trinket", "--fields", "name:string,qty:int"],
      "spec/trinket_spec.rb"],
+    # A reserved-word model: the class file is src/orm/order.rb, the table
+    # orders. The model spec used to require ../src/orm/orders and fail to load.
+    ["model_reserved_word", [],
+     ["generate", "model", "Order", "--fields", "total:float"],
+     "spec/orders_model_spec.rb"],
+    # ADR-0122: a plain fk needs no parent table; an opted-in one does, so the
+    # co-emitted spec creates the referenced model's table first.
+    ["model_fk", [],
+     ["generate", "model", "Book", "--fields", "title:string,author_id:fk:Author"],
+     "spec/book_model_spec.rb"],
+    ["model_fk_constraint", [["generate", "model", "Author"]],
+     ["generate", "model", "Book", "--fields", "title:string,author_id:fk:Author:cascade"],
+     "spec/book_model_spec.rb"],
+    ["crud_fk_constraint", [["generate", "model", "Author"]],
+     ["generate", "crud", "Book", "--fields", "name:string,author_id:fk:Author:set_null"],
+     "spec/book_spec.rb"],
   ].freeze
 
   CASES.each do |id, pre_commands, generate_command, spec_rel|
