@@ -222,7 +222,7 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
       "TINA4_DATABASE_CONNECT_TIMEOUT" => nil, "TINA4_ENV_FILE" => nil,
       # The child runs outside the suite's bundle; CI installs the database
       # drivers into the bundle path, so hand the child the same gem path.
-      "GEM_PATH" => Gem.path.join(File::PATH_SEPARATOR)
+      "GEM_PATH" => BundleGemPath.value
     ).merge(env)
   end
 

@@ -1138,7 +1138,7 @@ Tina4.cache_delete(key)                     # KV delete (parity with Python cach
 #   TINA4_CACHE_DIR      directory for the file backend (default: data/cache)
 ```
 
-The response/KV cache supports seven backends, selected by `TINA4_CACHE_BACKEND`. **Graceful fallback**: if a configured backend's driver is missing or the service/credentials are unreachable or wrong, the cache logs a warning and falls back to the **file** backend — a real persistent cache, never a silent no-op.
+The response/KV cache supports seven backends, selected by `TINA4_CACHE_BACKEND`. **Graceful fallback**: if a configured backend's driver is missing or the service/credentials are unreachable or wrong, the cache logs a warning and falls back to the **file** backend — a real persistent cache, never a silent no-op. A backend that fails after that (Redis/Valkey today) still fails open per operation, and logs `Cache <op> failed; serving fail-open (backend error swallowed)` for get, set, delete, clear or stats: at most one line per operation a minute, the next one saying how many were held back (`warn_interval`, ADR-0024).
 
 ### Container — Dependency injection
 
