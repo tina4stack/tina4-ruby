@@ -26,8 +26,10 @@ require "spec_helper"
 require "json"
 require "net/http"
 require "open3"
+require "securerandom"
 require "socket"
 require "tmpdir"
+require "uri"
 require_relative "support/shutdown_probe"
 require "tina4/cli"
 
@@ -144,6 +146,15 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
       if ENV["TEST_BLOCKING_MW"] == "1"
         Tina4::Middleware.use(HealthContractBlocker)
         Tina4::Middleware.use(HealthContractRecorder)
+      end
+
+      # An in-flight request for the drain case. WALL-CLOCK bounded, not one
+      # sleep: a signal can end a blocking sleep early and fake a drain.
+      Tina4::Router.get("/slow") do |request, response|
+        record_hit("slow", request)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + Float(ENV.fetch("TEST_SLOW_SECONDS", "4"))
+        sleep(0.02) while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+        response.call("drained")
       end
 
       Tina4::Router.get("/register-more") do |_request, response|
@@ -598,6 +609,89 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
     end
   end
 
+  # ── readiness-during-shutdown ───────────────────────────────────────────
+
+  # One HTTP/1.1 request on an open socket; the head may be held back.
+  def send_head(socket, path, finish: true)
+    socket.write("GET #{path} HTTP/1.1\r\nHost: 127.0.0.1\r\n#{finish ? "\r\n" : ''}")
+  end
+
+  # [status, headers (lower-case names), body] read off +socket+, by Content-Length.
+  def read_answer(socket)
+    head = +""
+    head << socket.readpartial(1) until head.end_with?("\r\n\r\n")
+    lines = head.split("\r\n")
+    headers = lines.drop(1).to_h { |line| line.split(":", 2).then { |k, v| [k.downcase, v.to_s.strip] } }
+    [lines.first.split(" ")[1].to_i, headers, socket.read(headers.fetch("content-length").to_i)]
+  end
+
+  def wait_for(what, timeout: 10)
+    deadline = monotonic + timeout
+    sleep 0.05 until yield || monotonic >= deadline
+    expect(yield).to be(true), "timed out waiting for #{what}"
+  end
+
+  def refused?(port)
+    TCPSocket.new("127.0.0.1", port).close
+    false
+  rescue Errno::ECONNREFUSED
+    true
+  end
+
+  describe "readiness-during-shutdown" do
+    before { skip(ProcessGroup::POSIX_SIGNALS) unless ProcessGroup.signals_deliverable? }
+
+    it "readiness is not ready while shutdown drains" do
+      # ADR-0047 x ADR-0046 on a REAL signal: the moment graceful shutdown
+      # starts, readiness answers 503 with checks {} - the passing check is not
+      # run - while liveness stays 200 and an in-flight request still drains.
+      #
+      # Ruby's built-in server closes every IDLE keep-alive connection at
+      # QUIESCING (ADR-0047: no new request starts on one), so the only probe
+      # that can still ask is one whose request the server was already reading
+      # when the signal landed. Each probe connection is opened and used BEFORE
+      # the signal, then sends the head of its next request without the final
+      # CRLF, and completes it after the listener has closed.
+      server = serve("TEST_READY_MODES" => "pass", "TINA4_SHUTDOWN_TIMEOUT" => "20",
+                     "TEST_HITS_FILE" => hits_file)
+      probe = TCPSocket.new("127.0.0.1", server.port)
+      live = TCPSocket.new("127.0.0.1", server.port)
+      send_head(probe, "/__ready")
+      status, _headers, body = read_answer(probe)
+      expect([status, JSON.parse(body)["checks"].keys]).to eq([200, ["alpha"]])
+      send_head(live, "/health")
+      expect(read_answer(live)[0]).to eq(200)
+
+      slow = Thread.new { exchange(server.port, "GET", "/slow", timeout: 30) }
+      wait_for("the slow request to start") { hits.include?("slow /slow") }
+      send_head(probe, "/__ready", finish: false)
+      send_head(live, "/health", finish: false)
+      sleep 0.3 # both heads are being read: the connections are busy, not idle
+
+      server.signal("TERM")
+      wait_for("the listener to close") { refused?(server.port) }
+      expect(slow.alive?).to be(true), "the slow request finished before the probe could see the drain"
+
+      probe.write("\r\n")
+      status, _headers, body = read_answer(probe)
+      answer = JSON.parse(body)
+      expect(status).to eq(503), body
+      expect(answer.keys).to eq(fixture["readiness_body"]["keys"])
+      expect(answer["status"]).to eq("error")
+      expect(answer["checks"]).to eq({})
+
+      live.write("\r\n")
+      expect(read_answer(live)[0]).to eq(200), "a draining process is still alive"
+
+      drained = slow.value
+      expect([drained[0], drained[2]]).to eq([200, "drained"])
+      exit_status = server.wait_for_exit(30)
+      expect(exit_status&.exitstatus).to eq(0), server.log
+    ensure
+      [probe, live].each { |socket| socket&.close }
+    end
+  end
+
   # ── readiness-registry (the registry itself; no I/O to double) ──────────
 
   describe "readiness-registry" do
@@ -819,6 +913,43 @@ RSpec.describe "Health and readiness contract (ADR-0046)" do
       expect(recovered_at).not_to be_nil, "readiness never recovered after the database came back"
     ensure
       proxy&.close
+    end
+  end
+
+  # ── readiness-rate-limit ────────────────────────────────────────────────
+
+  describe "readiness-rate-limit" do
+    it "a degraded rate limit provider is not ready" do
+      # ADR-0046 decision D x ADR-0049: a SHARED rate-limit provider is an
+      # activated dependency. The outage is REAL: the lab Redis sits behind a
+      # TCP relay, and the relay is cut. The limiter fails open and reports
+      # degraded; the rate_limit check reads that flag with no network call of
+      # its own, so readiness withdraws the instance at once.
+      redis = ENV.fetch("TINA4_TEST_REDIS_URL", "")
+      skip("[needs:redis] TINA4_TEST_REDIS_URL is not set") if redis.empty?
+      uri = URI.parse(redis)
+      relay = HealthContractBlackholeProxy.new(uri.host, uri.port || 6379)
+      db = uri.path.to_s.delete("/")
+      server = serve("TINA4_RATE_LIMIT" => "1000", "TINA4_RATE_WINDOW" => "60",
+                     "TINA4_RATE_LIMIT_URL" => "redis://127.0.0.1:#{relay.port}/#{db.empty? ? 0 : db}" \
+                                               "?prefix=t46-#{SecureRandom.hex(4)}")
+      status, body, = ready(server.port)
+      expect(status).to eq(200), body.inspect
+      expect(body["checks"]["rate_limit"]["status"]).to eq("ok")
+      expect(exchange(server.port, "GET", "/a-page")[0]).to eq(200)
+
+      relay.close
+      sleep 0.2
+      expect(exchange(server.port, "GET", "/a-page")[0]).to eq(200), "the limiter fails open"
+      started = monotonic
+      status, body, raw = ready(server.port)
+      expect(monotonic - started).to be < 1.0, "the rate_limit check made a network call"
+      expect(status).to eq(503), raw
+      expect(body["checks"]["rate_limit"]["status"]).to eq("error")
+      expect(raw).not_to include(relay.port.to_s)
+      expect(exchange(server.port, "GET", "/health")[0]).to eq(200)
+    ensure
+      relay&.close
     end
   end
 

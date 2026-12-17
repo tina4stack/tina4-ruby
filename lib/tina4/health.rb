@@ -71,8 +71,13 @@ module Tina4
       end
 
       # [http_status, body]: 200 when every check passed (or none exist), else 503.
+      #
+      # A draining instance is not ready, whatever its checks would say: from
+      # the moment graceful shutdown begins (ADR-0047) the orchestrator must
+      # stop sending it traffic while in-flight requests finish. Its checks are
+      # not run, so the answer is 503 with checks {}. Liveness is untouched.
       def readiness
-        ready, checks = Tina4::Readiness.run(current_timeout)
+        ready, checks = Tina4::Shutdown.shutting_down? ? [false, {}] : Tina4::Readiness.run(current_timeout)
         body = { status: ready ? "ok" : "error", uptime: uptime, framework: "tina4-ruby", checks: checks }
         body[:version] = Tina4::VERSION if Tina4::ErrorOverlay.is_debug_mode
         [ready ? 200 : 503, body]
