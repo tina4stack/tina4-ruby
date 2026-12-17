@@ -136,28 +136,11 @@ module Tina4
       end
       return nil if method.nil? || url.nil?
 
-      status = if response.respond_to?(:status_code)
-                 response.status_code
-               elsif response.respond_to?(:status)
-                 response.status
-               else
-                 200
-               end
-      content_type = if response.respond_to?(:content_type)
-                       response.content_type
-                     else
-                       "application/json"
-                     end
-      body = if response.respond_to?(:body)
-               response.body.to_s
-             else
-               response.to_s
-             end
-
       # This response came OUT of the cache; re-storing it would also overwrite
       # its X-Cache: HIT header with MISS.
       return nil if header_value(response, "X-Cache") == "HIT"
 
+      status, content_type, body = response_parts(response)
       stored_ttl = internal_store(method, url, status.to_i, content_type.to_s, body, request: request, response: response)
       # X-Cache: MISS only when the response was stored, with the lifetime it
       # was stored for (the TTL cut to the response's own freshness lifetime).
@@ -414,6 +397,18 @@ module Tina4
 
     def present?(value)
       !(value.nil? || value == false || value == "")
+    end
+
+    # The status, content type and body after_cache stores, read off whatever
+    # response object the pipeline hands it.
+    def response_parts(response)
+      status = if response.respond_to?(:status_code) then response.status_code
+               elsif response.respond_to?(:status) then response.status
+               else 200
+               end
+      content_type = response.respond_to?(:content_type) ? response.content_type : "application/json"
+      body = response.respond_to?(:body) ? response.body.to_s : response.to_s
+      [status, content_type, body]
     end
 
     # Stamp X-Cache / X-Cache-TTL on a response. `state` is "HIT" or "MISS";
