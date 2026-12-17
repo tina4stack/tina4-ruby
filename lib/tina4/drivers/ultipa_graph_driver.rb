@@ -100,10 +100,17 @@ module Tina4
         params = {}
         properties.each { |key, value| params["p_#{key}"] = value }
         params["id"] = node_id
-        gql = "MATCH (n) WHERE id(n) = $id SET #{sets} " \
-              "RETURN id(n) AS id, labels(n) AS labels, properties(n) AS props"
+        # RETURN n, not properties(n): Ultipa 6.3 refuses a SET of two or more keys
+        # the node lacks when the same statement returns properties(n) - a "write
+        # conflict" with no other writer.
+        gql = "MATCH (n) WHERE id(n) = $id SET #{sets} RETURN n"
         rows = run(gql, params: params, read_only: false).dicts
-        node_from_row(rows[0])
+        node = rows[0] && rows[0]["n"]
+        return nil unless node
+
+        Tina4::GraphNode.new(
+          id: node["id"], labels: node["labels"], properties: node["properties"] || {},
+        )
       end
 
       def delete_node(node_id)
