@@ -8,6 +8,27 @@ https://tina4.com/ruby/36-releases
 
 ## Unreleased (3.13.171)
 
+### Breaking: rate limiting settled (ADR-0049)
+
+The limiter stays off by default, as it was in Ruby; once on, it is one token bucket in the dispatcher, and what it accepts changed.
+
+- **The dispatcher counts every request itself once `TINA4_RATE_LIMIT` turns limiting on.** `Tina4::DefaultRateLimiter` is no longer registered as global middleware: the rate-limit stage runs before CORS preflight, route matching and the auth gate. Health and readiness probes (exact paths only) and a valid CORS preflight (an `Origin` and an `Access-Control-Request-Method`) are never counted; a bare `OPTIONS`, `HEAD`, a 404, a static file and a failed sign-in are. `Tina4::DefaultRateLimiter.attach_from_env` still reads the policy and returns whether limiting is on, but registers nothing. Migrate: drop any `Tina4::Middleware.use(Tina4::DefaultRateLimiter)` of your own; it no longer adds anything.
+- **A token bucket replaces the sliding window.** The limit is the burst and tokens come back at limit/window a second, so a client that used its quota gets one request back every window/limit seconds instead of all of them at the end of the window. A refused request takes no token. The clock is monotonic.
+- **The limit, once on, defaults to 240, not 100.** `TINA4_RATE_LIMIT=true` (or `on`, `yes`) turns it on at 240 per 60 seconds; a positive whole number is still the limit. `TINA4_RATE_WINDOW` accepts decimals (`0.5`) and is checked even while the limiter is off. `Tina4::RateLimiter.new` with no numbers now follows the global policy (240 when `TINA4_RATE_LIMIT` is unset). Migrate: set `TINA4_RATE_LIMIT=100` to keep the old number.
+- **`X-RateLimit-Reset` is the Unix time the bucket is full again** on every response (it was now + window when allowed and the oldest request + window when refused). `RateLimiterMiddleware.check(ip)` reported `reset` as a number of seconds; it is now that Unix time too. Migrate: a client that slept for `X-RateLimit-Reset` seconds sleeps for `X-RateLimit-Reset - now`, or uses `Retry-After`.
+- **The 429 body is `{"error":"Too Many Requests","status":429,"retry_after":N}`** (it had no `status`) with `Retry-After: N`, `Cache-Control: no-store`, `Content-Type: application/json`, the rate fields, CORS for an allowed origin and the security headers; `HEAD` gets no body.
+- **The rate fields are framework-owned.** While limiting is on, `X-RateLimit-Limit`, `-Remaining` and `-Reset` are written last; a route that sets them does not change what goes on the wire.
+- **`RateLimiterMiddleware` uses the global buckets and never counts one request twice.** Attached to a route it used to keep its own count after the auth gate. `RateLimiterMiddleware.check(ip)` and `RateLimiter.new.check(ip)` take a token from the global bucket. Migrate: for a route's own numbers use `Tina4::RateLimiter.new(limit: 10, window: 60)` (`check(ip)`, `apply(ip, response)`, `before_rate_limit`), which keeps its own buckets with the same algorithm. `Tina4::RateLimiter.hit` and `.sweep` (the sliding-window internals) are gone.
+- **`TINA4_TRUSTED_PROXIES` is validated at boot.** A malformed entry (an empty member, a port, brackets, a zone id, a hostname, a zero-padded octet, a bad prefix, or a value mixing the comma and JSON forms) stopped being skipped with a log line: the boot now stops with a `Tina4::RateLimitConfigError` naming it, whether or not limiting is on. Changed after boot, an invalid value trusts no proxy and is logged once. Migrate: fix the entry. A JSON array (`["10.0.0.0/8", "fd00::/8"]`) is accepted too, and `10.0.0.5/8` still means `10.0.0.0/8`.
+- **`request.ip` ignores a malformed `X-Forwarded-For` from a trusted proxy as a whole** and uses the proxy's own address; when every hop is a trusted proxy the leftmost one is the client, a single valid `X-Real-IP` is used only when there is no `X-Forwarded-For`, and every address is canonical (IPv6 compressed lower case, IPv4-mapped unmapped). Before, the malformed text itself could become the client address. A request with no socket peer has `request.ip == ""` (it was `"127.0.0.1"`), and is limited as `ip:unknown`.
+- **New `TINA4_RATE_LIMIT_URL`**: `memory://` (default) or `redis://` / `valkey://` (`[[user]:password@]host[:port][/db][?prefix=name]`) to share one quota between workers through one atomic Lua script, over the framework's own RESP client (no gem). With limiting on, `memory://` and `WEB_CONCURRENCY` above 1 stops the boot, and so does a Redis that does not answer. An outage after boot lets requests through with no rate fields, logs one error a minute and sets `Tina4::RateLimiter.degraded?` until Redis answers again; it never falls back to process memory. Errors never show the URL's password.
+
+### A public form page stores no session (ADR-0119)
+
+- `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. The CSRF middleware refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
+- A response carrying a cookie-bound token is sent `Cache-Control: no-store`, replacing any `Cache-Control` the route set, and `ResponseCache` never stores it.
+- Upgrading: forms rendered before the upgrade keep working (their session was stored and lives until it expires). During a rolling upgrade, an anonymous form rendered by 3.13.171 and posted to an older instance is refused with 403.
+
 ### Response types (ADR-0050): one buffered response, strict JSON, explicit types
 
 A handler now builds one response object; nothing reaches the socket until the after-middleware has run. These change what your routes send, so read the migration lines.
@@ -43,11 +64,34 @@ A handler now builds one response object; nothing reaches the socket until the a
 - **Uptime** stays monotonic and now starts when the server boots, once per server.
 - **Docker images carry a `HEALTHCHECK`** on `/health`, using the image's own Ruby (no curl or wget), in the base image and in the Dockerfile `tina4ruby init` writes. Migration: `docker ps` now shows a health status; plain `docker run` does not restart an unhealthy container (Swarm and Kubernetes act on it, and Kubernetes uses its own probes: `/health` for liveness, `/ready` for readiness).
 
+### Breaking: a bad shutdown timeout stops the boot (ADR-0047)
+
+- **`TINA4_SHUTDOWN_TIMEOUT` must be a positive number of seconds.** `0`, a negative number, or anything that is not a plain decimal (`abc`, `30s`, `1e3`, `1_000`, `Infinity`) now stops the boot with a message naming the variable, on the built-in server and under Puma. It used to log a warning and drain for 30 seconds. Migrate: set a positive number (fractions are fine, `7.5`), or remove the variable for the 30-second default.
+- **`TINA4_SHUTDOWN_TIMEOUT=0` no longer means close immediately.** Ruby honoured an explicit `0` as "drop every in-flight request on the first signal"; it is now a boot error like any other non-positive value. Migrate: use a small positive budget such as `0.5` if you want a near-immediate stop.
+- **The timeout is the whole shutdown budget, split in two.** In-flight requests drain for `timeout - reserve`; the hooks, the database close and the final log flush then get a guaranteed reserve of `min(5s, timeout / 4)`, so a slow request can no longer eat the cleanup time. With the default 30s, requests drain for 25s. Puma's `force_shutdown_after` is now the drain (it was the whole timeout), and Tina4's cleanup runs inside the reserve after Puma returns.
+
+### Added
+
+- **`Tina4.on_shutdown { ... }`** (or `Tina4.on_shutdown(callable)`) runs a block when the process shuts down gracefully. Hooks run once, newest first, before Tina4 closes its own resources, so the database is still open; one that raises is logged and the next still runs, and one still running when the budget ends is abandoned. It returns a handle whose `remove` takes the registration back, and registering once shutdown has started raises. `Tina4.shutting_down?` says whether it has started. Both work on the built-in server and under Puma.
+- Shutdown logs the same events in all four frameworks: `shutdown_started`, `shutdown_timeout` (the drain deadline cut work off), `shutdown_resource_error` and `shutdown_completed outcome=drained|forced`.
+
 ### Fixed
 
 - PostgreSQL stores binary bytes with NUL bytes through a bound parameter. An ASCII-8BIT String (or one that is not valid in its encoding) bound through `execute` or an ORM save raised `ArgumentError: string contains null byte`; it now goes to the server as a binary `bytea` parameter, the way the Python master sends `bytes`, and comes back as the same ASCII-8BIT bytes. Text still binds as text.
 - MSSQL reads a `VARBINARY(MAX)`, `NVARCHAR(MAX)` or other (MAX) value whole. FreeTDS cut every such value to its first 4096 bytes without an error; the driver now sets `TEXTSIZE` to the maximum on connect, as pymssql does. MSSQL binds an invalid-UTF-8 String as bytes too.
 - `ORM#load("filter", params)` works on Firebird and MSSQL. It appended a literal `LIMIT 1`, a syntax error on both.
+
+### Added
+
+- **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends
+  no header, as before. `require-corp`, `credentialless` or `unsafe-none` is sent as written on
+  every response the security headers reach (routed, static, 404); with `TINA4_COOP=same-origin`
+  that makes the page cross-origin isolated, which `SharedArrayBuffer` and WASM threads need.
+  Any other value sends no header and logs one warning naming it. Proven by `spec/coep_contract_spec.rb` on a
+  real server.
+- **`ormcollection_contract.json` (ADR-0064).** The shared fixture ADR-0064 owed now drives
+  `spec/ormcollection_contract_spec.rb` against a real SQLite file and real PostgreSQL. No behaviour change: all
+  four frameworks already agreed on every call.
 
 ### Changed
 

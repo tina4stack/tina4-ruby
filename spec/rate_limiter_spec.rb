@@ -11,7 +11,14 @@ require "spec_helper"
 RSpec.describe Tina4::RateLimiter do
   let(:limiter) { Tina4::RateLimiter.new(limit: 5, window: 10) }
 
-  after { limiter.reset }
+  # The global limiter reads the policy the process loaded; start each example
+  # from the environment, not from whatever an earlier spec booted.
+  before { Tina4::RateLimitPolicy.reset! }
+
+  after do
+    limiter.reset
+    Tina4::RateLimitPolicy.reset!
+  end
 
   describe "#check" do
     it "allows requests under the limit" do
@@ -140,8 +147,9 @@ RSpec.describe Tina4::RateLimiter do
     end
 
     it "uses defaults when env vars not set" do
+      # ADR-0049: off by default; when switched on the default is 240 per 60s.
       l = Tina4::RateLimiter.new
-      expect(l.limit).to eq(100)
+      expect(l.limit).to eq(240)
       expect(l.window).to eq(60)
     end
   end

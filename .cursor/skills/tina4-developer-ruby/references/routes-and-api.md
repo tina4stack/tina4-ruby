@@ -58,9 +58,12 @@ there is no `HTTP_INTERNAL_SERVER_ERROR`.
 The framework infers what you want. Inside a handler, either **return** a value or **call** a
 `response.*` method:
 
-- Return a **Hash/Array** → JSON response (`Content-Type: application/json`)
-- Return a **String** → HTML if it starts with `<`, otherwise plain text
-- Return an **Integer** → status code only
+- Return a **Hash**, an **Array**, an ORM model or a `DatabaseResult` → strict JSON
+  (`Content-Type: application/json`). The type decides, never the content (ADR-0050)
+- Return a **String** → `text/plain; charset=utf-8`, even when it starts with `<`. Use
+  `response.html(...)` or `response.render(...)` for markup
+- Return an **Integer**, a **Float**, `true` or `false` → a JSON value (`404` is the body, never a status)
+- Return `nil` → the response as the handler left it, or 204 when it never touched it
 - `response.json(data, status = 200)` → JSON (serialises ORM models, Arrays of models, and
   `DatabaseResult` automatically)
 - `response.text(content, status = 200)` → `text/plain`
@@ -105,8 +108,18 @@ match everything). A bare `*` or `*path` segment is a catch-all: `request.params
 
 Cross-cutting concerns (auth, logging) come in two Ruby forms.
 
-**Class-based (global)** — define static `before_*` / `after_*` methods returning
-`[request, response]`; halt by returning a response with a 4xx status or a literal `false`:
+**Class-based (global)** — define static `before_*` / `after_*` methods. What each returns decides
+what happens next (ADR-0045):
+
+- `before_*`: return a `Tina4::Response` to answer and stop (any status, so a redirect works too),
+  `false` to refuse with a 403, or `nil` to continue. `[request, response]` also continues, but it
+  does not swap objects: change the request and response in place. A response left at 400 or more
+  after the hook stops the chain. Anything else is a logged 500.
+- `after_*`: change the response in place and return `nil`, or return a `Tina4::Response` to
+  replace it. Returning `[request, response]`, `false` or anything else is a logged 500. Every
+  `after_*` runs, whatever an earlier one returned.
+
+A Ruby method returns its last expression, so end every hook with `nil` on purpose.
 
 ```ruby
 # src/middleware/auth_check.rb
@@ -117,9 +130,14 @@ class AuthCheck
     # page with {{ form_token() }}). Checking only that the header is present,
     # or gating on valid_token alone, lets either through.
     auth = Tina4::Auth.authenticate_request(request.headers)
-    return [request, response.json({ error: "Unauthorized" }, 401)] unless auth
+    return response.json({ error: "Unauthorized" }, 401) unless auth   # a Response answers and stops
     request.user = auth
-    [request, response]
+    nil                                                                 # nil continues
+  end
+
+  def self.after_stamp(request, response)
+    response.header("X-Served-By", "tina4")
+    nil                                                                 # keep the response
   end
 end
 
@@ -232,30 +250,44 @@ your forms submit without any CSRF check.
 Built-in. CORS is **deny by default** (ADR-0018), in development too: with `TINA4_CORS_ORIGINS` unset no
 `Access-Control-Allow-Origin` is sent and the browser blocks cross-origin calls. List the origins you
 allow, e.g. `TINA4_CORS_ORIGINS=http://localhost:5173,https://app.example.com` (`*` allows any, and is
-then never paired with credentials). Same-origin requests need nothing. Or add headers per response:
-`response.add_cors_headers(origin: "https://app.example.com", credentials: true)`.
+then never paired with credentials). Same-origin requests need nothing. There is no per-response
+helper: `response.add_cors_headers` was removed with ADR-0050, so CORS always comes from the
+middleware and `TINA4_CORS_ORIGINS`.
 
 ## Rate Limiting
 
-Built-in, and switched on by setting `TINA4_RATE_LIMIT`: `Tina4.initialize!` then attaches the
-global limiter, no code needed. `TINA4_RATE_LIMIT=100` allows 100 requests per window per client
-address, and `TINA4_RATE_WINDOW` sets the window in seconds (default 60). The policy is read once,
-at boot.
+Built-in and off by default (ADR-0049). `TINA4_RATE_LIMIT=true` turns it on at 240 requests per
+60 seconds per client address; a number sets the limit (`TINA4_RATE_LIMIT=100`), and
+`TINA4_RATE_WINDOW` sets the window in seconds (default 60, decimals allowed). `Tina4.initialize!`
+reads the policy once, at boot; no code is needed.
 
-- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches limiting off, including any
-  `RateLimiterMiddleware` you attached, and says so once in the log.
-- Any other value that is not a positive whole number stops the boot with a
-  `Tina4::RateLimitConfigError` naming the setting.
-- The global limiter counts every request before route matching and before the auth gate, so a 404
-  and a failed sign-in count too. To slow down sign-in guessing, rely on this global limiter
-  (`TINA4_RATE_LIMIT`): a `Tina4::RateLimiterMiddleware` attached to one route
-  (`middleware: [Tina4::RateLimiterMiddleware]`) gives that route its own count, after the auth gate,
-  and never sees a refused token.
-- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`)
-  are never counted.
-- The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
-  Behind a proxy or load balancer, list it there, or every client shares one limit.
-- `Tina4::RateLimiter` (in `lib/tina4/rate_limiter.rb`): `RateLimiter#check(ip)` performs the check.
-  Addresses whose window has passed are swept once a window.
-- Known limitation until Feature 35 (ADR-0049): counts are kept per process, so each Puma cluster
-  worker counts on its own.
+- It is a token bucket: the limit is the burst, and tokens come back at limit/window a second. A
+  refused request takes no token.
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`, or unset) leaves it off; `false`/`off` also stand
+  down any `Tina4::RateLimiterMiddleware` you attached, and say so once in the log.
+- A value that cannot work stops the boot with a `Tina4::RateLimitConfigError` naming the setting:
+  the limit, the window, `TINA4_RATE_LIMIT_URL` and `TINA4_TRUSTED_PROXIES` are all checked.
+- One process counts in memory (`TINA4_RATE_LIMIT_URL=memory://`, the default). Several workers
+  share one quota through Redis or Valkey:
+  `TINA4_RATE_LIMIT_URL=redis://:password@redis:6379/0?prefix=my-app`. Limiting on with
+  `memory://` and `WEB_CONCURRENCY` above 1 stops the boot, because each worker would count on its
+  own. If Redis stops answering, requests are let through, one error is logged a minute, and
+  `Tina4::RateLimiter.degraded?` reports it until Redis is back.
+- Every request counts before route matching and before the auth gate, so a 404 and a failed
+  sign-in count too. To slow down sign-in guessing, rely on this global limiter: a
+  `Tina4::RateLimiterMiddleware` attached to a route (`middleware: [Tina4::RateLimiterMiddleware]`)
+  uses the same buckets and never counts a request twice.
+- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`,
+  `TINA4_READINESS_PATH` or `/__ready`, `/ready`, exact paths only) and a CORS preflight are never
+  counted.
+- The client address is `request.ip`, which honours `X-Forwarded-For` only from proxies listed in
+  `TINA4_TRUSTED_PROXIES` (exact addresses or CIDR ranges, as a comma list or a JSON array). A
+  malformed forwarded chain is ignored and the proxy's own address is used. Behind a proxy or load
+  balancer, list it there, or every client shares one limit.
+- Every allowed response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+  `X-RateLimit-Reset` (the Unix time the bucket is full again); a route cannot overwrite them. A
+  refusal is a 429 with `Retry-After`, `Cache-Control: no-store` and the body
+  `{"error":"Too Many Requests","status":429,"retry_after":17}`.
+- `Tina4::RateLimiter.new(limit: 10, window: 60)` is a route's own limit with its own buckets, on
+  top of the global one: `limiter.check(ip)` takes one token and returns
+  `{ allowed:, limit:, remaining:, reset:, retry_after:, window: }`.

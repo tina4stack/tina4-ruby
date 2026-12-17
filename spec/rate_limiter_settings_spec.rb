@@ -6,19 +6,20 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # The rate limiter's switch, its settings, what it counts, and its size. The
-# rules, the same in tina4-python, tina4-php and tina4-nodejs (where the limiter
-# is already on by default):
+# rules, the same in tina4-python, tina4-php and tina4-nodejs (ADR-0049: off by
+# default in all four; the full contract is spec/rate_limit_contract_spec.rb):
 #
 # * Setting TINA4_RATE_LIMIT alone switches the limiter on at boot; unset or
 #   empty means off. false, 0, no or off switches every limiter that reads it
 #   off, logged once (ADR-0101's off list).
-# * A limit or window that is not a positive whole number stops the boot with a
-#   message naming the setting. The policy is read once, at boot.
+# * A limit or window that cannot work stops the boot with a message naming the
+#   setting. The policy is read once, at boot.
 # * Health and readiness probes are never counted; every other request is,
 #   before route matching (a 404 counts) and before the auth gate (a failed
-#   sign-in counts). A route's own limiter runs after the gate.
-# * Addresses whose window has passed are swept once a window, and a flood of
-#   other addresses never resets a client's count.
+#   sign-in counts). RateLimiterMiddleware on a route shares the global
+#   buckets and never counts a request twice.
+# * Buckets that have refilled are swept once a window, and a flood of other
+#   addresses never resets a client's count.
 #
 # Real requests through Tina4::TestClient after a real Tina4.initialize! in a
 # child process. No doubles.
@@ -183,7 +184,7 @@ RSpec.describe "Rate limiter settings" do
     expect(result).to eq({ "POST /rl170/orders" => { "401" => 5, "429" => 3 } }), output
   end
 
-  it "a route limiter counts once per request that passes auth" do
+  it "a route limiter shares the global buckets and counts a request once" do
     ENV["TINA4_RATE_LIMIT"] = "5"
     Tina4::Router.clear!
     Tina4::Router.post("/rl170/orders", middleware: [Tina4::RateLimiterMiddleware]) { |_q, s| s.json({ ok: true }) }

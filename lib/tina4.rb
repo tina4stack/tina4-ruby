@@ -14,6 +14,8 @@ require_relative "tina4/debug"  # backward compat alias
 require_relative "tina4/env"
 require_relative "tina4/port_probe" # bind-only free-port probe (find_available_port)
 require_relative "tina4/csp"  # per-response CSP nonce (ADR-0088) — before response
+require_relative "tina4/coep" # opt-in Cross-Origin-Embedder-Policy (ADR-0097)
+require_relative "tina4/csrf_cookie"  # signed CSRF cookie for anonymous form tokens (ADR-0119)
 require_relative "tina4/sqlite_path_resolver"
 require_relative "tina4/row_symbolizer"
 require_relative "tina4/router"
@@ -267,41 +269,119 @@ module Tina4
     Tina4::Env.is_truthy(value)
   end
 
+  # TINA4_TRUSTED_PROXIES holds an entry that cannot work (ADR-0049).
+  class TrustedProxyConfigError < ArgumentError; end
+
   # Parsed TINA4_TRUSTED_PROXIES, cached on the raw env string so a change is
   # picked up but the parse does not run per request. [raw_value, networks]
   @trusted_proxy_cache = [nil, [].freeze]
 
+  # Parse TINA4_TRUSTED_PROXIES. Raises Tina4::TrustedProxyConfigError.
+  #
+  # A comma list ("10.0.0.0/8, 192.168.1.5, ::1, fd00::/8") or a JSON array of
+  # strings. Empty or unset means trust NOTHING, the secure default. Every
+  # entry must be an exact address or a CIDR range: an empty member, a port,
+  # brackets, a zone id, a hostname, a zero-padded octet, an out-of-range
+  # prefix or a value mixing the two forms stops the boot (ADR-0049 supersedes
+  # ADR-0019's skip-and-log), because a silently skipped entry leaves a real
+  # proxy untrusted and looks like the whole site over-limiting. A CIDR with
+  # host bits set names its network: 10.0.0.5/8 is 10.0.0.0/8.
+  def self.parse_trusted_proxies(raw)
+    text = raw.to_s.strip
+    return [].freeze if text.empty?
+
+    entries = if text.start_with?("[")
+                parsed = begin
+                  JSON.parse(text)
+                rescue JSON::ParserError
+                  nil
+                end
+                unless parsed.is_a?(Array) && parsed.all? { |entry| entry.is_a?(String) }
+                  raise TrustedProxyConfigError,
+                        "TINA4_TRUSTED_PROXIES=#{raw.inspect} is not valid: a list must be a JSON array of " \
+                        'address or CIDR strings, e.g. ["10.0.0.0/8", "fd00::/8"].'
+                end
+                parsed
+              else
+                text.split(",", -1).map(&:strip)
+              end
+    entries.map do |entry|
+      proxy_network(entry) || raise(
+        TrustedProxyConfigError,
+        "TINA4_TRUSTED_PROXIES=#{raw.inspect} is not valid: #{entry.inspect} is not an IP address or CIDR " \
+        "range. Use exact addresses or networks, e.g. 10.0.0.0/8, 192.168.1.5, fd00::/8 (no ports, " \
+        "brackets, zone ids or empty entries)."
+      )
+    end.freeze
+  end
+
+  # One trusted-proxy entry as a network (IPAddr), or nil when it is malformed.
+  def self.proxy_network(entry)
+    return nil if entry.empty? || entry.include?("%")
+
+    head, slash, prefix = entry.partition("/")
+    address = strict_ip(head)
+    return nil if address.nil?
+    return address.mask(address.ipv4? ? 32 : 128) if slash.empty?
+    return nil unless prefix.match?(/\A[0-9]+\z/) && prefix.to_i <= (address.ipv4? ? 32 : 128)
+
+    address.mask(prefix.to_i)
+  end
+
+  # Exactly one IP address as an IPAddr, or nil (ADR-0049). For configuration
+  # and forwarded headers: no brackets, ports, zone ids, prefixes, hostnames,
+  # surrounding blanks or zero-padded octets. IPv4-mapped IPv6 is unmapped.
+  def self.strict_ip(value)
+    text = value.to_s
+    return nil if text.empty? || text != text.strip || text.match?(%r{[\[\]%/]})
+
+    unmapped(IPAddr.new(text))
+  rescue IPAddr::Error, ArgumentError
+    nil
+  end
+
+  # An IPv4-mapped IPv6 address as its IPv4 form, so one client has one key.
+  def self.unmapped(address)
+    address.ipv6? && address.ipv4_mapped? ? address.native : address
+  end
+
+  # A SOCKET PEER as an IPAddr, or nil. The transport's own peer address is
+  # read leniently (the "[::1]" bracket form, a zone id); configuration and
+  # forwarded headers go through strict_ip, which refuses both.
+  def self.peer_ip(value)
+    text = normalise_ip(value)
+    return nil if text.empty? || text.include?("/")
+
+    unmapped(IPAddr.new(text))
+  rescue IPAddr::Error, ArgumentError
+    nil
+  end
+
+  # The canonical text of an address: IPv6 compressed lower case, IPv4-mapped
+  # unmapped, so "2001:DB8:0:0:0:0:0:1" and "2001:db8::1" are one client.
+  def self.canonical_ip(value)
+    peer_ip(value)&.to_s || ""
+  end
+
   # The configured trusted-proxy networks, from TINA4_TRUSTED_PROXIES.
   #
-  # Comma-separated exact addresses and/or CIDR ranges, IPv4 and IPv6:
-  # "10.0.0.0/8, 192.168.1.5, ::1, fd00::/8". Empty or unset means trust
-  # NOTHING, which is the secure default: X-Forwarded-For is then ignored
-  # entirely and the raw socket peer identifies the client. See ADR-0019.
+  # The boot validates the setting (an invalid one stops it); this is the
+  # per-request read, cached on the raw string. Should the environment change
+  # to an invalid value after boot, nothing is trusted - the safe reading -
+  # and that is logged once.
   def self.trusted_proxy_networks
     raw = ENV["TINA4_TRUSTED_PROXIES"].to_s
     cached_raw, cached_networks = @trusted_proxy_cache
     return cached_networks if raw == cached_raw
 
-    networks = []
-    raw.split(",").each do |entry|
-      entry = normalise_ip(entry)
-      next if entry.empty?
-
-      begin
-        networks << IPAddr.new(entry)
-      rescue IPAddr::Error, ArgumentError
-        # Loud, and exactly once per distinct config value (the cache below
-        # means this parse runs once). A silently-skipped entry would leave a
-        # real proxy untrusted, which looks like the app over-limiting every
-        # client - a very expensive typo to debug.
-        Tina4::Log.error(
-          "TINA4_TRUSTED_PROXIES: ignoring invalid entry '#{entry}' - " \
-          "expected an IP address or CIDR range, e.g. 10.0.0.0/8 or 192.168.1.5"
-        )
-      end
+    networks = begin
+      parse_trusted_proxies(raw)
+    rescue TrustedProxyConfigError => e
+      Tina4::Log.error("#{e.message} Trusting no proxy.")
+      [].freeze
     end
-    @trusted_proxy_cache = [raw, networks.freeze]
-    @trusted_proxy_cache[1]
+    @trusted_proxy_cache = [raw, networks]
+    networks
   end
 
   # Is this address a configured trusted proxy?
@@ -309,18 +389,42 @@ module Tina4
     networks = trusted_proxy_networks
     return false if networks.empty?
 
-    address = normalise_ip(address)
-    return false if address.empty?
+    parsed = peer_ip(address)
+    !parsed.nil? && networks.any? { |network| network.include?(parsed) }
+  end
 
-    begin
-      parsed = IPAddr.new(address)
-    rescue IPAddr::Error, ArgumentError
-      return false
+  # The canonical client address (ADR-0049), or "" when the peer is unknown.
+  # The ONE resolver behind Tina4::Request#ip and the rate limiter's key.
+  #
+  # X-Forwarded-For is set by whoever sends it, so it is consulted only when
+  # the raw socket peer is listed in TINA4_TRUSTED_PROXIES; otherwise the peer
+  # IS the client. From a trusted peer every comma member must be exactly one
+  # IP address: one malformed member (empty, a port, brackets, a zone id, a
+  # hostname) voids the whole chain and the peer is used, so a malformed value
+  # can never choose a rate-limit bucket. For a valid chain the RIGHTMOST hop
+  # that is not itself a trusted proxy wins (a client can prepend; the proxy
+  # appends); when every hop is trusted, the leftmost. With no X-Forwarded-For,
+  # one valid X-Real-IP is used.
+  def self.client_ip(peer, forwarded_for, real_ip)
+    peer_address = peer_ip(peer)
+    return "" if peer_address.nil?
+
+    networks = trusted_proxy_networks
+    return peer_address.to_s unless networks.any? { |network| network.include?(peer_address) }
+
+    forwarded = forwarded_for.to_s
+    unless forwarded.strip.empty?
+      hops = forwarded.split(",", -1).map { |member| strict_ip(member.strip) }
+      return peer_address.to_s if hops.any?(&:nil?)
+
+      client = hops.reverse.find { |hop| networks.none? { |network| network.include?(hop) } }
+      return (client || hops.first).to_s
     end
-    # A peer arriving as ::ffff:10.0.0.1 must match an allow-list entry of
-    # 10.0.0.0/8 - dual-stack listeners hand out the mapped form routinely.
-    parsed = parsed.native if parsed.ipv4_mapped?
-    networks.any? { |network| network.include?(parsed) }
+
+    real = real_ip.to_s.strip
+    return peer_address.to_s if real.empty?
+
+    (strict_ip(real) || peer_address).to_s
   end
 
   # Strip the decorations a peer address can arrive with: the "[::1]" bracket
@@ -514,13 +618,15 @@ module Tina4
       # Tina4::Auth::InsecureSecretError naming TINA4_SECRET.
       Tina4::Auth.require_boot_secret!
 
-      # Rate limiting: setting TINA4_RATE_LIMIT switches it on (100 requests per
-      # 60 s per client address unless it says otherwise); false, 0, no or off
-      # switches it off. The policy is read once, here: a value that cannot work
-      # raises RateLimitConfigError and stops the boot. It runs before route
-      # matching, so it is the first framework check a request meets - before
-      # CSRF and the auth gate.
-      Tina4::DefaultRateLimiter.attach_from_env
+      # Rate limiting (ADR-0049): off by default; TINA4_RATE_LIMIT=true turns
+      # it on at 240 requests per 60 s per client address, a number sets the
+      # limit. The policy is read and checked once, here - the limit, the
+      # window, TINA4_RATE_LIMIT_URL and TINA4_TRUSTED_PROXIES, the topology,
+      # and (when on) that a shared provider answers - so a value that cannot
+      # work raises RateLimitConfigError and stops the boot before anything
+      # listens. The dispatcher's rate_limit stage then counts each request
+      # before CORS preflight, route matching and the auth gate.
+      Tina4::RateLimitPolicy.load!
 
       # Auto-attach CSRF protection when TINA4_CSRF is enabled (OFF by default).
       # Mirrors the Python master's attach_csrf_from_env -- the env flag is the
@@ -740,26 +846,27 @@ module Tina4
 
     # Boot the production server (Puma) with Tina4's shutdown contract wired in.
     #
-    # Feature 9's OUTCOMES are the framework's contract whichever server owns
+    # Feature 39's OUTCOMES are the framework's contract whichever server owns
     # the socket; the MECHANISM differs per server. Puma already stops
     # accepting and drains in-flight requests properly, so that is CONFIGURED,
-    # not reimplemented:
+    # not reimplemented (ADR-0047):
     #
-    #   * TINA4_SHUTDOWN_TIMEOUT -> Puma's force_shutdown_after. Puma's default
-    #     is :forever, so before this the documented env var meant NOTHING on
-    #     the path operators actually run.
+    #   * Puma's force_shutdown_after gets the DRAIN (TINA4_SHUTDOWN_TIMEOUT
+    #     minus the cleanup reserve), not the total: the hooks and the resource
+    #     close run after Puma returns and need the reserve left over. Puma
+    #     takes fractional seconds, so the drain is passed exactly.
     #   * raise_exception_on_sigterm false -> Puma's default is true, which
     #     re-raises SignalException after the graceful stop and terminates the
     #     process BY the signal. The contract is a clean exit 0.
     #
-    # What Puma cannot know about is ours, and runs in the ensure: live
-    # WebSocket peers get RFC 6455 1001, background tasks stop, and every
-    # database connection is closed. Nothing but Tina4 knows those connections
-    # exist, so without this they leaked on every production shutdown.
+    # What Puma cannot know about is ours, and runs in the ensure inside the
+    # reserve: the Tina4.on_shutdown hooks (newest first, database still open),
+    # RFC 6455 1001 to live WebSocket peers, background tasks, and every
+    # database connection. Tina4 installs no INT/TERM trap here: Puma owns them.
     def start_puma_server(app, host:, port:)
-      # Puma owns INT/TERM here, so Tina4 installs no handlers of its own.
+      # A bad TINA4_SHUTDOWN_TIMEOUT stops the boot before Puma binds.
+      budget = Tina4::Shutdown.boot_budget!
       Tina4::Shutdown.setup(trap_signals: false)
-      shutdown_timeout = Tina4::Shutdown.timeout
 
       config = Puma::Configuration.new do |user_config|
         user_config.bind "tcp://#{host}:#{port}"
@@ -769,16 +876,19 @@ module Tina4
         user_config.environment "production"
         user_config.log_requests false
         user_config.quiet
-        user_config.force_shutdown_after shutdown_timeout
+        user_config.force_shutdown_after budget.drain_seconds
         user_config.raise_exception_on_sigterm false
       end
 
       print_banner(host: host, port: port, server_name: "puma")
-      Tina4::Log.info("Production server: puma (TINA4_SHUTDOWN_TIMEOUT=#{shutdown_timeout}s)")
+      seconds = ->(value) { Tina4::Shutdown.format_seconds(value) }
+      Tina4::Log.info("Production server: puma (TINA4_SHUTDOWN_TIMEOUT=#{seconds.(budget.timeout_seconds)}s " \
+                      "drain_seconds=#{seconds.(budget.drain_seconds)} " \
+                      "reserve_seconds=#{seconds.(budget.reserve_seconds)})")
       begin
         Puma::Launcher.new(config).run
       ensure
-        Tina4::Shutdown.release_resources
+        Tina4::Shutdown.complete_after_external_drain("puma")
       end
     end
 
@@ -917,6 +1027,23 @@ module Tina4
     #   Tina4.background(method(:health_check), interval: 30.0)
     def background(callback = nil, interval: 1.0, &block)
       Tina4::Background.register(callback, interval: interval, &block)
+    end
+
+    # Run the block (or callable) when this process shuts down gracefully
+    # (ADR-0047). Hooks run once, newest first, before Tina4 closes its own
+    # resources, so the database is still open; one that raises is logged and
+    # the next still runs. Returns a handle whose #remove takes the
+    # registration back; registering once shutdown has begun raises.
+    #
+    #   handle = Tina4.on_shutdown { flush_metrics }
+    #   handle.remove
+    def on_shutdown(callable = nil, &block)
+      Tina4::Shutdown.on_shutdown(callable, &block)
+    end
+
+    # True once this process has begun its graceful shutdown.
+    def shutting_down?
+      Tina4::Shutdown.shutting_down?
     end
 
     # DI container shortcuts

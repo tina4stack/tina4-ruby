@@ -129,13 +129,14 @@ RSpec.describe "CSRF form token session binding" do
     expect(victim.post("/save", own)[0]).to eq(200)
   end
 
-  it "binds on a page that writes no session, and keeps that session" do
-    # Nothing else stores the session on /fresh, so without a marker it would
-    # send no cookie, and the visitor's own POST would arrive under a new id.
+  it "binds on a page that writes no session to the csrf cookie" do
+    # Nothing stores a session on /fresh, so the token is bound to the signed
+    # tina4_csrf cookie instead (ADR-0119): the visitor's own POST passes, even
+    # after it signs in, and nobody else's does.
     visitor = BindingBrowser.new(app)
     other = BindingBrowser.new(app)
     token = rendered_token(visitor, "/fresh")
-    expect(visitor.cookies).not_to be_empty
+    expect(visitor.cookies.keys).to eq(["tina4_csrf"]), "no session is stored for the form"
     visitor.get("/login")
     other.get("/login")
 

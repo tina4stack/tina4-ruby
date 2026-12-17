@@ -7,8 +7,13 @@
 
 
 require "cgi/escape"
+require_relative "coep"
 
 module Tina4
+  # A middleware hook returned a value outside its result table (ADR-0045).
+  # Never raised to the caller: the dispatcher logs it and answers a clean 500.
+  class MiddlewareProtocolError < TypeError; end
+
   class Middleware
     class << self
       def before_handlers
@@ -130,7 +135,7 @@ module Tina4
               return false
             end
 
-            halt, request, response = apply_before_result(result, request, response)
+            halt, response = apply_before_result(result, request, response, "#{class_label(klass)}.#{method_name}")
             next unless halt
 
             adopt_response(origin, response) unless response.equal?(origin)
@@ -157,13 +162,11 @@ module Tina4
       # response into a clean 500, then the REMAINING after_* still run (they
       # may add headers/logging). Never an unhandled crash.
       #
-      # RETURN VALUES: an after_* hook shapes the response the same way a
-      # before_* one does — a returned Tina4::Response BECOMES the response, a
-      # returned [request, response] pair rebinds both. What it CANNOT do is
-      # halt: the handler has already run, so there is nothing left to skip,
-      # and stopping the remaining after_* would contradict the AFTER-ON-4xx
-      # resilience rule above (they exist to add headers/logging on every path).
-      # So `false` and a >= 400 status are inert here by design.
+      # RETURN VALUES (ADR-0045, the AFTER table, #apply_after_result): a
+      # returned Tina4::Response replaces the current response, nil keeps it,
+      # and anything else (false and the [request, response] pair included) is
+      # a logged protocol error and a clean 500. Nothing halts the after pass:
+      # the remaining after_* always run, and there is no status rule.
       def run_after(middleware_classes, request, response)
         origin = response
 
@@ -187,11 +190,7 @@ module Tina4
               middleware_500(response, "#{class_label(klass)}.#{method_name}", error, request)
               next
             end
-            if result.is_a?(Tina4::Response)
-              response = result
-            elsif result.is_a?(Array) && result.length == 2
-              request, response = result
-            end
+            response = apply_after_result(result, request, response, "#{class_label(klass)}.#{method_name}")
           end
         end
 
@@ -223,6 +222,11 @@ module Tina4
         # return an unconditional {"error":"Internal Server Error","status":500}.
         # `request` is optional only for backward compatibility; the dispatcher
         # always passes it, and without it the JSON envelope is used.
+        # The 500 replaces the representation, not the response: the old body's
+        # Content-Disposition goes (it would save the error page as the
+        # download); every other field set so far - a cookie, the request id,
+        # security and CORS headers - stays. Same rule in all four frameworks.
+        response.drop_representation_fields! if response.respond_to?(:drop_representation_fields!)
         request_id = Tina4::Log.get_request_id || ""
         json_body = { error: true, code: "INTERNAL_SERVER_ERROR", message: "Internal Server Error", status: 500, request_id: request_id }
         accept = request.respond_to?(:headers) ? (request.headers["accept"] || "") : ""
@@ -256,52 +260,67 @@ module Tina4
 
       private
 
-      # ── THE BEFORE-HOOK RETURN-VALUE TABLE ────────────────────────────────
+      # ── THE BEFORE-HOOK RETURN-VALUE TABLE (ADR-0045, amended 2026-12-08) ──
       #
       # Interpret ONE before_* hook's return value. Identical in Python, PHP,
-      # Ruby and Node, and applied at EVERY scope — global (Router.use) and
-      # per-route (route.middleware) both land here.
+      # Ruby and Node, and applied at EVERY scope - global (Router.use),
+      # pre-match and per-route (route.middleware) all land here.
       #
-      #   a Tina4::Response      SHORT-CIRCUIT. That object IS the response, at
-      #                          ANY status. This is the PRIMARY rule: it is the
-      #                          only one that can express a 302 redirect.
-      #   [request, response]    rebind both, continue
-      #   false                  SHORT-CIRCUIT. Send the response AS SET; only
-      #                          when it is still default/empty does it become a
-      #                          403. (Per-route middleware used to answer a
-      #                          halt with a HARDCODED 403 that threw away
-      #                          whatever the middleware had set — that is gone.)
-      #   nil / anything else    continue
+      #   a Tina4::Response      answer with it and stop, at ANY status (the
+      #                          only row that can express a 302 redirect)
+      #   false                  stop; send the response AS SET, and only a
+      #                          response still default/empty becomes a 403
+      #   nil                    continue
+      #   [request, response]    continue. It does NOT rebind: hooks mutate the
+      #   (the framework's own)  framework request and response in place
+      #   anything else          protocol error: logged, clean 500, stop
       #
-      # LEGACY COMPATIBILITY PATH (retained, deliberately NOT the main
-      # mechanism): after the hook returns, a response status >= 400 also
-      # short-circuits, even when the hook returned nil. Middleware written
-      # before the Response rule existed signals refusal that way, so it stays
-      # honoured — but it cannot express a 3xx redirect, which is exactly why
-      # the Response rule above is primary and this one is the fallback.
+      # After a nil or pair return, a response at 400 or more stops the chain
+      # and is sent as it stands. That is a documented fail-closed rule, not a
+      # legacy path: without it a hook that sets 401 and returns nothing would
+      # reach the handler.
       #
-      # This check used to be nested INSIDE the "returned a 2-element Array"
-      # branch, so a hook that set 403 and returned nil was ignored and the
-      # handler RAN — an auth middleware that refused without returning the pair
-      # was a no-op. Python, PHP and Node all check the status unconditionally
-      # after the call; Rails short-circuits on the response STATE, not on what
-      # the filter returned. Now it is unconditional here too.
-      #
-      # Returns [halt?, request, response].
-      def apply_before_result(result, request, response)
-        if result.is_a?(Tina4::Response)
-          return [true, request, result]
-        elsif result.is_a?(Array) && result.length == 2
-          request, response = result
-        elsif result == false
-          refuse(request, response)
-          return [true, request, response]
-        end
+      # Returns [halt?, response].
+      def apply_before_result(result, request, response, label)
+        return [true, result] if result.is_a?(Tina4::Response)
+        return [true, refuse(request, response)] if result == false
+        # Fail closed: a hook that left 400 or more has refused the request.
+        return [status_of(response).to_i >= 400, response] if result.nil? || own_pair?(result, request, response)
 
-        status = status_of(response)
-        return [true, request, response] if status.is_a?(Integer) && status >= 400
+        [true, protocol_error(response, label, result, "before", request)]
+      end
 
-        [false, request, response]
+      # ── THE AFTER-HOOK RETURN-VALUE TABLE (ADR-0045) ────────────────────────
+      #
+      #   a Tina4::Response   replaces the current response
+      #   nil                 keeps it
+      #   anything else       protocol error: logged, clean 500 (false and the
+      #                       [request, response] pair included)
+      #
+      # Never halts: the remaining after_* hooks always run.
+      def apply_after_result(result, request, response, label)
+        return result if result.is_a?(Tina4::Response)
+        return response if result.nil?
+
+        protocol_error(response, label, result, "after", request)
+      end
+
+      # The framework's own [request, response] pair. A pair carrying any other
+      # object used to rebind; ignoring a hook that hands back a different
+      # response (a 401 it built) would send the request on - fail open - so it
+      # is a protocol error instead.
+      def own_pair?(result, request, response)
+        result.is_a?(Array) && result.length == 2 &&
+          result[0].equal?(request) && result[1].equal?(response)
+      end
+
+      # Log a hook return outside its table and answer the negotiated 500.
+      def protocol_error(response, label, result, phase, request)
+        allowed = phase == "before" ? "a Response, false, nil or the [request, response] pair" : "a Response or nil"
+        error = Tina4::MiddlewareProtocolError.new(
+          "returned #{result.class.name}; a #{phase} hook returns #{allowed} (ADR-0045)"
+        )
+        middleware_500(response, label, error, request)
       end
 
       # Read a response's status defensively — a middleware may hand back any
@@ -496,22 +515,18 @@ module Tina4
     end
   end
 
-  # RateLimiterMiddleware -- tracks requests per IP, returns 429 when exceeded.
-  # Config via env, read once at boot: TINA4_RATE_LIMIT (default 100; false, 0,
-  # no or off switches it off), TINA4_RATE_WINDOW (default 60s). A value that
-  # cannot work stops the boot (see Tina4::RateLimiter). Health and readiness
-  # probes are never counted.
+  # RateLimiterMiddleware -- the global rate limit as middleware (ADR-0049).
   #
-  # The framework attaches Tina4::DefaultRateLimiter globally at boot once
-  # TINA4_RATE_LIMIT is set; registered globally it runs before route matching
-  # and the auth gate, so a 404 and a failed sign-in count. Attached to one
-  # route it gives that route its own count, after the auth gate.
+  # Delegates to the process's one coordinator (Tina4::RateLimiter): it keeps
+  # no buckets of its own, and a request the dispatcher already counted is
+  # never counted twice - registered globally or on a route, it adds the
+  # global policy's answer for this request, not a second quota. Config via
+  # env, read once at boot: TINA4_RATE_LIMIT (off by default; true or a
+  # positive number turns it on), TINA4_RATE_WINDOW (default 60s). false, 0,
+  # no or off stand it down too. Health and readiness probes are never
+  # counted. A route that needs its own numbers uses
+  # Tina4::RateLimiter.new(limit:, window:).
   class RateLimiterMiddleware
-    def self.inherited(subclass)
-      super
-      subclass.send(:init_store)
-    end
-
     class << self
       # Registered globally, run before route matching (Middleware.pre_match_middleware).
       def pre_match?
@@ -519,96 +534,39 @@ module Tina4
       end
 
       def before_rate_limit(request, response)
-        settings = Tina4::RateLimitPolicy.current
-        return [request, response] if settings[:off] || Tina4::RateLimitPolicy.probe?(request)
-
-        limit = settings[:limit]
-        window = settings[:window]
-        ip = request.ip || "unknown"
-        now = Time.now
-
-        cleanup_if_needed(now, window)
-
-        result = @mutex.synchronize { Tina4::RateLimiter.hit(@store, ip, limit, window, now) }
-        response.headers["X-RateLimit-Limit"] = limit.to_s
-        if result[:allowed]
-          response.headers["X-RateLimit-Remaining"] = (limit - result[:count]).to_s
-          response.headers["X-RateLimit-Reset"]     = (now + window).to_i.to_s
-          return [request, response]
-        end
-
-        oldest = result[:oldest]
-        retry_after = [(oldest + window - now).ceil, 1].max
-        response.headers["X-RateLimit-Remaining"] = "0"
-        response.headers["X-RateLimit-Reset"]     = (oldest + window).to_i.to_s
-        response.headers["Retry-After"]           = retry_after.to_s
-        response.json({ error: "Too Many Requests", retry_after: retry_after }, 429)
-        [request, response]
+        shared.before_rate_limit(request, response)
       end
 
+      # Take one token for an IP. Returns [allowed, info]; info has limit,
+      # remaining, reset (absolute Unix seconds), retry_after and window.
       def check(ip)
-        settings = Tina4::RateLimitPolicy.current
-        limit = settings[:limit]
-        window = settings[:window]
-        now = Time.now
-
-        @mutex.synchronize do
-          result = Tina4::RateLimiter.hit(@store, ip, limit, window, now)
-          unless result[:allowed]
-            return [false, { limit: limit, remaining: 0, reset: (result[:oldest] + window - now).ceil, window: window }]
-          end
-
-          [true, { limit: limit, remaining: limit - result[:count], reset: window, window: window }]
-        end
+        info = shared.check(ip)
+        [info[:allowed], info]
       end
 
-      # Allow resetting state (useful in tests)
+      # Empty the global buckets (useful in tests).
       def reset!
-        @mutex.synchronize { @store.clear }
-      end
-
-      def reset_warnings!
-        Tina4::RateLimiter.reset_warnings!
+        Tina4::RateLimiter.coordinator.store.reset
       end
 
       private
 
-      def init_store
-        @store = {}
-        @mutex = Mutex.new
-        @last_cleanup = Time.now
-      end
-
-      # Sweep addresses whose window has passed, once a window.
-      def cleanup_if_needed(now, window)
-        return if now - @last_cleanup < window
-
-        @mutex.synchronize do
-          return if now - @last_cleanup < window
-
-          Tina4::RateLimiter.sweep(@store, now - window)
-          @last_cleanup = now
-        end
+      def shared
+        @shared ||= Tina4::RateLimiter.new
       end
     end
-
-    init_store
   end
 
-  # The limiter Tina4.initialize! attaches globally once TINA4_RATE_LIMIT is set
-  # (see Tina4::RateLimiter). Its own class, so its count is separate from a
-  # RateLimiterMiddleware attached to a route.
+  # Kept for applications that called it: the dispatcher now counts every
+  # request itself once TINA4_RATE_LIMIT turns limiting on, so there is
+  # nothing to attach.
   class DefaultRateLimiter < RateLimiterMiddleware
     class << self
-      # Read the policy once (raises RateLimitConfigError for a value that cannot
-      # work) and attach globally when TINA4_RATE_LIMIT is set and not off,
-      # unless the app already registered RateLimiterMiddleware globally itself.
+      # Read and check the policy once (raises RateLimitConfigError for a value
+      # that cannot work). Returns whether limiting is on. Registers nothing:
+      # the dispatcher's rate-limit stage does the counting.
       def attach_from_env
-        return false unless Tina4::RateLimitPolicy.load![:enabled]
-        return true if Tina4::Middleware.global_middleware.include?(RateLimiterMiddleware)
-
-        Tina4::Middleware.use(self)
-        true
+        Tina4::RateLimitPolicy.load![:enabled]
       end
     end
   end
@@ -640,7 +598,8 @@ module Tina4
         # v3.13.14: dropped the "[RequestLogger]" prefix for format parity
         # with Python/PHP/Node — the line is just METHOD PATH -> STATUS (Nms).
         Tina4::Log.info("#{request.method} #{request.path} -> #{response.status_code} (#{elapsed_ms}ms)")
-        [request, response]
+        # An after hook that keeps the response returns nil (ADR-0045 after table).
+        nil
       end
 
       def reset!
@@ -682,6 +641,9 @@ module Tina4
   #     session_id passes only when the request session's id resolves and is
   #     equal; a token with no session_id passes only when the request has no
   #     session at all (see .session_binding_holds?).
+  #   - Cookie binding (ADR-0119): a token with a csrf_cookie claim (rendered
+  #     for a visitor with no session) passes only with a tina4_csrf cookie the
+  #     server signed whose value matches the claim (Tina4::CsrfCookie).
   #   - Every rejection is HTTP 403 with the CSRF_INVALID envelope
   #     ({error:true, code:"CSRF_INVALID", message:, status:403}) via
   #     response.error -- byte-identical to Python/PHP/Node.
@@ -789,6 +751,18 @@ module Tina4
 
         # 12. Session binding -- a token is accepted only on the session it was
         #     minted for (see .session_binding_holds?).
+        # A token rendered for a visitor with no session is bound to the signed
+        # tina4_csrf cookie (ADR-0119): it passes only with a cookie the server
+        # signed whose value matches the token's binding.
+        if payload.key?(Tina4::CsrfCookie::BINDING_CLAIM)
+          cookies = request.respond_to?(:cookies) ? request.cookies : {}
+          cookie = cookies.is_a?(Hash) ? cookies[Tina4::CsrfCookie::COOKIE_NAME] : nil
+          unless Tina4::CsrfCookie.binding_holds?(payload[Tina4::CsrfCookie::BINDING_CLAIM], cookie, secret.to_s)
+            return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
+          end
+          return [request, response] if payload["session_id"].to_s.empty?
+        end
+
         unless session_binding_holds?(payload["session_id"], current_session_id(request))
           return [request, response.error("CSRF_INVALID", "Invalid or missing form token", 403)]
         end
@@ -817,15 +791,12 @@ module Tina4
       # binding off.
       #
       # An UNBOUND token passes only when the request has no session at all.
-      # Frond binds every token it renders during a request to that request's
-      # session, and every dispatched request has one (a fresh session is kept
-      # by the _tina4_csrf marker, so a page rendered before the visitor had a
-      # session still posts back under the same id). An unbound token therefore
-      # comes only from a render outside a request or a hand-minted token, and
-      # accepting it on a request that has a session would let any visitor
-      # replay it against any other for its whole lifetime. With no session at
-      # all there is nothing to bind to, and Frond itself mints unbound tokens
-      # then, so the form keeps working.
+      # Frond binds every token it renders during a request: to the visitor's
+      # session when it has one, else to the signed tina4_csrf cookie
+      # (ADR-0119, checked before this). An unbound token therefore comes only
+      # from a render outside a request or a hand-minted token, and accepting
+      # it on a request that has a session would let any visitor replay it
+      # against any other for its whole lifetime.
       def session_binding_holds?(token_session_id, current_id)
         claim = token_session_id.to_s
         return current_id.nil? if claim.empty?
@@ -864,6 +835,8 @@ module Tina4
   #   TINA4_REFERRER_POLICY     — Referrer-Policy (default: strict-origin-when-cross-origin)
   #   TINA4_PERMISSIONS_POLICY  — Permissions-Policy (default: camera=(), microphone=(), geolocation=())
   #   TINA4_COOP                — Cross-Origin-Opener-Policy (default: same-origin-allow-popups)
+  #   TINA4_COEP                — Cross-Origin-Embedder-Policy (default: unset = no header;
+  #                               require-corp | credentialless | unsafe-none)
   class SecurityHeadersMiddleware
     class << self
       # Register this middleware in the default chain (secure-by-default).
@@ -905,7 +878,9 @@ module Tina4
           # for full isolation, unsafe-none to opt out. Secure-context only (https
           # and http://localhost), inert elsewhere.
           ["Cross-Origin-Opener-Policy", ENV["TINA4_COOP"] || "same-origin-allow-popups"]
-        ]
+          # Cross-Origin-Embedder-Policy is opt-in (ADR-0097): present only when
+          # TINA4_COEP names a value the browser recognises.
+        ] + [Tina4::Coep.resolve].compact.map { |value| ["Cross-Origin-Embedder-Policy", value] }
       end
 
       def before_security(request, response)

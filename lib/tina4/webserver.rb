@@ -76,6 +76,11 @@ module Tina4
         exit 1
       end
 
+      # The shutdown budget is read once, here, before anything listens: a
+      # zero, negative or malformed TINA4_SHUTDOWN_TIMEOUT stops the boot
+      # naming the variable (ADR-0047). It used to warn and drain for 30s.
+      Tina4::Shutdown.boot_budget!
+
       require "socket"
 
       # Ensure the main port is available — kill whatever is on it if needed.
@@ -118,8 +123,10 @@ module Tina4
       # `tina4 serve` can identify it as reclaimable (TAKEOVER-DEC-01).
       Tina4::PortTakeover.write_pidfile(@port)
 
-      # Graceful shutdown: Tina4::Shutdown closes the listeners first, then
-      # drains in-flight requests (bounded by TINA4_SHUTDOWN_TIMEOUT).
+      # Graceful shutdown: Tina4::Shutdown closes the listeners first, drains
+      # in-flight requests until the drain deadline, then runs the
+      # Tina4.on_shutdown hooks and closes the framework's resources inside the
+      # cleanup reserve (ADR-0047).
       Tina4::Shutdown.setup(server: @server)
 
       # Test port (port + 1000) — stable, no-browser. Extracted so its bind
