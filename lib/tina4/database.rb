@@ -1555,11 +1555,32 @@ module Tina4
       if @driver_name == "firebird"
         gen_name = generator_name || "GEN_#{table.upcase}_ID"
 
-        # Auto-create the generator if it does not exist
-        begin
-          drv.execute("CREATE GENERATOR #{gen_name}")
-        rescue
-          # Generator already exists — ignore
+        # First use: create the generator SEEDED from MAX(pk), so a table that
+        # already holds rows (raw SQL, a migration, an import) never gets back an
+        # id it has. It used to be created at 0, and the first id (1) collided
+        # with an existing row. Firebird 4+ hands out the START WITH value first.
+        # An existing generator is left alone. No rollback on either failure
+        # below: a failed statement does not poison a Firebird transaction, and
+        # rolling back the connection would discard a caller's open transaction.
+        # Parity with the Python master's get_next_id.
+        exists = drv.execute_query(
+          "SELECT COUNT(*) AS n FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME = ?",
+          [gen_name.upcase]
+        )
+        exists_row = exists.is_a?(Array) ? exists.first : nil
+        if row_value(exists_row, :n).to_i.zero?
+          start_val = begin
+            max_rows = drv.execute_query("SELECT COALESCE(MAX(#{pk_column}), 0) AS max_id FROM #{table}")
+            max_row = max_rows.is_a?(Array) ? max_rows.first : nil
+            row_value(max_row, :max_id).to_i + 1
+          rescue StandardError
+            1 # no such table: a free-standing named sequence
+          end
+          begin
+            drv.execute("CREATE SEQUENCE #{gen_name} START WITH #{start_val}")
+          rescue StandardError
+            # A concurrent first caller created it — draw from theirs.
+          end
         end
 
         rows = drv.execute_query("SELECT GEN_ID(#{gen_name}, 1) AS NEXT_ID FROM RDB$DATABASE")
