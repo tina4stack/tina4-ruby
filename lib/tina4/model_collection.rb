@@ -5,6 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+require_relative "response_json"
 
 module Tina4
   # A list of ORM models that ALSO carries the total rows matching the query.
@@ -76,7 +77,9 @@ module Tina4
     # a raw +db.fetch+ or an ORM query.
     def to_paginate
       per_page    = @limit > 0 ? @limit : size
-      page        = per_page > 0 ? (@offset / per_page) + 1 : 1
+      # Capped at 2^53-1 so the envelope always serialises: an offset at that
+      # ceiling with a one-row page would derive 2^53 (PAGE-DEC-01).
+      page        = [per_page > 0 ? (@offset / per_page) + 1 : 1, Tina4::ResponseJson::SAFE_INTEGER].min
       total       = @total
       total_pages = per_page > 0 ? [1, (total.to_f / per_page).ceil].max : 1
       {

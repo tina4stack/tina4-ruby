@@ -30,10 +30,13 @@ RSpec.describe "Dispatch pipeline contract" do
   # ── The stage list is DATA ───────────────────────────────────────
 
   it "the pipeline declares its stages in order" do
-    # rate_limit (ADR-0049) runs before everything that does work for the
-    # client - preflight, dev routes, matching and the auth gate - so a 404,
-    # a bare OPTIONS and a failed sign-in all count.
+    # system_route is FIRST (ADR-0046): health and readiness are answered
+    # before every application concern, the request caches and the rate
+    # limiter included. rate_limit (ADR-0049) then runs before everything
+    # that does work for the client - preflight, dev routes, matching and
+    # the auth gate - so a 404, a bare OPTIONS and a failed sign-in all count.
     expect(Tina4::DispatchPipeline::REQUEST_STAGES).to eq(%i[
+      system_route
       reset_request_caches
       rate_limit
       cors_preflight

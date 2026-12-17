@@ -96,6 +96,14 @@ ENV TINA4_SWAGGER_DESCRIPTION="Auto-generated API documentation"
 ENV TINA4_OVERRIDE_CLIENT=true
 ENV TINA4_DEBUG=false
 
+# Liveness for Docker and Swarm (ADR-0046): GET /health with the Ruby already in
+# the image (no curl or wget here), exit 0 only on a 2xx. The client gives up
+# after 1s to connect and 1.5s to answer, inside Docker's 3s timeout. /health is
+# the permanent alias, so a TINA4_HEALTH_PATH change never breaks this probe.
+# Kubernetes ignores HEALTHCHECK and uses its own probes: /health for
+# liveness, /ready for readiness.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["ruby", "-rnet/http", "-e", "begin; r = Net::HTTP.start('127.0.0.1', 7147, open_timeout: 1, read_timeout: 1.5) { |h| h.get('/health') }; exit(r.is_a?(Net::HTTPSuccess) ? 0 : 1); rescue StandardError; exit 1; end"]
+
 # --production is production mode. The image bundles no Puma, so it serves from
 # Tina4's built-in server; an app that adds `gem "puma"` gets Puma (ADR-0067).
 CMD ["bundle", "exec", "tina4ruby", "start", "-p", "7147", "-h", "0.0.0.0", "--production"]
