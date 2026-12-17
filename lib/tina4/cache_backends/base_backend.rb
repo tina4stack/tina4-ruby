@@ -6,6 +6,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 
+require_relative "swallowed_error_log"
+
 module Tina4
   module CacheBackends
     # Abstract cache backend (parity with Python _CacheBackend).
@@ -87,29 +89,32 @@ module Tina4
         nil
       end
 
-      # Log a warning for a live backend error this cache swallowed to stay
-      # fail-open.
+      # Log a backend error this cache swallowed to stay fail-open.
       #
-      # A cache operation that hides a backend/service error to keep serving
-      # (get -> miss, set -> no-op, delete -> false, clear -> partial) must still
-      # leave a trace, so a silently-degrading cache is VISIBLE in the logs
-      # (idea 07 - the per-operation twin of the construction-time fallback
-      # warning). Fail-open itself is unchanged; this only adds the line. A
-      # genuine miss (no error) never reaches here. Never lets logging break the
-      # cache path.
+      # The cache never raises a backend failure to the caller - a failed get
+      # is a miss, a failed set a no-op, a failed delete a false - but a silent
+      # swallow hides a degrading backend. So the operation is logged by name
+      # (get, set, delete, clear or stats) with the error, at most once per
+      # operation per warn_interval seconds; the next warning says how many
+      # were held back (SwallowedErrorLog, ADR-0024 amendment 2026-12-17). A
+      # genuine miss raises nothing and never gets here.
       #
       # @param op [String] the operation whose error was swallowed
       # @param error [StandardError] the swallowed backend error
       # @return [void]
       def warn_swallowed(op, error)
-        return unless defined?(Tina4::Log)
+        SwallowedErrorLog.for(self).warn(op, error)
+      end
 
-        Tina4::Log.warning(
-          "Cache #{op} failed; serving fail-open (backend error swallowed)",
-          error: error.message
-        )
-      rescue StandardError
-        # never let logging break the cache path
+      # @return [Float] seconds between two swallowed-error warnings for one
+      #   operation (default 60)
+      def warn_interval
+        SwallowedErrorLog.for(self).interval
+      end
+
+      # @param seconds [Numeric]
+      def warn_interval=(seconds)
+        SwallowedErrorLog.for(self).interval = seconds
       end
     end
   end

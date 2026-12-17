@@ -578,6 +578,9 @@ jobs:
       - name: Run cache specs on the ZERO-DEPENDENCY transport
         env:
           BUNDLE_WITH: ""
+          # Marks the gem's absence as deliberate: spec/cache_swallowed_error_warning_spec.rb
+          # then defines only its raw-transport examples instead of failing the gem ones.
+          TINA4_TEST_NO_REDIS_DRIVER: "1"
         run: |
           bundle install --quiet
           # `bundle exec ruby`, NOT plain `ruby`. A bare `ruby -e` searches the
@@ -594,6 +597,7 @@ jobs:
             spec/cache_sweep_counts_spec.rb spec/cache_clear_persistent_layer_spec.rb \
             spec/cache_memcached_exptime_spec.rb spec/cache_backends_spec.rb \
             spec/cache_spec.rb spec/db_query_cache_spec.rb \
+            spec/cache_swallowed_error_warning_spec.rb \
             --format progress --format json --out zero-dep-results.json
 
           # THE FALLBACK TELL. rspec exits 0 when it runs ZERO examples, so a
@@ -602,8 +606,8 @@ jobs:
           # this step would "pass" having proven nothing at all - the mirror
           # image of the gem check above, and just as quiet.
           #
-          # example_count is STATIC: `rspec --dry-run` reports 137 with the cache
-          # env unset, so no example here is defined conditionally and the floor
+          # example_count is STATIC: `rspec --dry-run` reports 146 with the cache
+          # env unset (137, plus the 9 raw-transport swallowed-error examples), so no example here is defined conditionally and the floor
           # is exact rather than a guess. Raise it deliberately when examples are
           # added; a DROP below it should fail the build, because a vanished test
           # is exactly what this gate is for.
@@ -617,7 +621,7 @@ jobs:
             examples = summary["example_count"]
             failures = summary["failure_count"]
             pending  = summary["pending_count"]
-            floor    = 137
+            floor    = 146
             puts "zero-dependency leg: examples=#{examples} failures=#{failures} pending=#{pending}"
             abort("FAILED: #{failures} failing examples") unless failures.zero?
             abort("FAILED: #{pending} pending/skipped, expected 0 - a skip means a provisioned service was unreachable, so this leg proved nothing") unless pending.zero?
