@@ -237,6 +237,41 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     end
   end
 
+  # Slug the release audit greps for: huge_offset_with_limit_one_reports_a_representable_page
+  shared_examples "huge offset with limit one reports a representable page" do
+    it "huge offset with limit one reports a representable page" do
+      # With the offset at 2^53-1 and a one-row page, offset / limit + 1 is 2^53,
+      # which the strict JSON encoder refuses. PAGE-DEC-01 (clamp, never
+      # refuse): the reported page is capped at 2^53-1 too.
+      %w[offset page].each do |param|
+        query = "#{param}=99999999999999999999&limit=1"
+        response = client.get("/api/page_clamp_widget?#{query}")
+        expect(response.status).to eq(200), "#{query} must not error (got #{response.status}): #{response.body}"
+
+        body = response.json
+        expect(body["offset"]).to eq(PGCLAMP_MAX_OFFSET), "#{query} -> offset #{body['offset']}"
+        expect(body["limit"]).to eq(1)
+        expect(body["page"]).to eq(PGCLAMP_MAX_OFFSET), "#{query} -> page #{body['page']}"
+        expect(body["records"]).to eq([])
+        expect(body["total"]).to eq(5)
+      end
+    end
+  end
+
+  # Both envelope producers - DatabaseResult (fetch) and ModelCollection (the
+  # ORM reads) - cap the page for a direct caller too.
+  shared_examples "to paginate caps a huge page" do
+    it "to paginate caps a huge page" do
+      fetched = @db.fetch("SELECT * FROM page_clamp_widget", [], limit: 1, offset: PGCLAMP_MAX_OFFSET).to_paginate
+      expect(fetched[:page]).to eq(PGCLAMP_MAX_OFFSET), "DatabaseResult page #{fetched[:page]}"
+      expect(fetched[:offset]).to eq(PGCLAMP_MAX_OFFSET)
+
+      collected = PageClampWidget.all(limit: 1, offset: PGCLAMP_MAX_OFFSET).to_paginate
+      expect(collected[:page]).to eq(PGCLAMP_MAX_OFFSET), "ModelCollection page #{collected[:page]}"
+      expect(collected[:offset]).to eq(PGCLAMP_MAX_OFFSET)
+    end
+  end
+
   context "sqlite" do
     around do |example|
       Dir.mktmpdir("tina4_pageclamp") do |tmp_dir|
@@ -256,6 +291,8 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     include_examples "offset with zero limit is not an error"
     include_examples "non numeric limit falls back to default"
     include_examples "huge offset clamps"
+    include_examples "huge offset with limit one reports a representable page"
+    include_examples "to paginate caps a huge page"
   end
 
   context "postgres" do
@@ -281,5 +318,7 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     include_examples "offset with zero limit is not an error"
     include_examples "non numeric limit falls back to default"
     include_examples "huge offset clamps"
+    include_examples "huge offset with limit one reports a representable page"
+    include_examples "to paginate caps a huge page"
   end
 end
