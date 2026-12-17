@@ -118,7 +118,9 @@ module Tina4
             # PAGE-DEC-01: cap an oversized ?per_page=/?limit= BEFORE it is used to
             # derive offset below, so the offset lines up with the size actually
             # used (a client can no longer request the whole table in one query).
-            per_page = [per_page, MAX_PER_PAGE].min
+            # Point 06 (PAGE-DEC-02): also lower-bound per_page/limit to 1, so a
+            # direct ?limit=0 can never produce a degenerate zero-limit page.
+            per_page = [[per_page, MAX_PER_PAGE].min, 1].max
             page     = (req.query["page"] || 1).to_i
             # PAGE-DEC-01: clamp page < 1 -> page 1 BEFORE deriving offset, so
             # offset=(page-1)*per_page can never go negative (page=0/negative used
@@ -127,6 +129,10 @@ module Tina4
             page     = [page, 1].max
             limit    = per_page
             offset   = req.query["offset"] ? req.query["offset"].to_i : (page - 1) * per_page
+            # Point 06 (PAGE-DEC-02): a direct ?offset=-5 on the limit/offset path
+            # is clamped to 0 before it reaches SQL - never a negative OFFSET to the
+            # driver (a hard error on PostgreSQL, a silent-wrong page on SQLite).
+            offset   = [offset, 0].max
 
             # Filter support: ?filter[field]=value. ADR-0069: ANY bracket key is
             # captured and must resolve to a declared field (attribute or its

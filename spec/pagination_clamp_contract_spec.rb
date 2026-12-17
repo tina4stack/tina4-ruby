@@ -124,6 +124,37 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
     end
   end
 
+  # Slug the release audit greps for: negative_offset_clamps_to_zero
+  shared_examples "negative offset clamps to zero" do
+    it "negative offset clamps to zero" do
+      %w[-5 -100].each do |bad_offset|
+        response = client.get("/api/page_clamp_widget?offset=#{bad_offset}&limit=10")
+        expect(response.status).to eq(200), "offset=#{bad_offset} must not error (got #{response.status}): #{response.body}"
+
+        body = response.json
+        expect(body["offset"]).to eq(0), "offset=#{bad_offset} -> envelope offset #{body['offset']}, want 0"
+        expect(body["page"]).to eq(1), "offset=#{bad_offset} -> envelope page #{body['page']}, want 1"
+        expect(body["records"].length).to eq(5)
+      end
+    end
+  end
+
+  # Slug the release audit greps for: zero_or_negative_limit_clamps_to_one
+  shared_examples "zero or negative limit clamps to one" do
+    it "zero or negative limit clamps to one" do
+      %w[0 -5].each do |bad_limit|
+        response = client.get("/api/page_clamp_widget?limit=#{bad_limit}")
+        expect(response.status).to eq(200), "limit=#{bad_limit} must not error (got #{response.status}): #{response.body}"
+
+        body = response.json
+        expect(body["limit"]).to eq(1), "limit=#{bad_limit} -> envelope limit #{body['limit']}, want 1"
+        expect(body["per_page"]).to eq(1), "limit=#{bad_limit} -> envelope per_page #{body['per_page']}, want 1"
+        expect(body["records"].length).to eq(1), "limit=#{bad_limit} -> expected 1 row"
+        expect(body["total"]).to eq(5), "limit=#{bad_limit} -> total must stay the true count, got #{body['total']}"
+      end
+    end
+  end
+
   context "sqlite" do
     around do |example|
       Dir.mktmpdir("tina4_pageclamp") do |tmp_dir|
@@ -137,6 +168,8 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
 
     include_examples "page zero clamps to page one"
     include_examples "oversized per page is capped"
+    include_examples "negative offset clamps to zero"
+    include_examples "zero or negative limit clamps to one"
   end
 
   context "postgres" do
@@ -156,5 +189,7 @@ RSpec.describe "Pagination clamp + cap (feature 24, PAGE-DEC-01)" do
 
     include_examples "page zero clamps to page one"
     include_examples "oversized per page is capped"
+    include_examples "negative offset clamps to zero"
+    include_examples "zero or negative limit clamps to one"
   end
 end
