@@ -6,6 +6,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 require "json"
+require_relative "response_json"
 
 module Tina4
   class DatabaseResult
@@ -148,7 +149,9 @@ module Tina4
       end
 
       per_page    = @limit.to_i > 0 ? @limit.to_i : @records.size
-      page        = per_page > 0 ? (@offset.to_i / per_page) + 1 : 1
+      # Capped at 2^53-1 so the envelope always serialises: an offset at that
+      # ceiling with a one-row page would derive 2^53 (PAGE-DEC-01).
+      page        = [per_page > 0 ? (@offset.to_i / per_page) + 1 : 1, Tina4::ResponseJson::SAFE_INTEGER].min
       total       = @count
       total_pages = per_page > 0 ? [1, (total.to_f / per_page).ceil].max : 1
 
