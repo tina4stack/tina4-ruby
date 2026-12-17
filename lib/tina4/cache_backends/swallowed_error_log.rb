@@ -20,7 +20,6 @@ module Tina4
     class SwallowedErrorLog
       DEFAULT_INTERVAL = 60.0
 
-      @logs = ObjectSpace::WeakMap.new
       @logs_mutex = Mutex.new
 
       class << self
@@ -29,7 +28,14 @@ module Tina4
         # @param backend [BaseBackend]
         # @return [SwallowedErrorLog]
         def for(backend)
-          @logs_mutex.synchronize { @logs[backend] ||= new }
+          # Kept on the backend itself, so it lives exactly as long as the
+          # backend. An ObjectSpace::WeakMap held it weakly as a VALUE too, so a
+          # garbage collection between two failures reset the window and lost
+          # the count.
+          @logs_mutex.synchronize do
+            backend.instance_variable_get(:@swallowed_error_log) ||
+              backend.instance_variable_set(:@swallowed_error_log, new)
+          end
         end
       end
 

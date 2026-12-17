@@ -265,6 +265,11 @@ RSpec.describe "cache swallowed backend error warning" do
     expect(CacheSwallowContract.lines(out, "set").size).to eq(1), "the window is per operation: #{out}"
     expect(out).not_to include("not logged")
 
+    # A garbage collection must not reset the window or lose the count: the
+    # throttle state lived in an ObjectSpace::WeakMap, whose VALUES are weak
+    # too, so a GC between two failures dropped it (CI, tina4-ruby#260).
+    GC.start(full_mark: true, immediate_sweep: true)
+
     # The window is 60 seconds; shorten it on this instance and wait it out.
     be.warn_interval = 0.2
     sleep 0.3
