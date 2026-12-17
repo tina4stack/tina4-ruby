@@ -86,6 +86,31 @@ module Tina4
       def missing_driver_message
         nil
       end
+
+      # Log a warning for a live backend error this cache swallowed to stay
+      # fail-open.
+      #
+      # A cache operation that hides a backend/service error to keep serving
+      # (get -> miss, set -> no-op, delete -> false, clear -> partial) must still
+      # leave a trace, so a silently-degrading cache is VISIBLE in the logs
+      # (idea 07 - the per-operation twin of the construction-time fallback
+      # warning). Fail-open itself is unchanged; this only adds the line. A
+      # genuine miss (no error) never reaches here. Never lets logging break the
+      # cache path.
+      #
+      # @param op [String] the operation whose error was swallowed
+      # @param error [StandardError] the swallowed backend error
+      # @return [void]
+      def warn_swallowed(op, error)
+        return unless defined?(Tina4::Log)
+
+        Tina4::Log.warning(
+          "Cache #{op} failed; serving fail-open (backend error swallowed)",
+          error: error.message
+        )
+      rescue StandardError
+        # never let logging break the cache path
+      end
     end
   end
 end

@@ -60,7 +60,8 @@ module Tina4
         raw = if @client
                 begin
                   @client.get(full_key)
-                rescue StandardError
+                rescue StandardError => e
+                  warn_swallowed("get", e)
                   nil
                 end
               elsif @use_raw
@@ -89,7 +90,8 @@ module Tina4
             else
               @client.set(full_key, serialized)
             end
-          rescue StandardError
+          rescue StandardError => e
+            warn_swallowed("set", e)
           end
         elsif @use_raw
           if ttl > 0
@@ -105,7 +107,8 @@ module Tina4
         if @client
           begin
             @client.del(full_key) > 0
-          rescue StandardError
+          rescue StandardError => e
+            warn_swallowed("delete", e)
             false
           end
         elsif @use_raw
@@ -207,7 +210,12 @@ module Tina4
       # single recv(65536) and string-split the result, which silently truncated
       # any bulk value or multi-bulk reply bigger than that buffer - so a large
       # cached entry came back corrupt and a key scan came back short.
-      def resp_read(sock)
+      # A RESP error reply (the "-" prefix, e.g. WRONGTYPE) still returns nil -
+      # the caller stays fail-open - but its message is pushed onto the optional
+      # +error_out+ array so the caller can log the swallowed backend error
+      # instead of losing it silently. The callers that do not care (the
+      # AUTH/SELECT handshake, the recursive multi-bulk read) omit it.
+      def resp_read(sock, error_out = nil)
         line = sock.gets("\r\n")
         return nil if line.nil?
 
@@ -215,7 +223,9 @@ module Tina4
         body = line[1..].to_s.chomp
         case prefix
         when "+", ":" then body
-        when "-" then nil
+        when "-"
+          error_out << body if error_out
+          nil
         when "$" then resp_read_bulk(sock, body.to_i)
         when "*" then resp_read_array(sock, body.to_i)
         else body
@@ -272,11 +282,18 @@ module Tina4
       # reply or an error, and an Array for a multi-bulk reply.
       def resp_command(*args)
         sock = nil
+        op = (args[0] || "command").to_s.downcase
         begin
           sock = resp_session
           sock.write(resp_encode(*args))
-          resp_read(sock)
-        rescue StandardError
+          # A RESP error reply (e.g. WRONGTYPE) reads as nil, not a raised error,
+          # so surface it or the swallow would be silent.
+          error_out = []
+          reply = resp_read(sock, error_out)
+          warn_swallowed(op, RuntimeError.new(error_out.first)) unless error_out.empty?
+          reply
+        rescue StandardError => e
+          warn_swallowed(op, e)
           nil
         ensure
           close_quietly(sock)
@@ -304,7 +321,8 @@ module Tina4
             yield(sock, keys) if keys.is_a?(Array) && !keys.empty?
             break if cursor.nil? || cursor == "0"
           end
-        rescue StandardError
+        rescue StandardError => e
+          warn_swallowed("clear", e)
           nil
         ensure
           close_quietly(sock)
@@ -320,7 +338,8 @@ module Tina4
           yield(keys) if keys && !keys.empty?
           break if cursor.nil? || cursor.to_s == "0"
         end
-      rescue StandardError
+      rescue StandardError => e
+        warn_swallowed("clear", e)
         nil
       end
 
