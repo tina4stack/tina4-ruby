@@ -120,7 +120,9 @@ RSpec.describe "Graph data layer (Feature 139)" do
   # ── the portable core + raw pass-through, per LIVE engine ─────────────────
 
   GraphSpecEnv::ENGINES.each_key do |engine_name|
-    context "against live #{engine_name}", :live do
+    # :graph_live - CI runs these in its graph job and deselects them from the
+    # main test job, which provisions no graph engine (.github/workflows/test.yml).
+    context "against live #{engine_name}", :live, :graph_live do
       let(:label) { GraphSpecEnv::LABEL }
       let(:cfg) { GraphSpecEnv::ENGINES[engine_name] }
 
