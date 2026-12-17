@@ -2079,7 +2079,9 @@ module Tina4
         "migration_path" => "migrations/#{timestamp}_create_#{table}.sql",
         "transformations" => transformations,
         "routes"         => ["/#{table}", "/#{table}/{id}"],
-        "test_paths"     => ["spec/#{raw}_spec.rb"]
+        # The spec emit_model_test writes: write_test("#{table}_model"), the
+        # same name Python gives tests/test_<table>_model.py.
+        "test_paths"     => ["spec/#{table}_model_spec.rb"]
       }
     end
 
