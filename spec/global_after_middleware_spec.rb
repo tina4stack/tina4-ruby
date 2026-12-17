@@ -65,7 +65,7 @@ RSpec.describe "Global after-hook coverage" do
       define_singleton_method(:after_release) do |req, res|
         counters[:in_flight] -= 1
         counters[:runs] += 1
-        [req, res]
+        nil
       end
     end
   end

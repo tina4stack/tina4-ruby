@@ -291,7 +291,7 @@ RSpec.describe Tina4::ResponseCache do
       # Handler produces the response body.
       response.json({ "widgets" => [] })
       # after_cache: stores the entry and stamps MISS.
-      request, response = cache.after_cache(request, response)
+      cache.after_cache(request, response)
 
       expect(response.headers["X-Cache"]).to eq("MISS")
       expect(response.headers["X-Cache-TTL"]).not_to be_nil
@@ -327,7 +327,7 @@ RSpec.describe Tina4::ResponseCache do
       response = Tina4::Response.new
       request, response = cache.before_cache(request, response)
       response.json({ "ok" => true })
-      request, response = cache.after_cache(request, response)
+      cache.after_cache(request, response)
 
       expect(response.headers).not_to have_key("Cache-Control")
       expect(response.headers).not_to have_key("cache-control")

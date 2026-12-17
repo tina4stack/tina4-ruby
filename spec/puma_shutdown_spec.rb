@@ -17,10 +17,11 @@
 #
 # Feature 9's OUTCOMES are the framework's contract whichever server owns the
 # socket; the MECHANISM differs. Puma already stops accepting and drains, so
-# that is CONFIGURED (force_shutdown_after, raise_exception_on_sigterm) rather
-# than reimplemented. What Puma cannot know about - ORM-bound database
+# that is CONFIGURED (force_shutdown_after gets the drain, raise_exception_on_sigterm)
+# rather than reimplemented. What Puma cannot know about - ORM-bound database
 # connections, Tina4 background threads, WebSocket peers owed an RFC 6455 close
-# frame - is ours, and runs in an ensure around the launcher.
+# frame - is ours, and runs in an ensure around the launcher, inside the cleanup
+# reserve after the Tina4.on_shutdown hooks (ADR-0047).
 #
 # Everything here is real: a real `tina4ruby serve --production` child in its
 # own process group, real SQLite databases, real sockets, a real SIGTERM, and
@@ -56,7 +57,7 @@ module PumaShutdownProbe
       # serve happily, and a path slip would turn this whole spec into a green
       # test of RELEASED code. Assert on the resolved source file of a Tina4
       # method, not on $LOAD_PATH order.
-      loaded_from = Tina4::Shutdown.method(:release_resources).source_location.first
+      loaded_from = Tina4::Shutdown.method(:complete_after_external_drain).source_location.first
       unless loaded_from.to_s.start_with?(#{ShutdownProbe.worktree_lib.inspect})
         abort("loaded the WRONG tina4: \#{loaded_from}")
       end

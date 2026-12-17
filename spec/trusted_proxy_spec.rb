@@ -124,12 +124,17 @@ RSpec.describe "Trusted proxy" do
       expect(Tina4.trusted_proxy?("10.0.0.1")).to be(false)
     end
 
-    it "trusted proxy ignores a malformed entry" do
-      # A typo must not take the whole allow-list down with it.
+    it "a malformed entry stops the boot and trusts nothing at runtime" do
+      # ADR-0049 supersedes ADR-0019's skip-and-log: the boot refuses the
+      # value, naming it; should the environment change to it later, the safe
+      # reading is to trust no proxy at all.
       ENV["TINA4_TRUSTED_PROXIES"] = "10.0.0.0/8, not-an-ip, ::1"
-      expect(Tina4.trusted_proxy?("10.1.2.3")).to be(true)
-      expect(Tina4.trusted_proxy?("::1")).to be(true)
-      expect(Tina4.trusted_proxy?("192.168.0.1")).to be(false)
+      expect { Tina4::RateLimitPolicy.load! }.to raise_error(Tina4::RateLimitConfigError, /TINA4_TRUSTED_PROXIES/)
+      expect(Tina4.trusted_proxy?("10.1.2.3")).to be(false)
+      expect(Tina4.trusted_proxy?("::1")).to be(false)
+      expect(client_ip(peer: "10.1.2.3", headers: { "HTTP_X_FORWARDED_FOR" => "203.0.113.9" })).to eq("10.1.2.3")
+    ensure
+      Tina4::RateLimitPolicy.reset!
     end
   end
 

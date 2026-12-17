@@ -32,11 +32,11 @@ RSpec.describe "After hooks on a refused request" do
     list = trace
     app_wide = Class.new do
       define_singleton_method(:before_app_wide) { |req, res| list << "app before"; [req, res] }
-      define_singleton_method(:after_app_wide) { |req, res| list << "app after"; [req, res] }
+      define_singleton_method(:after_app_wide) { |req, res| list << "app after"; nil }
     end
     route_pair = Class.new do
       define_singleton_method(:before_route_pair) { |req, res| list << "route before"; [req, res] }
-      define_singleton_method(:after_route_pair) { |req, res| list << "route after"; [req, res] }
+      define_singleton_method(:after_route_pair) { |req, res| list << "route after"; nil }
     end
     Tina4::Middleware.use(app_wide)
     Tina4::Router.get("/ahr/guarded", middleware: [route_pair]) do |_request, response|

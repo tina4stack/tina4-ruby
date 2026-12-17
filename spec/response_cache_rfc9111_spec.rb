@@ -43,7 +43,7 @@ RSpec.describe "ResponseCache RFC 9111 conformance" do
     request, response = out
     response_headers.each { |k, v| response.headers[k] = v }
     response.json(body)
-    _req, response = cache.after_cache(request, response)
+    cache.after_cache(request, response)
     [response, :miss]
   end
 
