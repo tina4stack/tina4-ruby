@@ -433,6 +433,37 @@ RSpec.describe "the structured logger shared-fixture contract" do
     Tina4::Log.info("ready", { "z" => 1, "a" => { "y" => 2, "b" => 3 } })
   end
 
+  it "caller depth override names the wrappers caller" do
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    wrapper_caller
+    entry = JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+    expect(entry["function"]).to eq("wrapper_caller")        # the wrapper's caller
+    expect(entry["function"]).not_to eq("log_via_wrapper")   # not the wrapper itself
+  end
+
+  it "caller depth beyond the stack omits the function" do
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    log_off_the_top # must not raise
+    entry = JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+    expect(entry["message"]).to eq("off the top")
+    expect(entry).not_to have_key("function") # walked off the top: no name, no crash
+  end
+
+  # A logging wrapper that stamps its OWN caller, not itself (levels_back: 1).
+  def log_via_wrapper(message)
+    Tina4::Log.info(message, levels_back: 1)
+  end
+
+  def wrapper_caller
+    log_via_wrapper("through a wrapper")
+  end
+
+  def log_off_the_top
+    Tina4::Log.info("off the top", levels_back: 999)
+  end
+
   it "native scalar messages use json spelling" do
     Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
     [nil, true, false, 42, 1.5].each { |m| Tina4::Log.info(m) }
