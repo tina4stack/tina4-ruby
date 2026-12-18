@@ -8,6 +8,12 @@ https://tina4.com/ruby/36-releases
 
 ## 3.13.171 - 2026-12-17
 
+### Breaking: middleware hooks answer from one table (ADR-0045)
+
+- **An `after_*` hook that returns the `[request, response]` pair now answers 500.** It returns `nil` to keep the response, or a `Tina4::Response` to replace it. Anything else, the pair and `false` included, is logged as `middleware protocol error` and the request gets a 500. When the hook is global that is every routed page, health checks you route yourself included. Up to 3.13.170 the pair was accepted.
+- **Upgrading:** in every `after_*` hook, change `[request, response]` as the last line of the hook to `nil`. Changes the hook made to the response are kept.
+- `before_*` hooks still accept the pair. Returning something outside their table (`true`, a string, a pair carrying a different response) is now a logged 500 as well, instead of carrying on. `ResponseCache#after_cache` returns `nil`.
+
 ### A swallowed cache error is logged (ADR-0024)
 
 - A Redis/Valkey cache operation that hits a backend error still fails open (a miss, a no-op, `false`, a size of 0) and now logs a warning naming it: `Cache get failed; serving fail-open (backend error swallowed)`, for get, set, delete, clear and stats, on both the `redis` gem and the raw transport. At most one line per operation a minute; the next one says how many were held back. Building a backend that cannot be reached logs only the "falling back to 'file'" line. The raw transport no longer drops an error reply: a rejected `SELECT` makes the backend unavailable (it used to run on database 0), and an error reply to `SCAN` is logged instead of reading as an empty cache. Started by Schalk (SAB13711) in #255.
