@@ -116,8 +116,13 @@ what happens next (ADR-0045):
   does not swap objects: change the request and response in place. A response left at 400 or more
   after the hook stops the chain. Anything else is a logged 500.
 - `after_*`: change the response in place and return `nil`, or return a `Tina4::Response` to
-  replace it. Returning `[request, response]`, `false` or anything else is a logged 500. Every
+  replace it. The `[request, response]` pair also keeps it, with a logged warning (it was a 500 in
+  3.13.171 only). `false` or anything else is a logged 500. Every
   `after_*` runs, whatever an earlier one returned.
+
+A hook is a class method whose name starts with `before_` or `after_`. A middleware class with none would never
+run, so the app refuses to start and names the class and its route (`MiddlewareConfigError`,
+ADR-0123, 3.13.172).
 
 A Ruby method returns its last expression, so end every hook with `nil` on purpose.
 

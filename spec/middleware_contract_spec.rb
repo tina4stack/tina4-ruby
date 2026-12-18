@@ -158,6 +158,7 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
       next unless want["logged"]
 
       wanted = "#{MwContract::PROBE_CLASS[scope]}.#{kase["given"]["phase"]}_probe"
+      wanted += " #{want["log_contains"]}" if want["log_contains"]
       expect(log).to include(wanted), "#{where}: the log does not name #{wanted}"
     end
   end
@@ -212,7 +213,7 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
     expect(missing).to eq([])
     expect(MwContract::FIXTURE["_comment"].join("\n")).to include("tina4-ruby/spec/fixtures/middleware_contract.json")
     expect(MwContract::FIXTURE["scopes"]).to eq(%w[route global pre_match])
-    expect(MwContract::CASES.size).to eq(23)
+    expect(MwContract::CASES.size).to eq(24)
   end
 
   # ── before-hook-result-table ───────────────────────────────────────────────
@@ -287,7 +288,7 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
     run_case("MW-A03")
   end
 
-  it "mwa04 an after hook that returns the request and response pair is a protocol error, a clean 500, and the after chain continues" do
+  it "mwa04 an after hook that returns the request and response pair keeps the response, logs a warning, and the after chain continues" do
     run_case("MW-A04")
   end
 
@@ -309,5 +310,9 @@ RSpec.describe "Middleware hook-result contract (middleware_contract.json)" do
 
   it "mwa09 a clean 500 from an after hook keeps the fields the request set and drops the failed body's" do
     run_case("MW-A09")
+  end
+
+  it "mwa10 an after hook that returns a pair with another response is a protocol error, a clean 500, and the after chain continues" do
+    run_case("MW-A10")
   end
 end

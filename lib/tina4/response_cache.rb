@@ -199,7 +199,7 @@ module Tina4
       # @param response [Object]
       # Stores the response through the shared instance and returns nil: an
       # after hook that keeps the response returns nil (ADR-0045 after table; a
-      # returned pair would be a protocol error and a 500).
+      # returned pair would be kept too, with a warning in the log).
       #
       # @return [nil]
       def after_response_cache(request, response)
