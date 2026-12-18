@@ -811,6 +811,10 @@ module Tina4
       # clock. Raises Tina4::SystemRouteError, which stops the boot (ADR-0046).
       Tina4::Health.boot!
 
+      # A middleware without a hook would never run: a guard that guards nothing.
+      # Raises Tina4::MiddlewareConfigError, which stops the boot (ADR-0123).
+      Tina4::Middleware.assert_hooks!
+
       app = Tina4::RackApp.new(root_dir: root_dir)
       is_debug = Tina4::Env.is_truthy(ENV["TINA4_DEBUG"])
 

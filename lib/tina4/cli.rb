@@ -958,6 +958,10 @@ module Tina4
       # an app route on a reserved path, start the uptime clock (ADR-0046).
       Tina4::Health.boot!
 
+      # A middleware without a hook would never run: a guard that guards nothing.
+      # Raises Tina4::MiddlewareConfigError, which stops the boot (ADR-0123).
+      Tina4::Middleware.assert_hooks!
+
       # File watching is handled by the Rust CLI (tina4 serve). The framework
       # only needs POST /__dev/api/reload to update the mtime counter for browser polling.
       # No internal file watcher.

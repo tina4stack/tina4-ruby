@@ -14,6 +14,10 @@ module Tina4
   # Never raised to the caller: the dispatcher logs it and answers a clean 500.
   class MiddlewareProtocolError < TypeError; end
 
+  # A registered middleware has no hook, so it would never run (ADR-0123).
+  # Raised at boot, which stops it.
+  class MiddlewareConfigError < StandardError; end
+
   class Middleware
     class << self
       def before_handlers
@@ -46,6 +50,28 @@ module Tina4
       # The class should define static before_* and/or after_* methods.
       def use(klass)
         global_middleware << klass unless global_middleware.include?(klass)
+      end
+
+      # Whether the dispatcher finds any before_*/after_* hook on it.
+      def hooks?(klass)
+        before_methods_for(klass).any? || after_methods_for(klass).any?
+      end
+
+      # Refuse a middleware that would never run, at boot (ADR-0123).
+      #
+      # `def self.before` reads like a guard, but only before_* names are hooks,
+      # so the route it was attached to was served to everybody. Covers the global
+      # middleware and every route's own. Raises Tina4::MiddlewareConfigError.
+      def assert_hooks!(routes = Tina4::Router.routes)
+        used = global_middleware.map { |mw| [mw, "global"] }
+        routes.each do |route|
+          route.middleware.each do |mw|
+            next if mw.is_a?(::String) || Route.function_middleware?(mw) || Route.filter_middleware?(mw)
+
+            used << [mw, "#{route.method} #{route.path}"]
+          end
+        end
+        used.each { |mw, where| raise hookless_error(mw, where) unless hooks?(mw) }
       end
 
       # Global middleware that runs BEFORE route matching.
@@ -127,6 +153,12 @@ module Tina4
 
         # 2. Class-based middleware: call every before_* method (definition order)
         middleware_classes.each do |klass|
+          unless hooks?(klass)
+            # The boot refuses one of these (ADR-0123). One that arrived later, or
+            # through an entry point without a boot, must not open the route.
+            middleware_500(origin, "#{class_label(klass)}.before_*", hookless_error(klass), request)
+            return false
+          end
           before_methods_for(klass).each do |method_name|
             begin
               result = klass.send(method_name, request, response)
@@ -163,9 +195,9 @@ module Tina4
       # may add headers/logging). Never an unhandled crash.
       #
       # RETURN VALUES (ADR-0045, the AFTER table, #apply_after_result): a
-      # returned Tina4::Response replaces the current response, nil keeps it,
-      # and anything else (false and the [request, response] pair included) is
-      # a logged protocol error and a clean 500. Nothing halts the after pass:
+      # returned Tina4::Response replaces the current response, nil keeps it, so
+      # does the framework's own pair (with a logged warning), and anything else
+      # (false included) is a logged protocol error and a clean 500. Nothing halts the after pass:
       # the remaining after_* always run, and there is no status rule.
       def run_after(middleware_classes, request, response)
         origin = response
@@ -294,15 +326,45 @@ module Tina4
       #
       #   a Tina4::Response   replaces the current response
       #   nil                 keeps it
-      #   anything else       protocol error: logged, clean 500 (false and the
-      #                       [request, response] pair included)
+      #   [request, response] keeps it, and logs a warning once per hook. It is
+      #   (the framework's    what every after hook was told to return before
+      #   own)                3.13.171 and says the same as nil (amended 2026-12-18)
+      #   anything else       protocol error: logged, clean 500 (false included)
       #
       # Never halts: the remaining after_* hooks always run.
       def apply_after_result(result, request, response, label)
         return result if result.is_a?(Tina4::Response)
         return response if result.nil?
 
+        if own_pair?(result, request, response)
+          warn_pair(label)
+          return response
+        end
+
         protocol_error(response, label, result, "after", request)
+      end
+
+      # Log the older after-hook return form, once per hook per process.
+      def warn_pair(label)
+        @pair_warned ||= {}
+        return if @pair_warned[label]
+
+        @pair_warned[label] = true
+        Tina4::Log.warning(
+          "Middleware #{label} returned the request/response pair; the response was kept. " \
+          "An after hook returns nil, or a Response to replace it (ADR-0045)."
+        )
+      end
+
+      # The error for a middleware nothing would ever call, naming what it has.
+      def hookless_error(klass, where = nil)
+        target = klass.is_a?(Module) ? klass : klass.class
+        found = (klass.is_a?(Module) ? klass.singleton_methods(false) : target.instance_methods(false)).first(5)
+        Tina4::MiddlewareConfigError.new(
+          "Middleware #{class_label(klass)}#{" (#{where})" if where} has no before_* or after_* hook, so it " \
+          "would never run and would guard nothing. Name a hook such as before_check" \
+          "#{found.empty? ? "." : "; its methods are: #{found.join(", ")}."}"
+        )
       end
 
       # The framework's own [request, response] pair. A pair carrying any other
