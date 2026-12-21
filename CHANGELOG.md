@@ -6,6 +6,18 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/ruby/36-releases
 
+## 3.13.173 - 2026-12-21
+
+### Security
+
+- **GraphQL checks the arguments of the queries `from_orm` builds, and `Database#fetch` takes only whole numbers for `limit` and `offset`.** Both values were written into the SQL text unchecked, so a GraphQL list query could carry SQL in `offset` without signing in. A value that is not a whole number is refused before any SQL is built.
+- **Mail refuses a line break in an address, a header name or value, the reply-to, the subject, the from name or an attachment name.** These values were written into the message and the SMTP conversation as given, so one taken from a contact form could add headers or recipients, or send a message of its own. The send returns a failure naming the field, before it connects. A header value may still be folded: a line break, then a space or tab, then more text.
+
+### Upgrading
+
+- `limit:` and `offset:` raise `ArgumentError` for a fraction, an empty string, `true` or a symbol. A string of digits still works.
+- Arguments declared as a hash (`{ type: "Int!" }`) are now checked for type and for being required, as the string form always was.
+
 ## 3.13.172 - 2026-12-18
 
 ### Breaking: a middleware class without a hook stops the boot (ADR-0123)
