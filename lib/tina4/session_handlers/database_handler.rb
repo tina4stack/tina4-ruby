@@ -148,16 +148,30 @@ module Tina4
       # @param ttl [Integer] per-call lifetime in seconds; 0 uses the handler default
       def write(session_id, data, ttl = 0)
         ensure_table
-        effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
-        expires_at = effective_ttl.positive? ? Time.now.to_f + effective_ttl : 0.0
-        json_data = JSON.generate(data)
+        return update(session_id, data, ttl) if stored?(session_id)
 
-        existing = db.fetch_one("SELECT session_id FROM #{TABLE_NAME} WHERE session_id = ?", [session_id])
-        if existing
-          db.execute("UPDATE #{TABLE_NAME} SET data = ?, expires_at = ? WHERE session_id = ?", [json_data, expires_at, session_id])
-        else
-          db.execute("INSERT INTO #{TABLE_NAME} (session_id, data, expires_at) VALUES (?, ?, ?)", [session_id, json_data, expires_at])
-        end
+        db.execute("INSERT INTO #{TABLE_NAME} (session_id, data, expires_at) VALUES (?, ?, ?)",
+                   [session_id, JSON.generate(data), deadline(ttl)])
+      end
+
+      # Write a record only if it is still there: false when another request
+      # ended the session. An UPDATE never creates a row, so a session deleted
+      # meanwhile stays deleted. Whether it was there is read back: the drivers do
+      # not all report how many rows a statement touched.
+      def update(session_id, data, ttl = 0)
+        ensure_table
+        db.execute("UPDATE #{TABLE_NAME} SET data = ?, expires_at = ? WHERE session_id = ?",
+                   [JSON.generate(data), deadline(ttl), session_id])
+        stored?(session_id)
+      end
+
+      private def stored?(session_id)
+        !db.fetch_one("SELECT session_id FROM #{TABLE_NAME} WHERE session_id = ?", [session_id]).nil?
+      end
+
+      private def deadline(ttl)
+        effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
+        effective_ttl.positive? ? Time.now.to_f + effective_ttl : 0.0
       end
 
       def destroy(session_id)

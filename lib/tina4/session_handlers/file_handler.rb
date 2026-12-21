@@ -43,7 +43,7 @@ module Tina4
 
       def read(session_id)
         path = session_path(session_id)
-        return nil unless File.exist?(path)
+        return nil if !File.exist?(path) || File.exist?(ended_marker(path))
 
         stored = JSON.parse(retrying { File.read(path) })
         if expired?(stored, path)
@@ -73,14 +73,38 @@ module Tina4
       # @param data [Hash] the payload to store
       # @param ttl [Integer] per-call lifetime in seconds; 0 uses the handler default
       def write(session_id, data, ttl = 0)
-        effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
-        expires_at = effective_ttl.positive? ? Time.now.to_f + effective_ttl : 0.0
-        replace_file(session_path(session_id), JSON.generate({ "_data" => data, "_expires" => expires_at }))
+        path = session_path(session_id)
+        remove_file(ended_marker(path))
+        store(path, data, ttl)
+      end
+
+      # Write a record only if it is still there: false when another request
+      # logged out or regenerated, so this write does not bring the session back.
+      #
+      # #destroy leaves its marker BEFORE it removes the record. So a rename that
+      # landed after the removal always finds the marker here, and one that landed
+      # before it was removed with the record.
+      def update(session_id, data, ttl = 0)
+        path = session_path(session_id)
+        marker = ended_marker(path)
+        return false if File.exist?(marker) || !File.exist?(path)
+
+        store(path, data, ttl)
+        return true unless File.exist?(marker)
+
+        remove_file(path)
+        false
       end
 
       def destroy(session_id)
         path = session_path(session_id)
-        File.delete(path) if File.exist?(path)
+        return unless File.exist?(path)
+
+        begin
+          File.write(ended_marker(path), "")
+        ensure
+          remove_file(path)
+        end
       end
 
       def cleanup
@@ -103,6 +127,22 @@ module Tina4
       # error is reported. POSIX has neither window.
       WINDOWS_RETRIES = Gem.win_platform? ? 99 : 0
 
+      # How long #gc leaves the marker of an ended session on disk: it only has
+      # to outlast a save that was already writing.
+      ENDED_MARKER_SECONDS = 3600
+
+      # The marker #destroy leaves beside a record. A save that was already
+      # renaming its file into place finds it and takes the record away again.
+      def ended_marker(path)
+        File.join(File.dirname(path), "ended_#{File.basename(path)}")
+      end
+
+      def remove_file(path)
+        retrying { File.delete(path) }
+      rescue Errno::ENOENT
+        nil # already gone
+      end
+
       def retrying
         attempts = 0
         begin
@@ -116,16 +156,18 @@ module Tina4
         end
       end
 
-      # Write +text+ to +path+ whole or not at all: to a temporary file beside it,
+      # Write a record to +path+ whole or not at all: to a temporary file beside it,
       # then renamed over it. A request reading the session while another saves
       # it sees the old record or the new one, never a half-written file, which
       # read as no session at all and ended the session for that request. A
       # record the operator made read-only is still refused, as the in-place
       # write refused it: the rename alone would replace it.
-      def replace_file(path, text)
-        retrying { File.open(path, "r+") {} } if File.exist?(path)
+      def store(path, data, ttl)
+        retrying { File.open(path, "r+").close } if File.exist?(path)
+        effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
+        expires_at = effective_ttl.positive? ? Time.now.to_f + effective_ttl : 0.0
         tmp = "#{path}.#{SecureRandom.hex(6)}.tmp"
-        File.write(tmp, text)
+        File.write(tmp, JSON.generate({ "_data" => data, "_expires" => expires_at }))
         begin
           retrying { File.rename(tmp, path) }
         ensure
@@ -138,7 +180,11 @@ module Tina4
       def sweep(max_age = nil)
         return unless Dir.exist?(@dir)
 
-        Dir.glob(File.join(@dir, "sess_*")).each do |file|
+        Dir.glob(File.join(@dir, "{,ended_}sess_*")).each do |file|
+          if File.basename(file).start_with?("ended_")
+            File.delete(file) if Time.now - File.mtime(file) > ENDED_MARKER_SECONDS
+            next
+          end
           stored = begin
             JSON.parse(File.read(file))
           rescue JSON::ParserError

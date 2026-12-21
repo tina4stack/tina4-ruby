@@ -78,12 +78,24 @@ module Tina4
 
       # Write a session with a TTL (0 falls back to the configured default).
       def write(session_id, data, ttl = 0)
+        store("set", session_id, data, ttl)
+        nil
+      end
+
+      # `replace`: the server writes only a key that is still there. False when
+      # another request ended the session.
+      def update(session_id, data, ttl = 0)
+        store("replace", session_id, data, ttl)
+      end
+
+      private def store(verb, session_id, data, ttl)
         effective_ttl = exptime(ttl.to_i.positive? ? ttl.to_i : @ttl)
         payload = JSON.generate(data)
-        cmd = "set #{key(session_id)} 0 #{effective_ttl} #{payload.bytesize}\r\n"
+        cmd = "#{verb} #{key(session_id)} 0 #{effective_ttl} #{payload.bytesize}\r\n"
         resp = command("#{cmd}#{payload}\r\n",
                        ["STORED\r\n", "ERROR\r\n", "SERVER_ERROR", "CLIENT_ERROR"])
-        return if resp.start_with?("STORED")
+        return true if resp.start_with?("STORED")
+        return false if verb == "replace" && resp.start_with?("NOT_STORED")
 
         raise "Memcached did not store the session: #{resp[0, 80].inspect}"
       end

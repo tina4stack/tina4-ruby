@@ -12,10 +12,13 @@ https://tina4.com/ruby/36-releases
 
 - **GraphQL checks the arguments of the queries `from_orm` builds, and `Database#fetch` takes only whole numbers for `limit` and `offset`.** Both values were written into the SQL text unchecked, so a GraphQL list query could carry SQL in `offset` without signing in. A value that is not a whole number is refused before any SQL is built.
 - **Mail refuses a line break in an address, a header name or value, the reply-to, the subject, the from name or an attachment name.** These values were written into the message and the SMTP conversation as given, so one taken from a contact form could add headers or recipients, or send a message of its own. The send returns a failure naming the field, before it connects. A header value may still be folded: a line break, then a space or tab, then more text.
+- **A logout can no longer be undone.** A request that was saving the session when another one logged out wrote the deleted session back, so a copied cookie stayed signed in. A save now writes a stored session only while the store still holds it, on every store.
 - **Login guards you copied from our docs need one more check.** The guards in the documentation accepted any valid token, and the form token a public page carries is one, so a visitor could pass them. The docs and the skills now check `Tina4::Auth.identity_payload?(payload)`. The built-in guards always refused it.
 
 ### Upgrading
 
+- Log out with `destroy`. Our examples used `clear`, which empties the session and leaves it alive.
+- A session handler of your own works as before. Give it `update(id, data, ttl)`, which writes only a session that is still stored and answers whether it did, and a logout holds there too.
 - `limit:` and `offset:` raise `ArgumentError` for a fraction, an empty string, `true` or a symbol. A string of digits still works.
 - Arguments declared as a hash (`{ type: "Int!" }`) are now checked for type and for being required, as the string form always was.
 - If you wrote your own login guard with `valid_token`, add the identity check above.
