@@ -37,6 +37,11 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
       absent, 46 fb absent, 29 symlink EACCES (Developer Mode off), 2 session-engines (mysql), 2 timing under
       8 parallel suites (docs search 52.7ms vs 50ms budget - 30ms isolated; pg pool 0.61s vs 0.6s - passes
       isolated). Gate violations: only the MySQL/Firebird skips (driver absent).
+- [x] With the Firebird 5.0.4 and MariaDB 11.8.10 client libraries (below), run9 at 226e925, Windows 11 /
+      Ruby 3.3.10 / lab, `TINA4_REQUIRE_SERVICES=1`, HOME isolated: **9642 examples, 29 failures, 102
+      pending, 64m01s**. All 29 failures are `File.symlink` EACCES (Developer Mode off). All 102 pending carry
+      excused platform tags; the require-services gate reported no violation. Every MySQL and Firebird
+      spec ran against the lab.
 - [x] Linux CI at 0f51660: 9508 examples, 0 failures, 109 pending (ruby 3.x and 4.0); all 14 checks pass
 
 ## Failure classes (by cause)
@@ -145,6 +150,20 @@ Left behind, not registered as installed gems:
   show it. Safe to delete both directories. (`cache/mysql2-0.5.7.gem` predates this work: 2026-03-13.)
 - rdkafka 0.29.2: installed once against a locally built librdkafka, then `gem uninstall`ed (removed).
   The rdkafka 0.29.0 / 0.31.0 directories there predate this work.
+
+### Database client libraries (owner-approved 2026-12-05; downloaded by the coordinator, unpacked here only)
+| Library | Source | Size / sha256 (verified against the published digest) | Unpacked to |
+|---|---|---|---|
+| Firebird 5.0.4.1812 client | GitHub FirebirdSQL/firebird release v5.0.4, `Firebird-5.0.4.1812-0-windows-x64.zip` | 25,206,603 B / `01e844fce4d5f53272a76205dbc3a1ba4b782ab8e8eadcd808cdbccd9ce13b72` (= release asset digest) | `scratchpad/winsuite/W-ruby/firebird-client/` (whole zip; only `fbclient.dll` + `include/` are used; nothing run, no service, no registry) |
+| MariaDB 11.8.10 client (libmariadb) | `mariadb-11.8.10-winx64.zip` (MariaDB Server zip, downloads.mariadb.org) | 99,027,722 B / `05d04b46763ea3dc9111bfc82dc061e0a158c682a73d31ba34b13f2653c88d17` (= MariaDB REST API checksum) | `scratchpad/winsuite/W-ruby/mariadb-client/mariadb-11.8.10-winx64/`: only `lib/libmariadb.dll`, `lib/libmariadb.lib`, the 6 client auth plugins in `lib/plugin/`, `include/mysql/*`; `lib/mysqlclient.lib` is a copy of `libmariadb.lib` so mysql2's `have_library('mysqlclient')` links against it |
+
+Gems built against them (into C:/Ruby33-x64, like the other dev gems): `fb 0.10.0`, `mysql2 0.5.7`
+(this replaces the earlier failed mysql2 build directories). Build flags live only in the worktree's
+`.bundle/config` (`build.fb`, `build.mysql2`). At run time the libraries are found through
+`RUBY_DLL_PATH` (RubyInstaller's DLL search path) set in W-ruby's own env.sh, never the system PATH.
+No MSI, no installer, no service, no system PATH or registry change. RubyInstaller tried an automatic
+`pacman` install of libmariadbclient during the first mysql2 build; it failed on the stale keyring
+(signature errors) and installed nothing.
 
 Other:
 - RubyInstaller's MSYS2 ran its first-time setup when W-ruby ran a read-only `pacman -Ss` (it created
