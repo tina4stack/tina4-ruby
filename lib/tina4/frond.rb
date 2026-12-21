@@ -862,6 +862,15 @@ module Tina4
     # Tokenizer
     # -----------------------------------------------------------------------
 
+    # The template source of a token list. A TEXT token holding a tag opener came
+    # out of {% raw %}, so it goes back into one: joined as it stands, its text
+    # would become template code when the source is tokenized again.
+    def token_source(tokens)
+      tokens.map do |ttype, val|
+        ttype == TEXT && val.match?(/\{[{%#]/) ? "{% raw %}#{val}{% endraw %}" : val
+      end.join
+    end
+
     # Walk literal delimiters instead of retrying a whole-template regex at
     # every unmatched opener. This also bounds parsing on Ruby versions that
     # do not memoize regexp backtracking.
@@ -992,7 +1001,7 @@ module Tina4
           content, _, _ = strip_tag(raw)
           if content.start_with?("extends ")
             # Extends requires source-based execution for block extraction
-            source = tokens.map { |_, v| v }.join
+            source = token_source(tokens)
             return execute(source, context)
           end
         end
@@ -1121,16 +1130,17 @@ module Tina4
     #
     # The content chosen for each block -- the child override in `blocks`
     # if present, else the block's own default body -- is then
-    # recursively substituted against the SAME `blocks` map before being
-    # tokenized and rendered, so a block nested inside another block
-    # resolves correctly regardless of which template in the inheritance
+    # recursively substituted against the SAME `blocks` map, then rendered
+    # once here (its output goes back in as a placeholder, never re-parsed),
+    # so a block nested inside another block resolves correctly regardless of which template in the inheritance
     # chain declared the nesting (the root, an intermediate, however many
     # levels deep).
     #
     # {{ parent() }} / {{ super() }} inside a block still render that
     # block's OWN default content at this level (lazy, on first call).
-    def substitute_blocks(source, blocks, context)
+    def substitute_blocks(source, blocks, context, table = nil)
       engine = self
+      table ||= new_splice_table
       len = source.length
       pieces = []
       pos = 0
@@ -1177,7 +1187,7 @@ module Tina4
 
         parent_content = source[content_start...close_match.begin(0)]
         block_source = blocks.fetch(name, parent_content)
-        resolved_source = substitute_blocks(block_source, blocks, context)
+        resolved_source = substitute_blocks(block_source, blocks, context, table)
 
         # Make parent() and super() available inside child blocks
         rendered_parent = nil
@@ -1189,11 +1199,101 @@ module Tina4
         end
 
         block_ctx = context.merge("parent" => get_parent, "super" => get_parent)
-        pieces << render_tokens(tokenize(resolved_source), block_ctx)
+        # The body is rendered here, once; its output goes back in as a
+        # placeholder so the enclosing pass never re-parses it.
+        output = render_spliced(resolved_source, table, block_ctx)
+        key = "\x00FROND_BLOCK_#{table[:nonce]}_#{table[:out].length}\x00"
+        table[:out][key] = [output, live_source(resolved_source, parent_content, table)]
+        pieces << key
         pos = close_match.end(0)
       end
 
       pieces.join
+    end
+
+    # Per-render table of rendered block bodies, keyed by placeholder. The
+    # placeholder carries a fresh random nonce, so neither template text nor
+    # data can name an entry.
+    def new_splice_table
+      nonce = SecureRandom.hex(8)
+      { nonce: nonce, re: /\x00FROND_BLOCK_#{nonce}_\d+\x00/, out: {} }
+    end
+
+    # Render `source` whose block bodies were replaced by placeholders.
+    #
+    # substitute_blocks renders every block body ONCE and leaves a placeholder
+    # in its place; the rendered text is put back here at TOKEN level, as
+    # literal TEXT, after the surrounding template source has been tokenized,
+    # so block output is never parsed again: a context value such as {{7*7}}
+    # printed inside a block stays literal, exactly as it does in a template
+    # without extends (no template injection through inheritance).
+    #
+    # A {% live %} region is the exception: its SOURCE is rendered again on every
+    # refresh, so a block in one goes in as template source (its own, not its
+    # output). Data still never becomes template code, and the refresh shows the
+    # block with fresh data.
+    #
+    # A block tag inside a {{ }} / {% %} tag would put the output into expression
+    # source, so it is refused.
+    def render_spliced(source, table, context)
+      pattern = table[:re]
+      tokens = []
+      # Same region handle_live gives a live body: from {% live %} to the FIRST
+      # {% endlive %}.
+      in_live = false
+      tokenize(source).each do |ttype, val|
+        if ttype == BLOCK
+          tag = strip_tag(val)[0].split[0] || ""
+          if tag == "live"
+            in_live = true
+          elsif tag == "endlive"
+            in_live = false
+          end
+        end
+        if ttype == COMMENT || !val.match?(pattern)
+          tokens << [ttype, val]
+          next
+        end
+        unless ttype == TEXT
+          raise FrondSyntaxError, "a {% block %} cannot be placed inside a {{ }} or {% %} tag"
+        end
+        if in_live
+          tokens.concat(live_tokens(val, table))
+          next
+        end
+        # One TEXT token per source TEXT token, exactly as tokenize would have
+        # produced from the substituted text, so {%- -%} trims the same text it
+        # always did. A run that was only placeholders for empty output
+        # produced no token before, so it produces none.
+        text = val.gsub(pattern) { |key| table[:out].fetch(key)[0] }
+        tokens << [TEXT, text] unless text.empty?
+      end
+      render_tokens(tokens, context)
+    end
+
+    # {{ parent() }} / {{ super() }} on its own, and any use of either in a tag.
+    PARENT_CALL_RE = /\{\{-?\s*(?:parent|super)\(\s*\)\s*-?\}\}/
+    PARENT_USE_RE = /(?<![\w.])(?:parent|super)\s*\(/
+
+    # The tokens of a live region's text, its blocks as template source.
+    def live_tokens(text, table)
+      tokens = text.split(/(#{table[:re]})/).flat_map do |part|
+        block = table[:out][part]
+        block ? tokenize(block[1]) : [[TEXT, part]]
+      end
+      tokens.reject! { |token| token == [TEXT, ""] }
+      if tokens.any? { |ttype, val| [VAR, BLOCK].include?(ttype) && val.match?(PARENT_USE_RE) }
+        raise FrondSyntaxError, "in a block inside a {% live %} region, use parent() / super() " \
+                                "on its own, as {{ parent() }}"
+      end
+      tokens
+    end
+
+    # A block's source with its nested blocks and {{ parent() }} written out.
+    def live_source(source, parent_content, table)
+      # The layout's own content has no parent: a parent() in it prints nothing.
+      parent_content = parent_content.gsub(PARENT_CALL_RE, "")
+      source.gsub(table[:re]) { |key| table[:out].fetch(key)[1] }.gsub(PARENT_CALL_RE) { parent_content }
     end
 
     def render_with_blocks(parent_source, context, child_blocks)
@@ -1243,8 +1343,12 @@ module Tina4
       # Depth-aware block substitution (handles a block nested inside
       # another block at ANY level of the chain, including the root
       # itself -- see substitute_blocks).
-      result = substitute_blocks(parent_source, child_blocks, context)
-      render_tokens(tokenize(result), context)
+      table = new_splice_table
+      result = substitute_blocks(parent_source, child_blocks, context, table)
+      # Render the root's own tokens (text, vars outside blocks); the
+      # already-rendered block output is spliced back in as literal text and
+      # is NOT rendered a second time.
+      render_spliced(result, table, context)
     end
 
     # -----------------------------------------------------------------------
@@ -3014,7 +3118,7 @@ module Tina4
       end
 
       # Register the raw body source so the auto endpoint can re-render it.
-      @@class_live_fragments[name] = body_tokens.map { |t| t[1] }.join
+      @@class_live_fragments[name] = token_source(body_tokens)
 
       endpoint = src || ("/__frond/live/" + name)
       attrs = [%(data-frond-live="#{Frond.live_attr(name)}"), %(id="live-#{Frond.live_attr(name)}")]

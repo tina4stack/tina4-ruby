@@ -50,6 +50,16 @@ module Tina4
         end
       end
 
+      # SET ... XX: the server writes only a key that is still there. False when
+      # another request ended the session.
+      def update(session_id, data, ttl = 0)
+        effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
+        expiry = effective_ttl.positive? ? ["EX", effective_ttl.to_s] : []
+        command = ["SET", "#{@prefix}#{session_id}", JSON.generate(data), *expiry, "XX"]
+        reply = @redis ? @redis.call(*command) : @resp.command(*command)
+        !reply.nil?
+      end
+
       def destroy(session_id)
         key = "#{@prefix}#{session_id}"
         @redis ? @redis.del(key) : @resp.del(key)

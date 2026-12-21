@@ -863,34 +863,49 @@ module Tina4
       true
     end
 
+    # The items of a list argument that do not fit its item type.
+    def list_item_errors(arg_name, items, declared_type, base_type, field_name)
+      items.each_with_index.filter_map do |item, i|
+        next if item.nil? ? declared_type !~ /!\s*\]/ : coerce_check(item, base_type)
+
+        argument_error("Argument '#{arg_name}[#{i}]' on field '#{field_name}' expected #{base_type}, got #{item.class}", field_name)
+      end
+    end
+
     # Validate resolved args against declared types.
     def validate_args(args, arg_configs, field_name)
-      errors = []
-      arg_configs.each do |arg_name, declared_type|
-        value = args[arg_name]
-        is_non_null = declared_type.to_s.end_with?("!")
-        base_type = declared_type.to_s.gsub(/[!\[\]]/, "").strip
-
-        if is_non_null && (value.nil? || value == "")
-          errors << {
-            "message" => "Argument '#{arg_name}' on field '#{field_name}' is required (type: #{declared_type})",
-            "path" => [field_name]
-          }
-          next
-        end
-
-        next if value.nil?
-
-        if %w[Int Float Boolean String ID].include?(base_type)
-          unless coerce_check(value, base_type)
-            errors << {
-              "message" => "Argument '#{arg_name}' on field '#{field_name}' expected type #{base_type}, got #{value.class}",
-              "path" => [field_name]
-            }
-          end
-        end
+      arg_configs.flat_map do |arg_name, declared|
+        # Parsed arguments carry String keys; a schema may name them by Symbol.
+        value = args.key?(arg_name) ? args[arg_name] : args[arg_name.to_s]
+        argument_errors(arg_name, value, argument_type(declared), field_name)
       end
-      errors
+    end
+
+    # An argument is declared either as a bare type ("Int!") or as a hash
+    # ({ type: "Int!" }, the form from_orm and the docs use). Read the type out of
+    # the hash: its to_s never matched a type name, so every hash-declared argument
+    # skipped both the required and the type check.
+    def argument_type(declared)
+      declared = declared[:type] || declared["type"] if declared.is_a?(Hash)
+      declared.to_s
+    end
+
+    def argument_errors(arg_name, value, declared_type, field_name)
+      base_type = declared_type.gsub(/[!\[\]]/, "").strip
+      if value.nil? || value == ""
+        return [argument_error("Argument '#{arg_name}' on field '#{field_name}' is required (type: #{declared_type})", field_name)] if declared_type.end_with?("!")
+        return [] if value.nil?
+      end
+      # A list argument checks each item against the item type, as the Python
+      # master does; the list itself is not a scalar.
+      return list_item_errors(arg_name, value, declared_type, base_type, field_name) if declared_type.start_with?("[") && value.is_a?(Array)
+      return [] if coerce_check(value, base_type)
+
+      [argument_error("Argument '#{arg_name}' on field '#{field_name}' expected type #{base_type}, got #{value.class}", field_name)]
+    end
+
+    def argument_error(message, field_name)
+      { "message" => message, "path" => [field_name] }
     end
 
     def coerce_check(value, type_name)

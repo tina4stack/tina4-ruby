@@ -456,6 +456,24 @@ module Tina4
       TRAILING_LIMIT_RE.match?(scrub_sql_text(sql))
     end
 
+    # The pagination value #fetch writes into the SQL text, as an Integer.
+    #
+    # Every driver's apply_limit interpolates limit and offset into the SQL
+    # ("LIMIT n OFFSET m", FIRST/SKIP, OFFSET/FETCH), so whatever reaches it
+    # becomes SQL. A String such as "(SELECT ...)" or "0; DROP TABLE t" used to
+    # pass straight through. Only a whole number gets through: an Integer, a
+    # whole Float/Rational/BigDecimal, or a String of digits. Anything else
+    # raises ArgumentError before any SQL is built. nil and false stay "none".
+    def self.pagination_integer(value, name)
+      return value || nil if !value || value.is_a?(Integer)
+
+      whole = case value
+              when String then Integer(value, 10, exception: false)
+              when Numeric then value.to_i if value.real? && (value % 1).zero?
+              end
+      whole || raise(ArgumentError, "#{name} must be an integer, got #{value.class}: #{value.inspect[0, 40]}")
+    end
+
     # Strip a trailing TOP-LEVEL ORDER BY, for the COUNT probe ONLY.
     #
     # SQL Server rejects an ORDER BY inside a derived table unless TOP/OFFSET/
@@ -944,6 +962,8 @@ module Tina4
     # DB cache. The default `false` preserves the cached behaviour. Parity with
     # Python db.fetch(no_cache=) / PHP / Node.
     def fetch(sql, params = [], limit: 100, offset: nil, no_cache: false)
+      limit = Tina4::Database.pagination_integer(limit, "limit")
+      offset = Tina4::Database.pagination_integer(offset, "offset")
       offset ||= 0
       drv = current_driver
 

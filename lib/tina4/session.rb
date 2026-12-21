@@ -274,7 +274,9 @@ module Tina4
     # changes are kept. Across processes the saves can still overlap: each writes
     # a whole record (the file store renames a finished file into place), so the
     # record is never left broken, but the later save can drop what the earlier
-    # one changed (last writer wins).
+    # one changed (last writer wins). A logout is the exception: a stored session
+    # is written only while the store still holds it (the handler's #update), so
+    # no save brings one back.
     def save
       return true if @id.nil? || fresh?
       # The id came from the cookie through a failed read: the store has not
@@ -299,22 +301,30 @@ module Tina4
       !@id.nil? && @stored == true
     end
 
+    # Another request ended this session: forget it and write nothing.
+    private def end_session
+      forget
+      @ended = true
+      true
+    end
+
     private def save_merged
       record = @data
-      if @stored
+      resumed = @stored
+      if resumed
         current, failed = current_record
         # Whether the record still exists is unknown, so nothing is written;
         # the dirty flag is kept for a later retry.
         return false if failed
 
-        if current.nil?
-          forget
-          @ended = true
-          return true
-        end
+        return end_session if current.nil?
+
         record = merged(current) unless @cleared
       end
-      if safe_write(@id, record, @ttl)
+      written = resumed ? safe_update(@id, record, @ttl) : safe_write(@id, record, @ttl)
+      return end_session if written == :gone
+
+      if written
         @modified = false
         # An empty record is no session (#start never adopts one), so the next
         # save writes whole rather than take this request's own empty write for
@@ -715,6 +725,19 @@ module Tina4
         @handler.write(session_id, data)
       end
       true
+    rescue StandardError => e
+      log_backend_error("write", e)
+      raise if @strict
+      false
+    end
+
+    # Write a session the store already holds. :gone when another request ended
+    # it, false when the backend failed. A custom handler without #update is
+    # written to as before.
+    def safe_update(session_id, data, ttl)
+      return safe_write(session_id, data, ttl) if degraded? || !@handler.respond_to?(:update)
+
+      @handler.update(session_id, data, ttl || 0) ? true : :gone
     rescue StandardError => e
       log_backend_error("write", e)
       raise if @strict

@@ -251,6 +251,7 @@ module Tina4
       # recipients) and preserve the originals in a header. Subject/body/
       # attachments are untouched; #send's return shape is unchanged. Read
       # fresh per call, matching should_capture?'s own env-read style.
+      original_recipients = normalize_recipients(to) + normalize_recipients(cc) + normalize_recipients(bcc)
       redirect_to = parse_mail_redirect_list(ENV["TINA4_MAIL_REDIRECT_TO"])
       unless redirect_to.empty?
         original_to = (normalize_recipients(to) + normalize_recipients(cc) + normalize_recipients(bcc)).join(", ")
@@ -258,6 +259,19 @@ module Tina4
         cc = []
         bcc = []
         headers = (headers || {}).merge("X-Tina4-Original-To" => original_to)
+      end
+
+      # The envelope reads the recipients through normalize_recipients; the To
+      # and Cc headers write Array(...).join, which expands a Set or a Struct
+      # that normalize_recipients would only inspect. Both are checked.
+      line_break = find_line_break(subject, original_recipients + normalize_recipients(to) +
+                                   normalize_recipients(cc) + normalize_recipients(bcc) +
+                                   [Array(to).join(", "), Array(cc).join(", ")],
+                                   reply_to, headers, attachments)
+      if line_break
+        return { success: false, id: nil,
+                 message: "Refusing to send: #{line_break} contains a line break (CR or LF), " \
+                          "which would add mail headers or SMTP commands" }
       end
 
       message_id = "<#{SecureRandom.uuid}@#{@host}>"
@@ -544,6 +558,50 @@ module Tina4
       return :plain if @username && @password
 
       nil
+    end
+
+    # Name the first value that would break out of its header line or SMTP
+    # command, or return nil when there is none.
+    #
+    # build_message writes the from name and address, subject, recipients,
+    # reply-to, every custom header and each attachment's name and type into
+    # the message as `Name: value` lines, and the SMTP client turns any CR or
+    # LF in the DATA block into CRLF. A line break in any of them therefore
+    # starts a new header (or, after a blank line, a new body), so a Reply-To
+    # or Subject taken from a contact form could add headers. The subject is
+    # only encoded when it is not ASCII, so it is checked too. Refused rather
+    # than stripped, as the Python master does (its email and smtplib modules
+    # raise). The from name, subject, reply-to and custom header values only
+    # ever reach a header, so they may still be folded, as the Python master
+    # accepts: CRLF or LF, then spaces or tabs, then more text continues the
+    # same header. Addresses also reach SMTP commands and are never folded.
+    # Compared as bytes, so a value that is not valid UTF-8 is checked rather
+    # than raising.
+    def find_line_break(subject, recipients, reply_to, headers, attachments)
+      mail_fields(subject, recipients, reply_to, headers, attachments).each do |label, value, may_fold|
+        text = value.to_s.b
+        text = text.gsub(/\r?\n[ \t]++(?=\S)/n, " ") if may_fold
+        return label if text.match?(/[\r\n]/n)
+      end
+      nil
+    end
+
+    # Every value #send writes into a header or an SMTP command: its name in a
+    # refusal, the value, and whether it may be folded.
+    def mail_fields(subject, recipients, reply_to, headers, attachments)
+      [["the from address", @from_address, false], ["the from name", @from_name, true],
+       ["the subject", subject, true], ["the reply-to address", reply_to, true]] +
+        recipients.map { |recipient| ["a recipient address", recipient, false] } +
+        (headers || {}).flat_map { |name, value| [["a header name", name, false], ["the #{name} header", value, true]] } +
+        Array(attachments).flat_map { |attachment| attachment_names(attachment) }
+                          .map { |part| ["an attachment file name or type", part, false] }
+    end
+
+    def attachment_names(attachment)
+      return [File.basename(attachment)] if attachment.is_a?(String) && !attachment.include?("\0")
+      return [] unless attachment.is_a?(Hash)
+
+      [attachment[:filename] || attachment[:name], attachment[:mime_type] || attachment[:content_type]]
     end
 
     def normalize_recipients(value)

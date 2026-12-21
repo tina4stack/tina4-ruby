@@ -87,6 +87,7 @@ To protect a **GET** route (public by default), register it with `Tina4.secure_g
 Other `Tina4::Auth` helpers:
 ```ruby
 Tina4::Auth.valid_token(token)      # => decoded payload Hash on success, nil on failure
+Tina4::Auth.identity_payload?(p)    # gate a login on THIS: valid_token also accepts a form token
 Tina4::Auth.get_payload(token)      # decode WITHOUT verifying (read claims only)
 Tina4::Auth.refresh_token(token)    # re-issue a fresh token if the current one is valid
 ```
@@ -187,7 +188,7 @@ Tina4.get "/dashboard" do |request, response|
 end
 
 Tina4.get "/logout" do |request, response|
-  request.session.clear
+  request.session.destroy
   response.redirect("/")
 end
 ```

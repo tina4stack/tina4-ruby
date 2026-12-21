@@ -186,15 +186,27 @@ module Tina4
       # @param data [Hash] the payload to store
       # @param ttl [Integer] per-call lifetime in seconds; 0 uses the handler default
       def write(session_id, data, ttl = 0)
+        store(session_id, data, ttl, upsert: true)
+      end
+
+      # The same write without the upsert: false when another request ended the
+      # session, so this one does not bring it back.
+      def update(session_id, data, ttl = 0)
+        store(session_id, data, ttl, upsert: false).positive?
+      end
+
+      # How many documents the server matched (the gem and the wire client).
+      private def store(session_id, data, ttl, upsert:)
         effective_ttl = ttl.to_i.positive? ? ttl.to_i : @ttl
         now = Time.now
         expires_at = effective_ttl.positive? ? now.to_f + effective_ttl : 0.0
-        collection.update_one(
+        result = collection.update_one(
           { _id: session_id },
           { "$set" => { data: data, expires_at: expires_at,
                         updated_at: now - (@ttl - effective_ttl) } },
-          upsert: true
+          upsert: upsert
         )
+        (result.is_a?(Hash) ? result["n"] : result.matched_count).to_i
       end
 
       def destroy(session_id)
