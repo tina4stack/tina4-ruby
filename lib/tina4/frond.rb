@@ -1291,6 +1291,8 @@ module Tina4
 
     # A block's source with its nested blocks and {{ parent() }} written out.
     def live_source(source, parent_content, table)
+      # The layout's own content has no parent: a parent() in it prints nothing.
+      parent_content = parent_content.gsub(PARENT_CALL_RE, "")
       source.gsub(table[:re]) { |key| table[:out].fetch(key)[1] }.gsub(PARENT_CALL_RE) { parent_content }
     end
 
