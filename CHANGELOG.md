@@ -10,13 +10,20 @@ https://tina4.com/ruby/36-releases
 
 ### Security
 
+- **What a block prints is text, never template code.** In a template with `{% extends %}` the output of every block was rendered a second time, so a visitor's text holding `{{ ... }}` ran as a template and could read everything the page was given. A block is rendered once now, and its output goes into the page as it is. If you update for one thing, update for this.
 - **GraphQL checks the arguments of the queries `from_orm` builds, and `Database#fetch` takes only whole numbers for `limit` and `offset`.** Both values were written into the SQL text unchecked, so a GraphQL list query could carry SQL in `offset` without signing in. A value that is not a whole number is refused before any SQL is built.
 - **Mail refuses a line break in an address, a header name or value, the reply-to, the subject, the from name or an attachment name.** These values were written into the message and the SMTP conversation as given, so one taken from a contact form could add headers or recipients, or send a message of its own. The send returns a failure naming the field, before it connects. A header value may still be folded: a line break, then a space or tab, then more text.
 - **A logout can no longer be undone.** A request that was saving the session when another one logged out wrote the deleted session back, so a copied cookie stayed signed in. A save now writes a stored session only while the store still holds it, on every store.
 - **Login guards you copied from our docs need one more check.** The guards in the documentation accepted any valid token, and the form token a public page carries is one, so a visitor could pass them. The docs and the skills now check `Tina4::Auth.identity_payload?(payload)`. The built-in guards always refused it.
 
+### Fixed
+
+- `{% raw %}` text stays raw when an extending template comes from the cache and when a live region refreshes. A block inside a `{% live %}` region refreshes with fresh data; it used to stay as it was first shown.
+
 ### Upgrading
 
+- A page that printed template code from its data through a block, on purpose, prints it as text now. Render such text with `render_string` yourself, and only when you wrote it.
+- A `{% block %}` written inside a `{{ }}` or `{% %}` tag is an error.
 - Log out with `destroy`. Our examples used `clear`, which empties the session and leaves it alive.
 - A session handler of your own works as before. Give it `update(id, data, ttl)`, which writes only a session that is still stored and answers whether it did, and a logout holds there too.
 - `limit:` and `offset:` raise `ArgumentError` for a fraction, an empty string, `true` or a symbol. A string of digits still works.
