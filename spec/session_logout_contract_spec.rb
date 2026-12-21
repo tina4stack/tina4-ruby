@@ -78,7 +78,12 @@ RSpec.describe "Session logout contract" do
       workers = (["save"] * contract["savers"] + ["logout"]).map do |mode|
         Open3.popen2e(RbConfig.ruby, worker_file, mode, list, contract["slot_seconds"].to_s)
       end
-      workers.each { |_, output, _| expect(output.gets.to_s.strip).to eq("READY") }
+      # A worker may log, to the same stream, before it is ready.
+      workers.each do |_, output, _|
+        said = []
+        said << output.gets.to_s.strip until said.last == "READY" || output.eof?
+        expect(said.last).to eq("READY"), said.join("\n")
+      end
       start = Time.now.to_f + 0.1
       workers.each { |input, _, _| input.puts(start) }
       results = workers.map do |input, output, thread|
