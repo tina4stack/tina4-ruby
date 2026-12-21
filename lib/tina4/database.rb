@@ -465,16 +465,13 @@ module Tina4
     # whole Float/Rational/BigDecimal, or a String of digits. Anything else
     # raises ArgumentError before any SQL is built. nil and false stay "none".
     def self.pagination_integer(value, name)
-      case value
-      when nil, false then return nil
-      when Integer then return value
-      when Numeric
-        return value.to_i if (!value.respond_to?(:finite?) || value.finite?) && value == value.to_i
-      when String
-        return value.to_i if value.encoding.ascii_compatible? && value.valid_encoding? &&
-                             value.match?(/\A\s*[-+]?\d+\s*\z/)
-      end
-      raise ArgumentError, "#{name} must be an integer, got #{value.class}: #{value.inspect[0, 40]}"
+      return value || nil if !value || value.is_a?(Integer)
+
+      whole = case value
+              when String then Integer(value, 10, exception: false)
+              when Numeric then value.to_i if value.real? && (value % 1).zero?
+              end
+      whole || raise(ArgumentError, "#{name} must be an integer, got #{value.class}: #{value.inspect[0, 40]}")
     end
 
     # Strip a trailing TOP-LEVEL ORDER BY, for the COUNT probe ONLY.
@@ -966,7 +963,8 @@ module Tina4
     # Python db.fetch(no_cache=) / PHP / Node.
     def fetch(sql, params = [], limit: 100, offset: nil, no_cache: false)
       limit = Tina4::Database.pagination_integer(limit, "limit")
-      offset = Tina4::Database.pagination_integer(offset, "offset") || 0
+      offset = Tina4::Database.pagination_integer(offset, "offset")
+      offset ||= 0
       drv = current_driver
 
       # v3.13.12: strip trailing `;` so the driver's apply_limit

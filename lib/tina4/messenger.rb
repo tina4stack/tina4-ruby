@@ -578,33 +578,30 @@ module Tina4
     # Compared as bytes, so a value that is not valid UTF-8 is checked rather
     # than raising.
     def find_line_break(subject, recipients, reply_to, headers, attachments)
-      breaks = ->(value) { !value.nil? && value.to_s.b.match?(/[\r\n]/n) }
-      breaks_unfolded = ->(value) { !value.nil? && breaks.(value.to_s.b.gsub(/\r?\n[ \t]++(?=\S)/n, " ")) }
-
-      return "the from address" if breaks.(@from_address)
-      return "the from name" if breaks_unfolded.(@from_name)
-      return "the subject" if breaks_unfolded.(subject)
-      return "a recipient address" if recipients.any? { |recipient| breaks.(recipient) }
-      return "the reply-to address" if breaks_unfolded.(reply_to)
-
-      (headers || {}).each do |name, value|
-        return "a header name" if breaks.(name)
-        return "the #{name} header" if breaks_unfolded.(value)
+      mail_fields(subject, recipients, reply_to, headers, attachments).each do |label, value, may_fold|
+        text = value.to_s.b
+        text = text.gsub(/\r?\n[ \t]++(?=\S)/n, " ") if may_fold
+        return label if text.match?(/[\r\n]/n)
       end
-
-      Array(attachments).each do |attachment|
-        parts = if attachment.is_a?(Hash)
-                  [attachment[:filename] || attachment[:name],
-                   attachment[:mime_type] || attachment[:content_type]]
-                elsif attachment.is_a?(String) && File.exist?(attachment)
-                  [File.basename(attachment)]
-                else
-                  []
-                end
-        return "an attachment file name or type" if parts.any? { |part| breaks.(part) }
-      end
-
       nil
+    end
+
+    # Every value #send writes into a header or an SMTP command: its name in a
+    # refusal, the value, and whether it may be folded.
+    def mail_fields(subject, recipients, reply_to, headers, attachments)
+      [["the from address", @from_address, false], ["the from name", @from_name, true],
+       ["the subject", subject, true], ["the reply-to address", reply_to, true]] +
+        recipients.map { |recipient| ["a recipient address", recipient, false] } +
+        (headers || {}).flat_map { |name, value| [["a header name", name, false], ["the #{name} header", value, true]] } +
+        Array(attachments).flat_map { |attachment| attachment_names(attachment) }
+                          .map { |part| ["an attachment file name or type", part, false] }
+    end
+
+    def attachment_names(attachment)
+      return [File.basename(attachment)] if attachment.is_a?(String) && !attachment.include?("\0")
+      return [] unless attachment.is_a?(Hash)
+
+      [attachment[:filename] || attachment[:name], attachment[:mime_type] || attachment[:content_type]]
     end
 
     def normalize_recipients(value)
