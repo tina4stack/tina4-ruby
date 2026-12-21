@@ -53,6 +53,8 @@ module Tina4
 
       # Paginated fetch
       def fetch(sql, limit = 100, offset = nil)
+        limit = Tina4::Database.pagination_integer(limit, "limit")
+        offset = Tina4::Database.pagination_integer(offset, "offset")
         effective_sql = sql
         if limit
           effective_sql = "#{sql} LIMIT #{limit}"
@@ -141,6 +143,8 @@ module Tina4
       # trailing `-- comment` and the engine ignores it (see the note on
       # Drivers::SqliteDriver#apply_limit).
       def apply_limit(sql, limit, offset = 0)
+        limit = Tina4::Database.pagination_integer(limit, "limit")
+        offset = Tina4::Database.pagination_integer(offset, "offset") || 0
         "#{sql}\nLIMIT #{limit} OFFSET #{offset}"
       end
     end

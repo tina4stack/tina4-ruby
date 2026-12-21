@@ -867,7 +867,13 @@ module Tina4
     def validate_args(args, arg_configs, field_name)
       errors = []
       arg_configs.each do |arg_name, declared_type|
-        value = args[arg_name]
+        # Parsed arguments carry String keys; a schema may name them by Symbol.
+        value = args.key?(arg_name) ? args[arg_name] : args[arg_name.to_s]
+        # An argument is declared either as a bare type ("Int!") or as a hash
+        # ({ type: "Int!" }, the form from_orm and the docs use). Read the type
+        # out of the hash: its to_s never matched a type name, so every
+        # hash-declared argument skipped both the required and the type check.
+        declared_type = declared_type[:type] || declared_type["type"] if declared_type.is_a?(Hash)
         is_non_null = declared_type.to_s.end_with?("!")
         base_type = declared_type.to_s.gsub(/[!\[\]]/, "").strip
 
@@ -880,6 +886,21 @@ module Tina4
         end
 
         next if value.nil?
+
+        # A list argument checks each item against the item type, as the Python
+        # master does; the list itself is not a scalar.
+        if declared_type.to_s.start_with?("[") && value.is_a?(Array)
+          value.each_with_index do |item, i|
+            next if item.nil? && declared_type.to_s !~ /!\s*\]/
+            next if !item.nil? && (!%w[Int Float Boolean String ID].include?(base_type) || coerce_check(item, base_type))
+
+            errors << {
+              "message" => "Argument '#{arg_name}[#{i}]' on field '#{field_name}' expected #{base_type}, got #{item.class}",
+              "path" => [field_name]
+            }
+          end
+          next
+        end
 
         if %w[Int Float Boolean String ID].include?(base_type)
           unless coerce_check(value, base_type)
