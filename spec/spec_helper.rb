@@ -118,6 +118,8 @@ TINA4_GATE_OPTIONAL_ENGINES = {
   "postgres" => %w[TINA4_TEST_PG_URL],
   "postgis" => %w[TINA4_TEST_POSTGIS_URL],
   "mysql" => %w[TINA4_TEST_MYSQL_URL],
+  # A second MySQL 8 started without TLS (spec/mysql_transport_spec.rb).
+  "mysql-notls" => %w[TINA4_TEST_MYSQL_NOTLS_URL TINA4_TEST_MYSQL_NOTLS_SHA2_URL],
   "mssql" => %w[TINA4_TEST_MSSQL_URL],
   "swoole" => %w[TINA4_TEST_SWOOLE],
   "oidc" => %w[TINA4_TEST_OIDC_ISSUER],
