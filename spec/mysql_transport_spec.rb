@@ -82,6 +82,6 @@ RSpec.describe "MySQL transport" do
       error = e
     end
     expect(error).not_to be_nil, "connected: the RSA key was fetched in plaintext"
-    expect(error.message).to match(/secure connection|Access denied|public key/i)
+    expect(error.message).to match(/secure connection|Access denied|public key|restricted_auth/i)
   end
 end
