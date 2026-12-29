@@ -21,6 +21,7 @@ tina4-python. A source that raises stays an ERROR `SSE/stream source error`.
 ## Tests (real server, real client, no doubles)
 - [x] built-in: hang-up logged at DEBUG, no source error, the source stops and its `ensure` runs, server still answers
 - [x] built-in: a raising source logged once at ERROR, server still answers
+- [x] built-in + puma: a RESET connection (SO_LINGER 0: ECONNRESET / ECONNABORTED, WinError 10054 / 10053) is a normal leave: DEBUG, nothing at ERROR
 - [x] puma: the same two
 
 ## Bugs

@@ -166,6 +166,26 @@ RSpec.describe "SSE client leaving, on a real server" do
         expect(@server.get("/ping")&.first).to eq(200)
       end
 
+      it "treats a RESET connection as a normal leave, whatever the OS calls it" do
+        sock, buffer = SseClientGoneProbe.open_stream(@server, "/sse/ticks")
+        expect(buffer).to include("data: tick 1\n\n")
+        # SO_LINGER 0: the kernel sends an RST, so the server's next write fails
+        # with ECONNRESET / ECONNABORTED (WinError 10054 / 10053 on Windows),
+        # not EPIPE - a client leaving all the same.
+        sock.setsockopt(Socket::SOL_SOCKET, Socket::SO_LINGER, [1, 0].pack("ii"))
+        sock.close
+
+        expect(SseClientGoneProbe.wait_for { SseClientGoneProbe.events(@server).include?("ticks closed") })
+          .to be(true), "the stream never ended after the reset:\n#{@server.log[-2000..]}"
+        expect(SseClientGoneProbe.wait_for { SseClientGoneProbe.records(@server, "SSE/stream client disconnected").any? })
+          .to be(true), "no client-disconnected line in the server log:\n#{@server.log[-2000..]}"
+        levels = SseClientGoneProbe.records(@server, "SSE/stream client disconnected").map { |r| r["level"] }.uniq
+        expect(levels).to eq(["DEBUG"])
+        errors = SseClientGoneProbe.records(@server, "").select { |r| %w[ERROR CRITICAL].include?(r["level"]) }
+        expect(errors).to eq([])
+        expect(@server.get("/ping")&.first).to eq(200)
+      end
+
       it "still logs a source that raises as an ERROR source error" do
         sock, buffer = SseClientGoneProbe.open_stream(@server, "/sse/boom")
         expect(buffer).to include("data: one\n\n")
