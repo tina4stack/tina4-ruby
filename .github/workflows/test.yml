@@ -752,6 +752,9 @@ jobs:
       # 0 failures, 0 pending), not a literal total: rspec exits 0 when every
       # example is pending, and a literal count goes red the day one is added.
       - name: Run every Firebird example (no-silent-skip guard)
+        # The suite takes about a minute. A native crash in the Ruby VM can hang
+        # its crash reporter for the job's whole 6-hour default, so bound it.
+        timeout-minutes: 15
         env:
           TINA4_REQUIRE_SERVICES: '1'
           TINA4_NO_BROWSER: 'true'
