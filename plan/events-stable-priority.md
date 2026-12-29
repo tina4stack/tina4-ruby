@@ -23,6 +23,6 @@
 - [x] `sort_by!` isn't stable, so equal priorities lost registration order once an event had more than a handful of listeners
 
 ## Commits
-- (filled in on commit)
+- e75c924  events: keep registration order at equal priority
 
 ## Status: Complete
