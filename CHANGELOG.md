@@ -6,6 +6,17 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/ruby/36-releases
 
+## Unreleased
+
+### Security
+
+- **A GraphQL query returns only the fields it selects, whatever the resolver returns.** A resolver that returned `db.fetch(...)` or an ORM record (`Model.find_by_id`, `Model.create`) had its value sent whole, so every column of the row went out, including columns the GraphQL type does not declare. A `SELECT *` resolver over a table with a password hash sent the hash. The selection set now applies to these as it does to an array of hashes, as it already did in Python, PHP and Node.js.
+
+### Fixed
+
+- A GraphQL resolver that returns `Model.all` or `Model.where(...)` gets its fields. Each record's selected fields came back as `null`.
+- A `false` field in a GraphQL result stays `false`. It came back as `null`.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security

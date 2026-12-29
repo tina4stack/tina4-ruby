@@ -791,9 +791,11 @@ module Tina4
         end
 
         # Recurse into nested selections
+        value = selectable(value) if selection[:selection_set]
         if selection[:selection_set] && value
           if value.is_a?(Array)
             data[output_name] = value.map do |item|
+              item = selectable(item)
               nested = {}
               sub_fields = item.is_a?(Hash) ? item_fields(item) : {}
               selection[:selection_set].each do |sel|
@@ -828,11 +830,28 @@ module Tina4
     # Build field resolvers from a hash (for nested object access)
     def item_fields(hash)
       result = {}
-      hash.each do |k, _v|
-        ks = k.to_s
-        result[ks] = { resolve: ->(_p, _a, _c) { hash[k] || hash[k.to_s] || hash[k.to_sym] } }
+      # The value itself, not `hash[k] || hash[k.to_sym]`: that turned a
+      # stored false into null.
+      hash.each do |k, v|
+        result[k.to_s] = { resolve: ->(_p, _a, _c) { v } }
       end
       result
+    end
+
+    # The value a selection set is applied to. A resolver may hand back what
+    # the framework's own calls return: a Tina4::DatabaseResult (`db.fetch`),
+    # a Tina4::ModelCollection (`Model.all`, `Model.where`, an Array of
+    # records) or an ORM record (`Model.find_by_id`, `Model.create`). A result
+    # becomes its rows and a record its fields, so only the selected fields
+    # are returned. Before, a DatabaseResult or a record was passed through
+    # whole, every column included, and a collection's records resolved every
+    # field to null.
+    def selectable(value)
+      case value
+      when Tina4::DatabaseResult then value.to_array
+      when Tina4::ORM then value.to_hash
+      else value
+      end
     end
 
     # Check directives: @skip, @include, @auth, @role, @guest.
