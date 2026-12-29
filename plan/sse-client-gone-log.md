@@ -15,7 +15,7 @@ tina4-python. A source that raises stays an ERROR `SSE/stream source error`.
 ## Parity
 | Event | Python | PHP | Ruby | Node |
 |-------|--------|-----|------|------|
-| client leaves an SSE stream | DEBUG `SSE/stream client disconnected` (tina4-python PR, item 1) | not logged | DEBUG (this PR) | not logged |
+| client leaves an SSE stream | DEBUG `SSE/stream client disconnected` (tina4-python#444; v3 logged ERROR `source error: Connection lost` / `[WinError 64]`) | not logged | DEBUG (this PR; v3 logged ERROR) | DEBUG (tina4-nodejs#320; v3 not logged) |
 | source raises mid-stream | ERROR `SSE/stream source error` | ERROR | ERROR | ERROR |
 
 ## Tests (real server, real client, no doubles)
@@ -28,7 +28,11 @@ tina4-python. A source that raises stays an ERROR `SSE/stream source error`.
 - [x] built-in server: `Tina4::HttpServer::ClientGone` (a StandardError) fell into `rescue StandardError` and was logged ERROR "source error"
 - [x] puma: `Puma::ConnectionError` was logged the same way
 
+## Bugs found and not fixed
+- [ ] an idle source (blocked in user code, e.g. `Queue#pop`) is never told its client left: the request thread waits for good. Closing it needs `Thread#raise` into arbitrary user code, which is unsafe; needs the maintainer's decision.
+
 ## Commits
-- (filled in at commit)
+- 7a00545  response: log an SSE client leaving at DEBUG, not as a source error (tina4-ruby#272)
+- 5be5a88  spec: prove a reset SSE client is a normal leave on a real socket
 
 ## Status: Complete
