@@ -791,7 +791,7 @@ module Tina4
         end
 
         # Recurse into nested selections
-        value = selectable(value) if selection[:selection_set]
+        value = selectable(value)
         if selection[:selection_set] && value
           if value.is_a?(Array)
             data[output_name] = value.map do |item|
