@@ -1141,26 +1141,24 @@ module Tina4
     end
 
     # Return schema as GraphQL SDL string.
+    # Fields are a Hash of name => { type: ... }, and an argument is declared
+    # either as a bare type string or as { type: ... }. Iterating the fields
+    # as if each were a hash raised a TypeError for any type with a field.
     def schema_sdl
       sdl = ""
       @schema.types.each do |name, type_obj|
-        sdl += "type #{name} {\n"
-        type_obj.fields.each { |f| sdl += "  #{f[:name]}: #{f[:type]}\n" }
+        next if type_obj.scalar?
+
+        sdl += "#{type_obj.kind == :input_object ? 'input' : 'type'} #{name} {\n"
+        type_obj.fields.each { |field, config| sdl += "  #{field}: #{sdl_type(config)}\n" }
         sdl += "}\n\n"
       end
-      unless @schema.queries.empty?
-        sdl += "type Query {\n"
-        @schema.queries.each do |name, config|
-          args = (config[:args] || {}).map { |k, v| "#{k}: #{v}" }.join(", ")
-          arg_str = args.empty? ? "" : "(#{args})"
-          sdl += "  #{name}#{arg_str}: #{config[:type]}\n"
-        end
-        sdl += "}\n\n"
-      end
-      unless @schema.mutations.empty?
-        sdl += "type Mutation {\n"
-        @schema.mutations.each do |name, config|
-          args = (config[:args] || {}).map { |k, v| "#{k}: #{v}" }.join(", ")
+      { "Query" => @schema.queries, "Mutation" => @schema.mutations }.each do |root, fields|
+        next if fields.empty?
+
+        sdl += "type #{root} {\n"
+        fields.each do |name, config|
+          args = (config[:args] || {}).map { |k, v| "#{k}: #{sdl_type(v)}" }.join(", ")
           arg_str = args.empty? ? "" : "(#{args})"
           sdl += "  #{name}#{arg_str}: #{config[:type]}\n"
         end
@@ -1168,6 +1166,12 @@ module Tina4
       end
       sdl
     end
+
+    # The type name of a field or argument declaration.
+    def sdl_type(declared)
+      declared.is_a?(Hash) ? (declared[:type] || declared["type"]) : declared
+    end
+    private :sdl_type
 
     # Return schema metadata for debugging.
     def introspect

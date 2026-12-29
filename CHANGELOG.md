@@ -16,6 +16,7 @@ https://tina4.com/ruby/36-releases
 
 - A GraphQL resolver that returns `Model.all` or `Model.where(...)` gets its fields. Each record's selected fields came back as `null`.
 - A `false` field in a GraphQL result stays `false`. It came back as `null`.
+- The dev dashboard's GraphQL schema (`GET /__dev/api/graphql/schema`) works. It answered 400 whenever the app had an ORM model, and its SDL is now valid: `input` for input types, argument types by name, no scalar types listed.
 
 ## 3.13.173 - 2026-12-21
 
