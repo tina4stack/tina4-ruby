@@ -345,7 +345,9 @@ RSpec.describe "Tina4 migration contract (feature 15)" do
   # NO DOUBLES. Replaces migration_footguns_spec.rb's FakeDB
   # (MIG-FBMSSQL-MOCK) -- modelled on tina4-php's MigrationFootgunsLiveEngineTest.
 
-  it "firebird_mssql_create_add_idempotency_real (MSSQL CREATE TABLE)" do
+  # firebird: false - the contract name carries "firebird", but this half needs
+  # MSSQL, so it stays in the main CI job (spec_helper's :firebird rule).
+  it "firebird_mssql_create_add_idempotency_real (MSSQL CREATE TABLE)", firebird: false do
     db = mssql_or_skip
     table = "nomock_mig_ctr_rb_mssql"
     begin

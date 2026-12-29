@@ -207,6 +207,21 @@ TINA4_LOG_STATE_IVARS = %i[@snapshot @pid].freeze
 TINA4_SPEC_SECRET = "tina4-ruby-test-suite-secret-0123456789abcdef"
 
 RSpec.configure do |config|
+  # :firebird on every Firebird example, so CI can hand them all to the
+  # firebird job: the main job runs `--tag ~firebird`, the firebird job
+  # `--tag firebird`, and neither reports one as pending. Every Firebird example
+  # names the engine in its description or lives in a firebird_* file (the
+  # engine-matrix specs build "on firebird ..." / "Firebird ..." groups), so
+  # that is what is matched. An example this misses would go pending in the
+  # main job, whose 0-pending guard then fails the run. An example that names
+  # Firebird but needs another engine opts out with `firebird: false`.
+  config.define_derived_metadata do |meta|
+    next if meta.key?(:firebird)
+
+    text = "#{meta[:full_description]} #{meta[:file_path]}"
+    meta[:firebird] = true if text.match?(/firebird/i)
+  end
+
   # An OUTER around hook (ADR-0079 s2), so a group's own around/before hooks
   # that clear or set the secret still run after it and win.
   config.around(:each) do |example|

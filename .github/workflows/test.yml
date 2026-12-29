@@ -157,6 +157,15 @@ jobs:
           --health-timeout 5s
           --health-retries 20
 
+      # NATS: the WebSocket NATS backplane specs
+      # (spec/websocket_backplane_nats_spec.rb) drive a real Tina4::NATSBackplane
+      # over the nats-pure client (the optional :nats Gemfile group, named in
+      # BUNDLE_WITH below). Same image as the lab (lab/compose.yaml).
+      nats:
+        image: nats:2.10-alpine
+        ports:
+          - 4222:4222
+
       # RabbitMQ — the P1 broker (parity with the Python master's live RabbitMQ test).
       rabbitmq:
         image: rabbitmq:3-management
@@ -259,8 +268,10 @@ jobs:
       # --local with` REPLACES rather than appends, so this stays colon-joined
       # ("databases:mysql:odbc"), never a bare "odbc" that would silently drop
       # mysql2/tiny_tds. mysql2 has its own :mysql group (it cannot build on
-      # Windows, see the Gemfile).
-      BUNDLE_WITH: databases:mysql:odbc
+      # Windows, see the Gemfile). :nats adds the nats-pure client for the NATS
+      # backplane specs against the nats service above.
+      BUNDLE_WITH: databases:mysql:odbc:nats
+      TINA4_TEST_NATS_URL: nats://127.0.0.1:4222
       # Turn a missing provisioned service into a hard failure (no green skips).
       TINA4_REQUIRE_SERVICES: '1'
 
@@ -550,15 +561,33 @@ jobs:
       # this job does not provision, so here they would only be pending. They are
       # excluded below and run in the `graph` job instead. Say so in the run
       # summary, with the count, so the relocation is never silent.
-      - name: Graph live specs run in the graph job
+      #
+      # The same holds for every other example this job cannot give what it
+      # needs. Each carries a tag, is EXCLUDED here, and runs in the job that
+      # provides it, so every example runs somewhere and no job reports one as
+      # pending:
+      #   :firebird   -> the firebird job (live Firebird 5.0.2; spec_helper tags
+      #                  every example that names Firebird)
+      #   :oidc       -> the oidc job (Keycloak with the tina4-contract realm)
+      #   :ultipa_lab -> the lab only (a subset of :graph_live): Ultipa CE's
+      #                  licence forbids hosted CI
+      - name: Examples relocated to other jobs
         run: |
-          n=$(bundle exec rspec spec/graph_spec.rb --tag graph_live --dry-run | grep -oE '^[0-9]+ examples?' | grep -oE '^[0-9]+')
-          echo "::notice title=Graph live specs relocated::${n} graph_live examples are excluded here and run in the graph job"
+          for tag in graph_live firebird oidc ultipa_lab; do
+            n=$(bundle exec rspec --tag "$tag" --dry-run | grep -oE '^[0-9]+ examples?' | grep -oE '^[0-9]+')
+            echo "::notice title=Relocated (:$tag)::${n} examples are excluded here and run in the job that provides them"
+          done
 
       # ADR-0054: the framework owns only the handoff. CI installs the released
       # native engine above and proves that boundary instead of excluding it.
+      #
+      # rspec exits 0 when examples are pending, so the JSON report is checked
+      # too (scripts/assert_no_pending.rb): 0 pending, or the job fails.
       - name: Run tests
-        run: bundle exec rspec --tag ~graph_live
+        run: |
+          bundle exec rspec --tag ~graph_live --tag ~firebird --tag ~oidc \
+            --format progress --format json --out "$RUNNER_TEMP/rspec-main.json"
+          ruby scripts/assert_no_pending.rb "main suite (ruby ${{ matrix.ruby }})" "$RUNNER_TEMP/rspec-main.json" 9000
 
       - name: Run the Mongo suites against the MongoDB 8 replica set
         env:
@@ -568,7 +597,9 @@ jobs:
           TINA4_MONGO_URI: mongodb://127.0.0.1:27018
           TINA4_SESSION_MONGO_URI: mongodb://127.0.0.1:27018
         run: |
-          bundle exec rspec spec/mongo_wire_bson_types_spec.rb spec/session_handlers_spec.rb spec/session_zero_dependency_fallback_spec.rb spec/session_ttl_contract_spec.rb spec/session_expiry_contract_spec.rb spec/cache_null_round_trip_spec.rb spec/cache_backends_spec.rb spec/docstore_substitutability_spec.rb spec/queue_mongo_retry_and_purge_spec.rb spec/mongo_sql_fail_closed_spec.rb
+          bundle exec rspec spec/mongo_wire_bson_types_spec.rb spec/session_handlers_spec.rb spec/session_zero_dependency_fallback_spec.rb spec/session_ttl_contract_spec.rb spec/session_expiry_contract_spec.rb spec/cache_null_round_trip_spec.rb spec/cache_backends_spec.rb spec/docstore_substitutability_spec.rb spec/queue_mongo_retry_and_purge_spec.rb spec/mongo_sql_fail_closed_spec.rb \
+            --format progress --format json --out "$RUNNER_TEMP/rspec-mongo8.json"
+          ruby scripts/assert_no_pending.rb "mongo 8 replica set" "$RUNNER_TEMP/rspec-mongo8.json" 100
 
       # ADR-0024 rule 4: the ZERO-DEPENDENCY default counts double.
       #
@@ -643,17 +674,16 @@ jobs:
         run: echo "Test run completed with exit code $?"
 
   # Dedicated live-Firebird job (systemic coverage-leak fix). Firebird is NOT a
-  # provisioned service in the main `test` job above — its skips stay green there
-  # BY DESIGN (the require-services gate in spec/spec_helper.rb excludes the
-  # firebird keyword), which is correct for that already-heavy multi-service
-  # runner. The consequence, though, was that the Firebird rollback regression
-  # spec only ever went PENDING in CI — the exact gap that let the Firebird
+  # provisioned service in the main `test` job above, which is correct for that
+  # already-heavy multi-service runner, so the main job EXCLUDES every :firebird
+  # example and this job runs exactly those. Before, they went PENDING in the
+  # main job and only a handful ran here: the exact gap that let the Firebird
   # rollback no-op ship. This job stands up a REAL Firebird 5.0.2, installs the
   # `fb` gem (native driver, linked against libfbclient), and RUNS the firebird
-  # specs against it. A NO-SILENT-SKIP guard fails the job if the rollback spec
-  # did not actually run its examples (an unset URL / unreachable server / missing
-  # fb gem would otherwise leave them green-pending). This is the Ruby twin of
-  # the PHP `firebird:` job's `php -m | grep interbase` teeth.
+  # examples against it. A NO-SILENT-SKIP guard fails the job on any pending
+  # example (an unset URL / unreachable server / missing fb gem would otherwise
+  # leave them green-pending). This is the Ruby twin of the PHP `firebird:`
+  # job's `php -m | grep interbase` teeth.
   firebird:
     runs-on: ubuntu-latest
     env:
@@ -711,102 +741,25 @@ jobs:
         run: |
           bundle exec ruby -e "require 'fb'; raise 'Fb module not defined after require' unless defined?(Fb); puts 'fb gem loaded OK (Fb module present)'"
 
-      # Run the live-Firebird rollback regression spec and PROVE its examples
-      # RAN (not pending). The spec goes pending when the URL is unset / server
-      # unreachable / fb gem missing — and because Firebird is a non-provisioned
-      # engine, a pending run is otherwise green. Assert examples ran with 0
-      # failures AND that nothing is pending; a single pending example fails.
+      # EVERY Firebird example in the suite, in one run: spec_helper tags each
+      # example that names Firebird :firebird, the main job excludes that tag,
+      # and this job selects exactly it, so each runs once in CI and neither job
+      # leaves one pending. It replaces five per-file steps that between them
+      # covered a fraction of the Firebird examples; the rest went pending in
+      # the main job and ran nowhere in CI.
       #
-      # Pin the INVARIANT (>= 1 example, 0 failures, 0 pending), NOT a literal
-      # total: a guard written as `grep "3 examples"` goes red the day someone
-      # adds a 4th, which is exactly how the Node Firebird guard broke on a
-      # fully passing run.
-      - name: Run Firebird rollback spec against live Firebird (no-silent-skip guard)
+      # scripts/assert_no_pending.rb pins the invariant (a floor of examples,
+      # 0 failures, 0 pending), not a literal total: rspec exits 0 when every
+      # example is pending, and a literal count goes red the day one is added.
+      - name: Run every Firebird example (no-silent-skip guard)
+        env:
+          TINA4_REQUIRE_SERVICES: '1'
+          TINA4_NO_BROWSER: 'true'
         run: |
-          set -o pipefail
-          out=$(bundle exec rspec spec/firebird_rollback_spec.rb --format documentation 2>&1 | tee /dev/stderr)
-          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
-            echo "::error::firebird_rollback_spec did not report examples with 0 failures — its live cases did not run."; exit 1; }
-          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
-            echo "::error::firebird_rollback_spec had pending (skipped) examples — the live-FB coverage did not run."; exit 1
-          fi
-          echo "firebird_rollback_spec RAN its examples against live Firebird and passed (0 pending)."
-
-      # The remaining firebird-dedicated specs run here too: charset resolver +
-      # URL normaliser are pure-logic; the url spec's live-connectivity block,
-      # the reconnect matcher spec, primary-key introspection and column-name
-      # case, and the provider contract (feature 12) all need the live server
-      # (fb gem present + server up). Before this these three files (primary_key,
-      # provider contract, column_case) ran NOWHERE in CI — they gate purely on
-      # TINA4_TEST_FIREBIRD_URL (same as the rollback spec above), which the main
-      # `test` job never sets by design (Firebird was outside the old gate's
-      # service keyword list), so they sat permanently pending there with
-      # no live run anywhere. This job already provisions the exact live Firebird
-      # + fb gem they need, so reuse it instead of standing up a second server.
-      #
-      # Same no-silent-skip guard as the rollback step above: PROVE every file
-      # actually ran (0 pending) rather than trusting a green exit code, which
-      # rspec also returns when every example silently skipped.
-      - name: Run remaining Firebird specs (no-silent-skip guard)
-        run: |
-          set -o pipefail
-          out=$(bundle exec rspec spec/firebird_charset_spec.rb spec/firebird_url_spec.rb \
-            spec/firebird_reconnect_spec.rb spec/firebird_primary_key_spec.rb \
-            spec/firebird_column_case_spec.rb spec/firebirdprovider_contract_spec.rb \
-            --format documentation 2>&1 | tee /dev/stderr)
-          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
-            echo "::error::the remaining Firebird specs did not report examples with 0 failures."; exit 1; }
-          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
-            echo "::error::the remaining Firebird specs had pending (skipped) examples — some live-FB coverage did not run."; exit 1
-          fi
-          echo "remaining Firebird specs RAN against live Firebird and passed (0 pending)."
-
-      # ADR-0122: the foreign key contract and its DDL regressions run every
-      # engine; this job provisions only Firebird, so run their Firebird examples
-      # here (-e firebird matches "on firebird ..." and the Firebird-only cases)
-      # with the same 0-failure / 0-pending proof. The other engines run in `test`.
-      - name: Run the Firebird foreign key cases (no-silent-skip guard)
-        run: |
-          set -o pipefail
-          out=$(bundle exec rspec spec/foreign_key_contract_spec.rb spec/ddl_parity_regressions_spec.rb \
-            -e firebird --format documentation 2>&1 | tee /dev/stderr)
-          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
-            echo "::error::the Firebird foreign key cases did not report examples with 0 failures."; exit 1; }
-          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
-            echo "::error::the Firebird foreign key cases had pending examples - the live coverage did not run."; exit 1
-          fi
-          echo "Firebird foreign key cases RAN against live Firebird and passed (0 pending)."
-
-      # The get_next_id seed case on Firebird: rows 1..5 exist, the first id must
-      # be 6. The spec runs every engine; this job provisions only Firebird, so
-      # run its Firebird example here with the same 0-failure / 0-pending proof.
-      - name: Run the Firebird next-id seed case (no-silent-skip guard)
-        run: |
-          set -o pipefail
-          out=$(bundle exec rspec spec/nextid_contract_spec.rb \
-            -e "continues after the max id on firebird" --format documentation 2>&1 | tee /dev/stderr)
-          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
-            echo "::error::the Firebird next-id seed case did not report examples with 0 failures."; exit 1; }
-          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
-            echo "::error::the Firebird next-id seed case had pending examples - the live coverage did not run."; exit 1
-          fi
-          echo "Firebird next-id seed case RAN against live Firebird and passed (0 pending)."
-
-      # The binary-parameter spec runs every engine; this job provisions only
-      # Firebird, so run just its Firebird examples (tagged firebird_watchdog)
-      # here, with the same 0-failure / 0-pending proof. The other engines run
-      # in `test`.
-      - name: Run the Firebird binary-parameter cases (no-silent-skip guard)
-        run: |
-          set -o pipefail
-          out=$(bundle exec rspec spec/binary_param_nul_spec.rb --tag firebird_watchdog \
-            --format documentation 2>&1 | tee /dev/stderr)
-          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
-            echo "::error::the Firebird binary-parameter cases did not report examples with 0 failures."; exit 1; }
-          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
-            echo "::error::the Firebird binary-parameter cases had pending (skipped) examples."; exit 1
-          fi
-          echo "Firebird binary-parameter cases RAN against live Firebird and passed (0 pending)."
+          files=$(bash scripts/tagged_spec_files.sh firebird)
+          bundle exec rspec $files --tag firebird --format documentation \
+            --format json --out "$RUNNER_TEMP/rspec-firebird.json"
+          ruby scripts/assert_no_pending.rb "firebird job" "$RUNNER_TEMP/rspec-firebird.json" 150
 
   # The graph layer (Tina4::GraphDatabase) runs against REAL Neo4j, Memgraph and
   # ArangoDB in its OWN job, the twin of tina4-php's `graph` job: the same images,
@@ -818,9 +771,10 @@ jobs:
   #
   # TINA4_REQUIRE_SERVICES gives the job teeth: every engine URL below is set, so
   # a neo4j/memgraph/arango pending fails the run (spec/spec_helper.rb). The guard
-  # step also fails if any of the three engines passed nothing. Only the Ultipa
-  # specs stay pending, tagged [needs:ultipa]: the Ultipa community edition ships
-  # no image, so they run on the lab against gqldb (TINA4_TEST_ULTIPA_URL).
+  # step also fails on any pending example, or if any of the three engines passed
+  # nothing. The Ultipa examples are excluded (:ultipa_lab): Ultipa CE's licence
+  # forbids hosted environments, so they run on the lab against gqldb
+  # (TINA4_TEST_ULTIPA_URL).
   graph:
     runs-on: ubuntu-latest
 
@@ -880,26 +834,83 @@ jobs:
 
       # rspec's exit code cannot tell "all passed" from "all pending", so count
       # per engine from the JSON report: each of neo4j, memgraph and arango must
-      # pass at least one example and leave none pending, and every pending
-      # example in the run must be a [needs:ultipa] one.
+      # pass at least one example, and the whole run must leave nothing pending.
+      # The Ultipa examples carry :ultipa_lab and are excluded here: Ultipa CE's
+      # licence forbids hosted environments, GitHub's runners included, so they
+      # run on the lab (TINA4_TEST_ULTIPA_URL, tina4-documentation lab/ultipa).
       - name: Run the graph contract specs (no-silent-skip guard)
         run: |
-          bundle exec rspec spec/graph_spec.rb --format documentation \
+          n=$(bundle exec rspec spec/graph_spec.rb --tag ultipa_lab --dry-run | grep -oE '^[0-9]+ examples?' | grep -oE '^[0-9]+')
+          echo "::notice title=Ultipa examples are lab-only::${n} :ultipa_lab examples are excluded here (Ultipa CE may not run on hosted CI) and run on the lab"
+          bundle exec rspec spec/graph_spec.rb --tag ~ultipa_lab --format documentation \
             --format json --out "$RUNNER_TEMP/graph.json"
+          ruby scripts/assert_no_pending.rb "graph job" "$RUNNER_TEMP/graph.json" 30
           ruby -rjson - "$RUNNER_TEMP/graph.json" <<'RB'
           examples = JSON.parse(File.read(ARGV[0]))["examples"]
-          bad = []
-          %w[neo4j memgraph arango].each do |engine|
-            mine = examples.select { |e| e["full_description"].include?("against live #{engine} ") }
-            passed = mine.count { |e| e["status"] == "passed" }
-            pending = mine.count { |e| e["status"] == "pending" }
-            puts "#{engine}: #{passed} passed, #{pending} pending"
-            bad << engine if passed.zero? || pending.positive?
+          bad = %w[neo4j memgraph arango].select do |engine|
+            passed = examples.count { |e| e["full_description"].include?("against live #{engine} ") && e["status"] == "passed" }
+            puts "#{engine}: #{passed} passed"
+            passed.zero?
           end
-          ultipa = examples.count { |e| e["status"] == "pending" && e["pending_message"].to_s.include?("[needs:ultipa]") }
-          puts "ultipa: #{ultipa} pending, [needs:ultipa] (lab-only)"
-          stray = examples.select { |e| e["status"] == "pending" && !e["pending_message"].to_s.include?("[needs:ultipa]") }
-          stray.each { |e| puts "::error::untagged or non-Ultipa pending: #{e['full_description']}" }
-          puts "::error::graph engines that did not run every example: #{bad.join(', ')}" unless bad.empty?
-          exit(bad.empty? && stray.empty? ? 0 : 1)
+          puts "::error::graph engines that ran no example: #{bad.join(', ')}" unless bad.empty?
+          exit(bad.empty? ? 0 : 1)
           RB
+
+  # The real OIDC login (Feature 136): PKCE, Session rotation, refresh and
+  # local-first logout against Keycloak 26.0 with the tina4-contract realm, the
+  # same realm file the lab imports (tina4-documentation lab/keycloak), on the
+  # lab's port 24125. The main job excludes :oidc; this job runs exactly that tag
+  # and fails on any pending example.
+  oidc:
+    runs-on: ubuntu-latest
+    env:
+      TINA4_REQUIRE_SERVICES: '1'
+      TINA4_NO_BROWSER: 'true'
+      TINA4_REQUIRE_OIDC: '1'
+      TINA4_TEST_OIDC_ISSUER: http://127.0.0.1:24125/realms/tina4-contract
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # The realm lives with the lab, in tina4-documentation; read it from a
+      # pinned commit so a change there cannot move this job unseen.
+      - name: Check out the lab Keycloak realm
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: tina4stack/tina4-documentation
+          ref: a33cddb63f4ba2857bef752cfc95786db9126015
+          path: lab-docs
+          sparse-checkout: lab/keycloak
+          persist-credentials: false
+
+      - name: Start Keycloak 26.0 with the tina4-contract realm (24125)
+        run: |
+          docker run -d --name tina4-keycloak -p 127.0.0.1:24125:8080 \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+            -v "$GITHUB_WORKSPACE/lab-docs/lab/keycloak/tina4-contract-realm.json:/opt/keycloak/data/import/tina4-contract-realm.json:ro" \
+            quay.io/keycloak/keycloak:26.0 start-dev --import-realm
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:24125/realms/tina4-contract/.well-known/openid-configuration | grep -q '"issuer"'; then
+              echo "Keycloak realm ready after ${i} attempt(s)"; exit 0
+            fi
+            sleep 2
+          done
+          echo "Keycloak never served the tina4-contract realm"; docker logs tina4-keycloak | tail -60; exit 1
+
+      - uses: ruby/setup-ruby@651ff0d62c5c79bed6d53ec518387aae20e72c1a # v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Install dependencies
+        run: bundle install
+
+      - name: Run the OIDC examples (no-silent-skip guard)
+        run: |
+          files=$(bash scripts/tagged_spec_files.sh oidc)
+          bundle exec rspec $files --tag oidc --format documentation \
+            --format json --out "$RUNNER_TEMP/rspec-oidc.json"
+          ruby scripts/assert_no_pending.rb "oidc job" "$RUNNER_TEMP/rspec-oidc.json" 1
+
+      - name: Stop Keycloak
+        if: always()
+        run: docker rm -f tina4-keycloak || true
