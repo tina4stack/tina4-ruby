@@ -22,12 +22,18 @@ leg that leaves one pending (or runs nothing) fails.
 - [x] NATS specs against nats:2.10-alpine: 4 examples, 0 pending
 - [x] OIDC spec against Keycloak 26.0: 1 example, 0 pending
 - [x] graph dry run: 33 run, 10 :ultipa_lab excluded
-- [ ] CI run on the PR (the tmpfs example is proved only there)
+- [x] CI on PR #274: test (3.2 and 4.0) 10001 examples, 0 pending (NATS, tmpfs, hydration included);
+      mongo 8 128, zero-dep 146, firebird 230, graph 33, oidc 1; all 0 pending
 
 ## Bugs
-- (none found by the newly enabled examples locally)
+- [ ] Intermittent Ruby VM segfault in the firebird job (1 of 2 runs, run 52616046272): `[BUG] Segmentation fault`
+      in String#[] (lib/tina4/database.rb:382) during orm_field_column_readback_spec's drop_tables,
+      after the ormfields Firebird examples. fb 0.10.0 built against firebird-dev 4.0.6 (ubuntu-26.04).
+      Not reproduced locally (fb built on FB3 headers; FB3 and FB5 clients; 5 seeded runs). Needs FB4
+      headers locally to reproduce. The step is now bounded to 15 minutes so a crash fails fast.
 
 ## Commits
-- (filled in on push)
+- cb121eb  ci: run every example somewhere and fail any leg left pending
+- 5aa225c  ci: bound the firebird job's spec step to 15 minutes
 
-## Status: In Progress
+## Status: In Progress (one open bug, see Bugs)
