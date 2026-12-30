@@ -1,26 +1,64 @@
 #!/bin/bash
-# TEMPORARY (removed before merge): before / after / mutation numbers for the
-# fork GC probe on a real engine. usage: bash forksafe-evidence.sh <engine> <url>
-engine="$1"; url="$2"; rounds="${3:-200}"
-set -u
+# TEMPORARY (removed before merge): the fork GC probe on a real engine, for
+# origin/v3, this branch and variants. A probe still running after 120s is
+# diagnosed (wchan, syscall, descriptors, gdb backtrace) and killed.
+# usage: bash forksafe-evidence.sh <engine> <url> <variants...>
+engine="$1"; url="$2"; shift 2
+rounds=200
 git fetch --no-tags --depth=1 origin v3 >/dev/null 2>&1
-rm -rf /tmp/fs && mkdir -p /tmp/fs/base /tmp/fs/head /tmp/fs/noop /tmp/fs/norecord
-git archive FETCH_HEAD lib | tar -x -C /tmp/fs/base
-for v in head noop norecord; do cp -r lib /tmp/fs/$v/; done
-sed -i 's/Tina4::InheritedSockets.leave!(@inherited_sockets)/nil/' \
-  /tmp/fs/noop/lib/tina4/drivers/firebird_driver.rb /tmp/fs/noop/lib/tina4/drivers/mssql_driver.rb
-sed -i 's/^      yield$/      yield\n      return []/' /tmp/fs/norecord/lib/tina4/inherited_sockets.rb
-grep -c "leave!(@inherited_sockets)" /tmp/fs/noop/lib/tina4/drivers/*.rb
-grep -n "return \[\]" /tmp/fs/norecord/lib/tina4/inherited_sockets.rb
-for v in base head noop norecord; do
+rm -rf /tmp/fs && mkdir -p /tmp/fs
+python3 - "$@" <<'PY'
+import os, shutil, subprocess, sys
+NULL = "IO.for_fd(fd, autoclose: false).reopen(IO::NULL)"
+SINKS = {
+    "inet": "(s = Socket.new(:INET, :STREAM); IO.for_fd(fd, autoclose: false).reopen(s); s.close)",
+    "pair": "(a, b = UNIXSocket.pair; b.close; IO.for_fd(fd, autoclose: false).reopen(a); a.close)",
+}
+for v in sys.argv[1:]:
+    dst = f"/tmp/fs/{v}"
+    os.makedirs(dst)
+    if v == "base":
+        subprocess.run(f"git archive FETCH_HEAD lib | tar -x -C {dst}", shell=True, check=True)
+        continue
+    shutil.copytree("lib", f"{dst}/lib")
+    sock = f"{dst}/lib/tina4/inherited_sockets.rb"
+    s = open(sock).read()
+    if v in SINKS:
+        assert NULL in s; s = s.replace(NULL, SINKS[v])
+    if v == "norecord":
+        s = s.replace("      yield\n      return [] if before.nil?", "      yield\n      return []", 1)
+        assert "      yield\n      return []\n" in s
+    open(sock, "w").write(s)
+    if v == "noop":
+        for d in ("firebird_driver.rb", "mssql_driver.rb"):
+            p = f"{dst}/lib/tina4/drivers/{d}"; t = open(p).read()
+            assert "Tina4::InheritedSockets.leave!(@inherited_sockets)" in t
+            open(p, "w").write(t.replace("Tina4::InheritedSockets.leave!(@inherited_sockets)", "nil"))
+    print("variant", v, "ready")
+PY
+for v in "$@"; do
   for pool in 0 default; do
-    for run in 1 2; do
-      start=$(date +%s)
-      out=$(timeout 300 bundle exec ruby spec/support/fork_gc_probe.rb /tmp/fs/$v/lib "$url" $pool $rounds $engine 2>/tmp/fs/err.txt)
-      code=$?
-      echo "FORKSAFE engine=$engine lib=$v pool=$pool run=$run exit=$code secs=$(( $(date +%s) - start )) $(printf '%s' "$out" | tail -1)"
-      [ $code -ne 0 ] && tail -c 600 /tmp/fs/err.txt | grep -v "^$" | tail -5
-    done
+    start=$(date +%s)
+    setsid bundle exec ruby spec/support/fork_gc_probe.rb /tmp/fs/$v/lib "$url" $pool $rounds $engine \
+      > /tmp/fs/out.txt 2> /tmp/fs/err.txt &
+    pid=$!
+    for _ in $(seq 1 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+    if kill -0 $pid 2>/dev/null; then
+      echo "FORKSAFE engine=$engine lib=$v pool=$pool HUNG after 120s; the session's processes:"
+      for p in $(pgrep -s $pid); do
+        echo "--- pid $p ppid $(ps -o ppid= -p $p | tr -d ' ') wchan=$(cat /proc/$p/wchan 2>/dev/null)"
+        for t in /proc/$p/task/*; do echo "    task ${t##*/} syscall: $(cat $t/syscall 2>/dev/null)"; done
+        ls -l /proc/$p/fd 2>/dev/null | awk 'NR>1 {print "    fd", $9, $10, $11}'
+        sudo gdb -batch -ex "thread apply all bt 25" -p $p 2>/dev/null | grep -E "^#|^Thread" | head -60
+      done
+      kill -9 -- -$pid 2>/dev/null
+      wait $pid 2>/dev/null
+      sed -n '1,3p' /tmp/fs/out.txt
+      continue
+    fi
+    wait $pid; code=$?
+    echo "FORKSAFE engine=$engine lib=$v pool=$pool exit=$code secs=$(( $(date +%s) - start )) $(tail -1 /tmp/fs/out.txt)"
+    [ $code -ne 0 ] && tail -5 /tmp/fs/err.txt
   done
 done
 exit 0

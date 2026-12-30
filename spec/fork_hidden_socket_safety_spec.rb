@@ -22,15 +22,43 @@
 
 require "spec_helper"
 require "json"
-require "open3"
 require "socket"
+require "tempfile"
 require "tina4"
+require_relative "support/process_group"
 
 RSpec.describe "Fork safety for drivers that hide their socket (ADR-0074)" do
   GC_PROBE = File.expand_path("support/fork_gc_probe.rb", __dir__)
   GC_PROBE_LIB = File.expand_path("../lib", __dir__)
   # Enough rounds that the unguarded parent fails every run (199/200 measured).
   GC_PROBE_ROUNDS = 200
+  # A guarded run takes seconds. An unguarded one can wedge: a child and the
+  # parent each wait for a reply on the one socket, inside the fb gem, which
+  # never releases the GVL, so no signal short of KILL ends it.
+  GC_PROBE_DEADLINE = 240
+
+  # Run the probe in its own process group; a probe still running at the
+  # deadline is killed with every child it forked. [status | :hung, stdout, stderr]
+  def run_gc_probe(*args)
+    out = Tempfile.new("forksafe-out")
+    err = Tempfile.new("forksafe-err")
+    pid = Process.spawn(RbConfig.ruby, GC_PROBE, *args, out: out.path, err: err.path, **ProcessGroup.spawn_options)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + GC_PROBE_DEADLINE
+    status = nil
+    while status.nil? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      _, status = Process.wait2(pid, Process::WNOHANG)
+      sleep 0.2 if status.nil?
+    end
+    if status.nil?
+      ProcessGroup.kill(pid)
+      Process.wait(pid)
+      status = :hung
+    end
+    [status, File.read(out.path), File.read(err.path)]
+  ensure
+    out&.close!
+    err&.close!
+  end
 
   before do
     skip "[needs:os=posix] Process.fork does not exist on this platform" unless Process.respond_to?(:fork)
@@ -42,8 +70,8 @@ RSpec.describe "Fork safety for drivers that hide their socket (ADR-0074)" do
         url = ENV[env_key].to_s
         skip "[needs:#{engine}] #{env_key} is not set" if url.empty?
 
-        out, err, status = Open3.capture3(RbConfig.ruby, GC_PROBE, GC_PROBE_LIB, url, pool,
-                                          GC_PROBE_ROUNDS.to_s, engine)
+        status, out, err = run_gc_probe(GC_PROBE_LIB, url, pool, GC_PROBE_ROUNDS.to_s, engine)
+        expect(status).not_to eq(:hung), "the parent wedged: still running after #{GC_PROBE_DEADLINE}s"
         expect(status.success?).to be(true), "probe failed (#{status.inspect}): #{err[-3000, 3000]}"
         report = JSON.parse(out.lines.last)
         puts "fork GC probe #{engine} pool #{pool}: #{report.inspect}"
@@ -52,6 +80,9 @@ RSpec.describe "Fork safety for drivers that hide their socket (ADR-0074)" do
         expect(report["sessions"].length).to eq(1),
                                              "the parent's session must be the one it opened: #{report['sessions'].inspect}"
         expect(report["bad_exits"]).to eq(0), "every child must exit cleanly"
+        expect(report["parent_server_sockets"]).to be >= 1, "the probe must see the parent's own socket"
+        expect(report["child_server_sockets"]).to eq(0),
+                                                  "a forked child must hold no socket it can write on to the server"
       end
     end
   end
