@@ -149,10 +149,33 @@ module Tina4
       # We CONVERT rather than CLAMP. Clamping a 60-day session down to 30 days
       # would silently shorten a lifetime the operator explicitly asked to be
       # longer, which is the same class of lie in the other direction.
+      #
+      # The absolute stamp is anchored on the SERVER's clock, never this host's:
+      # memcached judges it against its own "now" (start time plus a monotonic
+      # tick), which drifts from the wall clock - measured 3s behind on a CI
+      # runner, ~1s per 20s on a Docker Desktop VM. See #server_now.
       def exptime(ttl)
-        return Time.now.to_i + ttl if ttl > MAX_RELATIVE_EXPTIME
+        return server_now + ttl if ttl > MAX_RELATIVE_EXPTIME
 
         ttl
+      end
+
+      # memcached's own "now": `stats` -> `STAT time <unix seconds>`.
+      #
+      # Read on every write that needs an absolute exptime (a slow server clock
+      # drifts away from any offset measured once); a write at or below 30 days
+      # never pays for it. A server that answers without a time (a proxy that
+      # does not forward `stats`) falls back to this host's clock and is not
+      # asked again. A transport failure raises, as every session command does.
+      def server_now
+        unless @server_has_no_clock
+          reply = command("stats\r\n", ["END\r\n", "ERROR\r\n"])
+          match = reply.match(/^STAT time (\d+)\r?$/)
+          return match[1].to_i if match
+
+          @server_has_no_clock = true
+        end
+        Time.now.to_i
       end
 
       def key(session_id)

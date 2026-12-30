@@ -7,23 +7,25 @@
 
 require "socket"
 
-# How far memcached's idea of "now" is from this host's clock.
+# memcached's own idea of "now", read on a socket the spec opens itself.
 #
 # An exptime above 30 days is an ABSOLUTE unix timestamp, judged against the
-# server's own "now" (its start time plus a monotonic clock). When that clock
-# runs slow - measured 2026-12-05 in a Docker Desktop VM whose monotonic clock
-# ran ~5% slow: memcached fell behind the host by ~1s per 20s - the remaining
-# lifetime the server reports for an absolute exptime is off by the skew, and
-# a spec asserting it to the second is measuring the VM clock, not Tina4.
-# Such examples measure the skew first and skip, machine-readably, when it is
-# beyond MAX_SKEW. Relative TTLs are unaffected and are never skipped.
+# server's own "now" (its start time plus a monotonic clock), which drifts from
+# the wall clock - measured 2026-12-05 in a Docker Desktop VM whose monotonic
+# clock ran ~5% slow (memcached fell behind the host by ~1s per 20s), and 3s
+# behind on a CI runner. The framework stamps an absolute exptime on THIS clock,
+# so the lifetime the server reports is the ttl whatever the skew and no example
+# depends on the two clocks agreeing. The skew is read only to NAME the cause
+# when a lifetime assertion fails.
 module MemcachedClock
-  MAX_SKEW = 2
+  # Right after a write the server reports the ttl, less at most the ticks
+  # between the write and the read-back - never more.
+  LIFETIME_TOLERANCE = 2
 
   module_function
 
-  # Server time minus host time, in seconds (from memcached's `stats time`).
-  def skew_seconds(host, port)
+  # memcached's unix time, from `stats` -> `STAT time`.
+  def server_time(host, port)
     Socket.tcp(host, port, connect_timeout: 2) do |sock|
       sock.write("stats\r\n")
       server_now = nil
@@ -32,16 +34,14 @@ module MemcachedClock
 
         server_now = line.split[2].to_i if line.start_with?("STAT time ")
       end
-      server_now - Time.now.to_i
+      raise "memcached `stats` reported no time" if server_now.nil?
+
+      server_now
     end
   end
 
-  # nil when the clocks agree within MAX_SKEW, else the tagged skip reason.
-  def skip_reason(host, port)
-    skew = skew_seconds(host, port)
-    return nil if skew.abs <= MAX_SKEW
-
-    "[needs:memcached-clock-in-sync] memcached's clock is #{skew}s off this host's (more than " \
-      "#{MAX_SKEW}s), so an absolute exptime cannot be checked to the second here"
+  # Server time minus host time, in seconds.
+  def skew_seconds(host, port)
+    server_time(host, port) - Time.now.to_i
   end
 end

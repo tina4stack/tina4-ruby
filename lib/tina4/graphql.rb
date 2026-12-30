@@ -631,9 +631,13 @@ module Tina4
     # Threaded down from the owning GraphQL instance; <= 0 disables the guard.
     attr_accessor :max_depth, :max_nodes
 
-    def initialize(schema, max_depth: 50, max_nodes: 1000)
+    def initialize(schema, max_depth: 50, max_nodes: 1000, field_resolvers: {})
       @schema = schema
       @max_depth = max_depth
+      # The owning GraphQL instance's type-field resolvers (type => field =>
+      # resolver), shared, not copied, so a later registration is seen. A field
+      # with one registered counts as declared on its type.
+      @field_resolvers = field_resolvers
       # F2: maximum expanded selection nodes per query. The depth guard bounds
       # NESTING but not WIDTH — a fragment bomb stays shallow while expanding to
       # millions of fields, and an alias explosion is not deep at all. This
@@ -696,13 +700,8 @@ module Tina4
 
       # F2: reject an over-complex query (fragment bomb / alias explosion) before
       # any resolver runs.
-      if @max_nodes && @max_nodes.positive?
-        complexity = query_complexity(operation[:selection_set], fragments, 1, 0)
-        if complexity > @max_nodes
-          return { "data" => nil,
-                   "errors" => [{ "message" => "Query exceeds maximum complexity of #{@max_nodes} nodes" }] }
-        end
-      end
+      over_complex = complexity_rejection(operation, fragments)
+      return over_complex if over_complex
 
       # Resolve variables
       resolved_vars = resolve_variables(operation[:variables], variables)
@@ -723,6 +722,9 @@ module Tina4
                     else raise GraphQLError, "Unsupported operation: #{operation[:operation]}"
                     end
 
+      invalid = validate_operation(operation[:selection_set], root_fields, fragments)
+      return { "data" => nil, "errors" => invalid } unless invalid.empty?
+
       # Execute selection set
       data = {}
       errors = []
@@ -741,6 +743,110 @@ module Tina4
     end
 
     private
+
+    # The response for a query past the F2 node budget, or nil.
+    def complexity_rejection(operation, fragments)
+      return nil unless @max_nodes && @max_nodes.positive?
+      return nil if query_complexity(operation[:selection_set], fragments, 1, 0) <= @max_nodes
+
+      { "data" => nil, "errors" => [{ "message" => "Query exceeds maximum complexity of #{@max_nodes} nodes" }] }
+    end
+
+    # ── Validation (GraphQL spec 5.3.1 and 5.3.3) ──────────────────────
+    #
+    # Every selection is checked against the type it is made on before any
+    # resolver runs. Together the two rules keep a response to the fields the
+    # schema declares, whatever the resolver returns:
+    #   * a field must be declared on its type. A resolver may return whole
+    #     rows (`db.fetch("SELECT * ...")`), and a client could otherwise name
+    #     any column a row holds, a password hash the type leaves out included;
+    #   * a field whose type is an object type needs a selection set. Without
+    #     one the resolver's value was sent whole, every column included.
+    # The root fields are the operation's queries or mutations, and an unknown
+    # root field is not an error here (it resolves to null, as before). A type
+    # the schema does not declare is not checked, and a field with a type
+    # resolver registered for it counts as declared. Same rules and wording as
+    # graphql-js, tina4-python, tina4-php and tina4-nodejs.
+    def validate_operation(selections, root_fields, fragments)
+      roots = root_fields.to_h { |name, config| [name.to_s, config[:type]] }
+      validate_selections(selections, roots, nil, fragments, 1)
+    end
+
+    # `fields` maps the names declared on `type_name` to their declarations;
+    # `type_name` is nil at the root.
+    def validate_selections(selections, fields, type_name, fragments, depth)
+      depth_cap = (@max_depth && @max_depth.positive?) ? @max_depth : 1000
+      return [] if depth > depth_cap
+
+      selections.flat_map do |sel|
+        if sel[:kind] == :field
+          validate_field(sel, fields, type_name, fragments, depth)
+        else
+          validate_fragment(sel, fields, type_name, fragments, depth)
+        end
+      end
+    end
+
+    # A fragment's selections are checked against its type condition, or the
+    # enclosing type when that condition names no declared object type.
+    def validate_fragment(sel, fields, type_name, fragments, depth)
+      frag = sel[:kind] == :fragment_spread ? fragments[sel[:name]] : sel
+      return [] unless frag # the executor skips a missing fragment
+
+      on_fields = type_name && object_type_fields(frag[:on])
+      if on_fields
+        validate_selections(frag[:selection_set] || [], on_fields, frag[:on], fragments, depth + 1)
+      else
+        validate_selections(frag[:selection_set] || [], fields, type_name, fragments, depth + 1)
+      end
+    end
+
+    def validate_field(sel, fields, type_name, fragments, depth)
+      name = sel[:name]
+      return [] if name == "__typename"
+
+      key = declared_key(fields, name)
+      return undeclared_field_errors(name, type_name) if key.nil?
+
+      declared = declared_type(fields[key]).to_s
+      child = declared.delete("[]!").strip
+      child_fields = object_type_fields(child)
+      return [] unless child_fields
+
+      if sel[:selection_set].nil? || sel[:selection_set].empty?
+        return [{ "message" => "Field \"#{name}\" of type \"#{declared}\" must have a selection of subfields." }]
+      end
+      validate_selections(sel[:selection_set], child_fields, child, fragments, depth + 1)
+    end
+
+    def undeclared_field_errors(name, type_name)
+      return [] if type_name.nil? || @field_resolvers.dig(type_name, name)
+
+      [{ "message" => "Cannot query field \"#{name}\" on type \"#{type_name}\"." }]
+    end
+
+    # The key a field is declared under (String or Symbol), or nil.
+    def declared_key(fields, name)
+      return name if fields.key?(name)
+
+      name.to_sym if fields.key?(name.to_sym)
+    end
+
+    # The type of a field declaration: a bare type string or { type: ... }.
+    def declared_type(declaration)
+      declaration.is_a?(Hash) ? (declaration[:type] || declaration["type"]) : declaration
+    end
+
+    # The declared fields of an object type in the schema, or nil when the
+    # schema declares no object type by that name (a scalar, an enum, or a
+    # type it does not know).
+    def object_type_fields(type_name)
+      type = @schema.types[type_name]
+      case type
+      when Hash then type
+      when GraphQLType then type.kind == :object && !type.scalar? ? type.fields : nil
+      end
+    end
 
     def resolve_selection(selection, fields, parent, variables, context, fragments, data, errors, depth = 1)
       # Depth guard — append a structured error and stop recursing this branch.
@@ -1097,8 +1203,9 @@ module Tina4
       # F2: expanded-node (complexity) budget — bounds query WIDTH (fragment
       # bombs, alias explosions), which the depth guard does not.
       @max_nodes = Integer(ENV.fetch("TINA4_GRAPHQL_MAX_NODES", "1000"), exception: false) || 1000
-      @executor = GraphQLExecutor.new(@schema, max_depth: @max_depth, max_nodes: @max_nodes)
       @field_resolvers = {}
+      @executor = GraphQLExecutor.new(@schema, max_depth: @max_depth, max_nodes: @max_nodes,
+                                               field_resolvers: @field_resolvers)
 
       # Drain any resolvers registered via the class-level GraphQL.resolve()
       # BEFORE this instance was constructed.
@@ -1153,9 +1260,12 @@ module Tina4
     # Fields are a Hash of name => { type: ... }, and an argument is declared
     # either as a bare type string or as { type: ... }. Iterating the fields
     # as if each were a hash raised a TypeError for any type with a field.
+    # A type added with add_type(name, fields) is stored as that plain Hash of
+    # field => type, not as a GraphQLType, so it is printed as an object type.
     def schema_sdl
       sdl = ""
       @schema.types.each do |name, type_obj|
+        type_obj = GraphQLType.new(name, :object, fields: type_obj) if type_obj.is_a?(Hash)
         next if type_obj.scalar?
 
         sdl += "#{type_obj.kind == :input_object ? 'input' : 'type'} #{name} {\n"
@@ -1201,6 +1311,17 @@ module Tina4
       { "data" => nil, "errors" => [{ "message" => "Invalid JSON in request body" }] }
     end
 
+    # The only request media type POST /graphql takes.
+    JSON_MEDIA_TYPE = "application/json"
+
+    # Whether a Content-Type header names exactly application/json: the media
+    # type before any ';', trimmed, compared case-insensitively. Only the media
+    # type counts - a parameter never makes a request JSON, and neither does a
+    # longer type that starts the same.
+    def self.json_media_type?(content_type)
+      content_type.to_s.split(";", 2).first.to_s.strip.downcase == JSON_MEDIA_TYPE
+    end
+
     # ── Route Registration ─────────────────────────────────────────────
     # Register a POST /graphql route in the Tina4 router.
     #
@@ -1208,6 +1329,13 @@ module Tina4
     #   gql.register_route           # POST /graphql
     #   gql.register_route("/api/graphql")  # custom path
     #
+    # The POST route is public (auth: false drops the bearer handler, .no_auth
+    # clears auth_required), as in Python, PHP and Node.js: a
+    # resolver that needs a user checks the request in its context. A browser
+    # cannot forge it cross-site, because it takes only application/json (any
+    # other media type is 415), and a cross-origin JSON POST needs a CORS
+    # preflight. It does NOT opt out of CSRF: with TINA4_CSRF on, a browser POST
+    # still needs a form token or a bearer token.
     def register_route(path = nil)
       # TINA4_GRAPHQL_ENDPOINT — defaults to /graphql when caller doesn't override.
       path ||= ENV.fetch("TINA4_GRAPHQL_ENDPOINT", "/graphql")
@@ -1216,13 +1344,13 @@ module Tina4
 
       graphql = self
       Tina4.post path, auth: false do |request, response|
-        # F4 (CSRF): require an application/json content-type. A browser can
+        # F4 (CSRF): require an application/json media type. A browser can
         # only send a cross-site POST with text/plain, form-urlencoded or
         # multipart bodies without a CORS preflight; demanding JSON forces the
         # preflight (and its same-origin/allow-list check) for any cross-site
         # caller, so a forged form cannot drive a mutation. Same-origin XHR/
         # fetch and server clients set application/json and are unaffected.
-        unless request.content_type.to_s.downcase.include?("application/json")
+        unless GraphQL.json_media_type?(request.content_type)
           next response.json({ "data" => nil, "errors" => [{ "message" =>
             "GraphQL requires a Content-Type of application/json" }] }, 415)
         end
@@ -1231,7 +1359,7 @@ module Tina4
         body = request.body_raw
         result = graphql.handle_request(body, context: { request: request })
         response.json(result)
-      end
+      end.no_auth
 
       # Optional: GET for GraphiQL/introspection. Queries only — a mutation over
       # GET is refused (F4), since a cross-site GET carries the victim's cookies.

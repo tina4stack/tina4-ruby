@@ -62,7 +62,10 @@ module Tina4
         seconds = Tina4::DatabaseAdapter.connect_timeout_whole_seconds
         options[:login_timeout] = seconds if seconds
         Tina4::DatabaseAdapter.bounding_connect(options[:host], options[:port]) do
-          @connection = TinyTds::Client.new(**options)
+          # The socket FreeTDS opened, for #leave_after_fork! (ADR-0074).
+          @inherited_sockets = Tina4::InheritedSockets.opened_by(options[:host], options[:port]) do
+            @connection = TinyTds::Client.new(**options)
+          end
         end
         # FreeTDS caps a (MAX) / text / image value at TEXTSIZE, 4096 bytes by
         # default, and tiny_tds has no option for it: a 64 KiB VARBINARY(MAX)
@@ -81,6 +84,15 @@ module Tina4
 
       def close
         @connection&.close
+      ensure
+        @inherited_sockets = []
+      end
+
+      # A forked child must never speak on the parent's session (ADR-0074).
+      # tiny_tds hides its socket, so point the one this connection opened at
+      # /dev/null: whatever freeing the client sends in the child goes nowhere.
+      def leave_after_fork!
+        Tina4::InheritedSockets.leave!(@inherited_sockets)
       end
 
       def execute_query(sql, params = [])

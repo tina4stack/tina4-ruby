@@ -230,6 +230,8 @@ module Tina4
         # with the gem's default charset (double-encoding). Defaults to UTF8.
         @connect_opts[:charset] = self.class.resolve_charset(connection_string, charset)
 
+        # The server this connection's socket talks to (ADR-0074, #open_connection).
+        @socket_peer = [host, port]
         self.class.bound_reachability!(host, port)
         open_connection
       rescue LoadError
@@ -241,6 +243,18 @@ module Tina4
 
       def close
         @connection&.close
+      ensure
+        @inherited_sockets = []
+      end
+
+      # A forked child must never speak on the parent's session (ADR-0074).
+      # The fb gem hides its socket, and freeing its objects talks to the
+      # server: every statement a failed execute leaked is freed with
+      # isc_dsql_free_statement, and exit detaches the attachment. Point the
+      # sockets this connection opened at /dev/null, so none of that reaches
+      # the parent's attachment.
+      def leave_after_fork!
+        Tina4::InheritedSockets.leave!(@inherited_sockets)
       end
 
       # Run a statement that returns rows and hydrate them.
@@ -269,7 +283,7 @@ module Tina4
       def execute_query(sql, params = [])
         params = coerce_params(params)
         cursor = with_reconnect do
-          params.empty? ? @connection.execute(sql) : @connection.execute(sql, *params)
+          run_statement(sql, params)
         end
         # A statement with no result set: execute already ran (and, outside a
         # transaction, committed) it and returned a count.
@@ -305,13 +319,7 @@ module Tina4
       def execute(sql, params = [])
         sql = translate_sql(sql)
         params = coerce_params(params)
-        result = with_reconnect do
-          if params.empty?
-            @connection.execute(sql)
-          else
-            @connection.execute(sql, *params)
-          end
-        end
+        result = with_reconnect { run_statement(sql, params) }
         # The fb gem's Connection#execute RETURNS the affected row count as an
         # Integer for DML, so capture it for #affected_rows (FB-AFFECTED-FAB --
         # the facade used to default it). Remember an INSERT's target table so
@@ -475,8 +483,14 @@ module Tina4
 
       private
 
+      # Opens the attachment and records the socket it opened, for
+      # #leave_after_fork!. A reconnect records its new socket the same way.
       def open_connection
-        @connection = Fb::Database.new(**@connect_opts).connect
+        host, port = @socket_peer
+        @inherited_sockets = Tina4::InheritedSockets.opened_by(host, port || 3050) do
+          @connection = Fb::Database.new(**@connect_opts).connect
+        end
+        @connection
       end
 
       # Force-close a stale handle and reopen using cached opts. Idempotent —
@@ -513,6 +527,43 @@ module Tina4
       # #close only warns on that step and always drops. It commits only the
       # cursor's OWN automatic transaction, which is already rolled back here
       # (the handle no longer matches), and never an explicit one.
+      # Connection#execute, dropping the cursor it leaks when it raises.
+      #
+      # The fb gem (0.10.0) makes a cursor with a prepared statement for every
+      # execute and, when the statement fails, unwinds without dropping it.
+      # Nothing references it, so the statement is freed only when the GC
+      # finalizes the cursor, at an arbitrary moment. In a forked child that
+      # free went over the parent's socket (ADR-0074); with the socket pointed
+      # at /dev/null, a child exiting with such a cursor freed crashed the VM
+      # (measured: the Firebird 4.0.6 client, a segfault in free() at exit).
+      # So the failed execute's cursor is found and dropped here, at once.
+      def run_statement(sql, params)
+        params.empty? ? @connection.execute(sql) : @connection.execute(sql, *params)
+      rescue StandardError
+        drop_leaked_cursors
+        raise
+      end
+
+      # Drop every cursor of this connection that is still allocated. A
+      # driver is leased to one thread and never keeps a cursor between calls,
+      # so the only ones left are the leaked: the gem marks the connection
+      # from its cursors, which is how they are told apart from other drivers'.
+      def drop_leaked_cursors
+        require "objspace"
+        connection = @connection
+        ObjectSpace.each_object(Fb::Cursor) do |cursor|
+          next unless ObjectSpace.reachable_objects_from(cursor).any? { |obj| obj.equal?(connection) }
+
+          begin
+            cursor.drop
+          rescue StandardError
+            nil # closed or dropped already
+          end
+        end
+      rescue StandardError
+        nil # the statement's own error is the one worth reporting
+      end
+
       def abandon_cursor(cursor)
         begin
           @connection.rollback if !@in_transaction && @connection.transaction_started
