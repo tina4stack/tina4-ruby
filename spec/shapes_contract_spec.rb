@@ -227,6 +227,17 @@ RSpec.describe "Shapes contract (shapes_contract.json)" do
     end
   end
 
+  it "SHP-28: #{cases['SHP-28']['name']}" do
+    expect_rows("SHP-28", ShapesContractShapes::PatternIn)
+    rows = cases["SHP-28"]["given"]["rows"]
+    rows.each do |row|
+      expect(row["validator"]).to eq("regex(code, AB|CD)")
+      validator = Tina4::Validator.new(row["data"]).regex("code", "AB|CD")
+      expect(validator.errors.map { |e| e[:message] }).to eq((row["problems"] || []).map { |p| p["message"] }), row["data"].inspect
+    end
+    expect(rows.size).to eq(6)
+  end
+
   # ── AC-11: the Validator's words ─────────────────────────────────────
 
   validator_rules = {

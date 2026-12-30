@@ -8,6 +8,7 @@
 
 require "json"
 require_relative "convert"
+require_relative "../regex_match"
 
 module Tina4
   # tina4: ADR-0124 - how a shape reads one value: the declared field, the
@@ -121,7 +122,8 @@ module Tina4
       shortest, longest, pattern = rules.values_at(:min_length, :max_length, :pattern)
       problem(problems, path, "must be at least #{shortest} characters") if shortest && value.length < shortest
       problem(problems, path, "must be at most #{longest} characters") if longest && value.length > longest
-      problem(problems, path, "does not match the required format") if pattern && !value.match?(pattern)
+      # the whole text must match the pattern, not a part of it (SHP-28)
+      problem(problems, path, "does not match the required format") if pattern && !Tina4::RegexMatch.whole?(pattern, value)
     end
 
     # A limit prints as it was declared: min: 0 says "at least 0", never 0.0.

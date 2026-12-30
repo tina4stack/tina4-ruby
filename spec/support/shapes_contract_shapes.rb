@@ -51,6 +51,10 @@ module ShapesContractShapes
     string_field :word, max_length: 4
   end
 
+  class PatternIn < Tina4::Shape
+    string_field :code, pattern: "AB|CD"
+  end
+
   class DeepIn < Tina4::Shape
     string_field :name
   end
@@ -89,7 +93,7 @@ module ShapesContractShapes
     string_field :value
   end
 
-  ALL = [LineIn, AddressIn, OrderIn, StrictIn, RulesIn, CharsIn, DeepIn, FormIn, FormRequiredIn,
+  ALL = [LineIn, AddressIn, OrderIn, StrictIn, RulesIn, CharsIn, PatternIn, DeepIn, FormIn, FormRequiredIn,
          ValueWhole, ValueNumber, ValueYesNo, ValueDate, ValueText].to_h { |shape| [shape.name.split("::").last, shape] }.freeze
 
   module_function
