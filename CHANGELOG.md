@@ -17,6 +17,8 @@ https://tina4.com/ruby/36-releases
 - **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
 - **`Tina4::Container.singleton` builds its service once, however many threads ask for it first.** The container had no lock, so threads that called `get` before the first build finished each ran the factory and each got a different object: two database pools, two clients. `get` now holds a re-entrant lock while it builds, so a factory can still call `get` for its own dependencies, and a circular dependency still raises `SystemStackError`, as in Python, PHP and Node.
 - **GraphQL accepts a field, argument or variable called `on`.** The parser treated `on`, `query`, `mutation` and `fragment` as reserved words everywhere, so `{ switch { on } }` failed with `Expected name '' ... got keyword 'on'`. GraphQL has no reserved words: those four mean something only where the grammar asks for them (`... on User`, `fragment F on User`, the first word of an operation). They are ordinary names everywhere else now, as in Python, PHP and Node.
+- **A `boolean_field` reads back as `true` or `false` on every engine.** SQLite, MySQL and Firebird store a boolean as an integer, and every ORM read (`find`, `where`, `all`, `select`, `load`, `to_h`, `to_json`) handed back `1` and `0`, so `if lamp.lit` was true for a lamp that was off. A NULL still reads as `nil`, and an `integer_field` is untouched. Python has always read these as booleans.
+- The Firebird driver binds `true` and `false` as `1` and `0`, as the SQLite and MSSQL drivers already did. A raw boolean parameter used to raise in the `fb` gem, so a model read from Firebird could not be saved back.
 - **A client closing an event stream is no longer logged as an error.** Every closed tab put `ERROR SSE/stream source error: Tina4::HttpServer::ClientGone` in the log on the built-in server, and `ERROR ... Puma::ConnectionError: Socket timeout writing data` under Puma. A client leaving is the normal end of a stream: it is logged at DEBUG as `SSE/stream client disconnected`, as tina4-python logs it, whichever server wrote the chunk.
 - A source that raises mid-stream is still an ERROR `SSE/stream source error`. The line between the two is who failed: a chunk the server could not write is the client leaving, anything the source raises is the source failing. A source that raised `IOError`, `Errno::EPIPE` or `Errno::ECONNRESET` itself was logged as a disconnect before; it is a source error now.
 - A GraphQL resolver that returns `Model.all` or `Model.where(...)` gets its fields. Each record's selected fields came back as `null`.
@@ -30,6 +32,10 @@ https://tina4.com/ruby/36-releases
 ### Docs
 
 - CLAUDE.md said `Container.register` with a block builds once and memoises. It builds a new object on every `get`; `Container.singleton` is the one that memoises.
+
+### Upgrading
+
+- Code that compared a boolean field to `1` or `0` (`lamp.lit == 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.
 
 ## 3.13.173 - 2026-12-21
 
