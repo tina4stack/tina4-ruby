@@ -135,6 +135,10 @@ module Tina4
     # middleware runs (DispatchPipeline#prepare_route_request). CsrfMiddleware
     # reads route.auth_required to honour a public write route (.no_auth).
     attr_accessor :user, :route
+    # The clean data from the route's shape (ADR-0124): a Tina4::Shape
+    # instance on a route with .accepts(SomeShape), nil on a route without
+    # one. request.body still holds what was sent either way.
+    attr_accessor :data
 
     # Default upload cap in bytes (10 MB). The live cap is max_upload_size, which
     # reads TINA4_MAX_UPLOAD_SIZE when it is used (ADR-0072). This constant used

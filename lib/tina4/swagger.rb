@@ -52,7 +52,7 @@ module Tina4
         # (-> components.schemas), registered custom-schema names referenced
         # by routes, tags used (-> top-level tags[]), seen operationIds
         # (de-dup — OpenAPI requires them unique).
-        ctx = { models: {}, ref_schemas: [], used_tags: [], seen_ids: [],
+        ctx = { models: {}, ref_schemas: [], used_tags: [], seen_ids: [], shapes: {},
                 schemes: spec["components"]["securitySchemes"] }
         route_list.each do |route|
           next unless included?(route.path)
@@ -71,6 +71,11 @@ module Tina4
 
             spec["components"]["schemas"][name] = @registered_schemas[name]
           end
+        end
+        # Shapes (ADR-0124): each route's shape, and every shape nested in one.
+        unless ctx[:shapes].empty?
+          spec["components"]["schemas"] ||= {}
+          ctx[:shapes].each { |name, schema| spec["components"]["schemas"][name] ||= schema }
         end
         spec["tags"] = ctx[:used_tags].map { |t| { "name" => t } } unless ctx[:used_tags].empty?
 
@@ -293,7 +298,8 @@ module Tina4
         end
 
         if %w[post put patch].include?(method)
-          operation["requestBody"] = build_request_body(method, meta, ref, ctx)
+          shape = route.respond_to?(:accepts) ? route.accepts : nil
+          operation["requestBody"] = build_request_body(method, meta, ref, ctx, shape)
         end
 
         spec["paths"][path][method] = operation
@@ -367,10 +373,11 @@ module Tina4
         end
       end
 
-      def build_request_body(_method, meta, ref, ctx)
+      def build_request_body(_method, meta, ref, ctx, shape = nil)
         return meta[:request_body] if meta[:request_body]
 
-        # Registered custom request schema ($ref) wins over the ORM-model ref.
+        # Registered custom request schema ($ref) wins over the route's shape,
+        # and the shape over the ORM-model ref.
         if (req_schema = meta[:request_schema])
           name, content_type = request_schema_parts(req_schema)
           ctx[:ref_schemas] << name unless ctx[:ref_schemas].include?(name)
@@ -379,7 +386,10 @@ module Tina4
           return { "content" => { content_type => content } }
         end
 
-        schema = ref ? { "$ref" => ref } : { "type" => "object" }
+        schema = if shape then shape_ref(shape, ctx[:shapes])
+                 elsif ref then { "$ref" => ref }
+                 else { "type" => "object" }
+                 end
         content = { "schema" => schema }
         content["example"] = meta[:example] if meta[:example]
         { "content" => { "application/json" => content } }
@@ -519,6 +529,58 @@ module Tina4
         else
           { "type" => "string" }
         end
+      end
+
+      # A $ref to +shape+'s component, registering it and every shape nested
+      # in it (ADR-0124). A shape with no class name has no component to
+      # point at, so its schema is written in place.
+      def shape_ref(shape, shapes)
+        name = shape.name&.split("::")&.last
+        return shape_schema(shape, shapes) if name.nil?
+
+        unless shapes.key?(name)
+          shapes[name] = nil # held first, so a shape met again while building is not built twice
+          shapes[name] = shape_schema(shape, shapes)
+        end
+        { "$ref" => "#/components/schemas/#{name}" }
+      end
+
+      # A shape as a JSON Schema object: its fields in declaration order,
+      # nested shapes as $refs, lists as arrays, constraints as their JSON
+      # Schema keywords, the required fields listed.
+      def shape_schema(shape, shapes)
+        props = {}
+        required = []
+        shape.fields.each do |name, field|
+          props[name] = shape_field_schema(field, shapes)
+          required << name if field.required
+        end
+        schema = { "type" => "object", "properties" => props }
+        schema["required"] = required unless required.empty?
+        schema["additionalProperties"] = false if shape.refuse_unknown?
+        schema
+      end
+
+      SHAPE_KIND_SCHEMAS = {
+        whole: { "type" => "integer" }, number: { "type" => "number" }, yesno: { "type" => "boolean" },
+        date: { "type" => "string", "format" => "date-time" }, text: { "type" => "string" }
+      }.freeze
+
+      def shape_field_schema(field, shapes)
+        return shape_ref(field.of, shapes) if field.kind == :shape
+        return { "type" => "array", "items" => shape_field_schema(field.of, shapes) } if field.kind == :list
+
+        schema = SHAPE_KIND_SCHEMAS.fetch(field.kind).dup
+        rules = field.rules
+        if field.kind == :text
+          schema["maxLength"] = rules[:max_length] if rules[:max_length]
+          schema["minLength"] = rules[:min_length] if rules[:min_length]
+          schema["pattern"] = rules[:pattern].source if rules[:pattern]
+        end
+        schema["minimum"] = rules[:min] if rules[:min]
+        schema["maximum"] = rules[:max] if rules[:max]
+        schema["enum"] = rules[:choices] if rules[:choices]
+        schema
       end
 
       # Build a components.schemas object from an ORM model's field definitions.

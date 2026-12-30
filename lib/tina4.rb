@@ -466,6 +466,11 @@ module Tina4
   # clean boot. Autoloaded (not eagerly required) so it still costs nothing until
   # a route actually validates. (feature-recount D5)
   autoload :Validator,           File.expand_path("tina4/validator", __dir__)
+  # Shapes (feature 143, ADR-0124): loaded the first time a shape is declared,
+  # so an app that declares none loads nothing new.
+  autoload :Shape,               File.expand_path("tina4/shapes", __dir__)
+  autoload :ShapeError,          File.expand_path("tina4/shapes", __dir__)
+  autoload :Shapes,              File.expand_path("tina4/shapes", __dir__)
   BANNER = <<~'BANNER'
 
   ______ _             __ __
