@@ -230,6 +230,8 @@ module Tina4
         # with the gem's default charset (double-encoding). Defaults to UTF8.
         @connect_opts[:charset] = self.class.resolve_charset(connection_string, charset)
 
+        # The server this connection's socket talks to (ADR-0074, #open_connection).
+        @socket_peer = [host, port]
         self.class.bound_reachability!(host, port)
         open_connection
       rescue LoadError
@@ -241,6 +243,18 @@ module Tina4
 
       def close
         @connection&.close
+      ensure
+        @inherited_sockets = []
+      end
+
+      # A forked child must never speak on the parent's session (ADR-0074).
+      # The fb gem hides its socket, and freeing its objects talks to the
+      # server: every statement a failed execute leaked is freed with
+      # isc_dsql_free_statement, and exit detaches the attachment. Point the
+      # sockets this connection opened at /dev/null, so none of that reaches
+      # the parent's attachment.
+      def leave_after_fork!
+        Tina4::InheritedSockets.leave!(@inherited_sockets)
       end
 
       # Run a statement that returns rows and hydrate them.
@@ -473,8 +487,14 @@ module Tina4
 
       private
 
+      # Opens the attachment and records the socket it opened, for
+      # #leave_after_fork!. A reconnect records its new socket the same way.
       def open_connection
-        @connection = Fb::Database.new(**@connect_opts).connect
+        host, port = @socket_peer
+        @inherited_sockets = Tina4::InheritedSockets.opened_by(host, port || 3050) do
+          @connection = Fb::Database.new(**@connect_opts).connect
+        end
+        @connection
       end
 
       # Force-close a stale handle and reopen using cached opts. Idempotent —
