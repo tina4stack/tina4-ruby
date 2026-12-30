@@ -281,6 +281,7 @@ module Tina4
       # it is left for the caller's own rollback. The cursor is then dropped so
       # its prepared statement does not hold the table.
       def execute_query(sql, params = [])
+        params = coerce_params(params)
         cursor = with_reconnect do
           run_statement(sql, params)
         end
@@ -317,6 +318,7 @@ module Tina4
 
       def execute(sql, params = [])
         sql = translate_sql(sql)
+        params = coerce_params(params)
         result = with_reconnect { run_statement(sql, params) }
         # The fb gem's Connection#execute RETURNS the affected row count as an
         # Integer for DML, so capture it for #affected_rows (FB-AFFECTED-FAB --
@@ -606,6 +608,23 @@ module Tina4
       # unchanged — only the key TYPE changes here.
       def symbolize_keys(hash)
         hash.each_with_object({}) { |(k, v), h| h[column_name(k.to_s).to_sym] = v }
+      end
+
+      # Firebird stores a boolean_field as INTEGER 0/1, and the fb gem binds an
+      # INTEGER parameter with to_i, so a raw true/false raised NoMethodError.
+      # Map them at the bind boundary, as the SQLite driver's coerce_params and
+      # the MSSQL driver's sql_literal do. A boolean field reads back as
+      # true/false, so a model loaded from Firebird must be able to save it.
+      def coerce_params(params)
+        return params unless params.is_a?(Array)
+
+        params.map do |value|
+          case value
+          when true then 1
+          when false then 0
+          else value
+          end
+        end
       end
 
       # The target table of an INSERT (so last_insert_id can read its
