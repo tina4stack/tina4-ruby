@@ -613,11 +613,14 @@ module Tina4
         # to the Python/PHP/Node majority; was {} here via #json_body, which
         # swallows the distinction between "invalid" and "absent"). Deliberately
         # NOT delegating to #json_body: that method keeps its own documented
-        # always-a-Hash, {}-on-failure contract for direct callers.
+        # always-a-Hash, {}-on-failure contract for direct callers. The raw
+        # string is TEXT: UTF-8, a bad byte as U+FFFD, as Python's
+        # errors="replace" - the bytes stay binary under json 3, which
+        # leaves its source alone, and became invalid UTF-8 under json 2.6.
         begin
           Tina4.parse_json(body_raw)
         rescue JSON::ParserError, TypeError
-          body_raw
+          body_raw.dup.force_encoding(Encoding::UTF_8).scrub
         end
       elsif @content_type.include?("application/x-www-form-urlencoded")
         parse_form_body(body_raw)
