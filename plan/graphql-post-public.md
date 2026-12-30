@@ -37,6 +37,7 @@ Python, PHP and Node are being brought to the same table by their own workers.
 - [x] POST /graphql answered 401 without a token (Ruby only)
 
 ## Commits
-- (filled at merge)
+- 32eaadc  graphql: answer a POST with no token and take only application/json (PR #285)
+- 3e8b183  merge origin/v3 (#278); CI green: main 10089/0/0 (3.2 and 4.0), firebird 231, graph 33, mongo 128, zero-dep 146
 
 ## Status: In Progress
