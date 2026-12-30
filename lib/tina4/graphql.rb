@@ -127,7 +127,10 @@ module Tina4
 
       if klass.respond_to?(:field_definitions)
         klass.field_definitions.each do |fname, fdef|
-          gql_type = ruby_field_to_gql(fdef[:type] || :string)
+          # The primary key is an ID whatever its column type, as in the
+          # Python master (and PHP/Node): an integer key used to come out as
+          # Int, so a client query naming the type differed per framework.
+          gql_type = fdef[:primary_key] ? "ID" : ruby_field_to_gql(fdef[:type] || :string)
           gql_fields[fname.to_s] = { type: gql_type }
           pk_field = fname.to_s if fdef[:primary_key]
         end
@@ -221,7 +224,13 @@ module Tina4
   class GraphQLParser
     Token = Struct.new(:type, :value, :pos)
 
-    KEYWORDS = %w[query mutation fragment on true false null].freeze
+    # Only the literal values are lexed apart from names. GraphQL has no
+    # reserved words: query, mutation, fragment and on are ordinary Names that
+    # mean something only where the grammar asks for them (a definition's
+    # first word, the type condition after `...` or a fragment's name), so a
+    # field, argument or variable may be called `on` (parity with the Python
+    # master, which lexes them as NAME).
+    KEYWORDS = %w[true false null].freeze
 
     def initialize(source)
       @source = source
@@ -386,11 +395,11 @@ module Tina4
         raise GraphQLError, "Unexpected end of input"
       end
 
-      if tok.type == :keyword && tok.value == "fragment"
+      if tok.type == :name && tok.value == "fragment"
         return parse_fragment
       end
 
-      if tok.type == :keyword && (tok.value == "query" || tok.value == "mutation")
+      if tok.type == :name && (tok.value == "query" || tok.value == "mutation")
         return parse_operation
       end
 
@@ -593,7 +602,7 @@ module Tina4
 
     def parse_fragment_spread
       expect(:spread)
-      if current&.type == :keyword && current&.value == "on"
+      if current&.type == :name && current&.value == "on"
         # Inline fragment
         advance
         type_name = expect(:name).value
@@ -606,9 +615,9 @@ module Tina4
     end
 
     def parse_fragment
-      expect(:keyword, "fragment")
+      expect(:name, "fragment")
       name = expect(:name).value
-      expect(:keyword, "on")
+      expect(:name, "on")
       type_name = expect(:name).value
       selection_set = parse_selection_set
       { kind: :fragment, name: name, on: type_name, selection_set: selection_set }
