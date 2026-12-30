@@ -575,7 +575,9 @@ module Tina4
         if field.kind == :text
           schema["maxLength"] = rules[:max_length] if rules[:max_length]
           schema["minLength"] = rules[:min_length] if rules[:min_length]
-          schema["pattern"] = rules[:pattern].source if rules[:pattern]
+          # JSON Schema's pattern matches anywhere; a shape matches the whole
+          # text, so the pattern is published anchored (SHP-28).
+          schema["pattern"] = "^(?:#{rules[:pattern].source})$" if rules[:pattern]
         end
         schema["minimum"] = rules[:min] if rules[:min]
         schema["maximum"] = rules[:max] if rules[:max]

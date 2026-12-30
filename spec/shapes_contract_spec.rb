@@ -236,6 +236,10 @@ RSpec.describe "Shapes contract (shapes_contract.json)" do
       expect(validator.errors.map { |e| e[:message] }).to eq((row["problems"] || []).map { |p| p["message"] }), row["data"].inspect
     end
     expect(rows.size).to eq(6)
+
+    # Swagger publishes the pattern anchored, ^(?:AB|CD)$.
+    component = Tina4::Swagger.send(:shape_schema, ShapesContractShapes::PatternIn, {})
+    expect(component).to eq(cases["SHP-28"]["then"]["swagger_component"])
   end
 
   # ── AC-11: the Validator's words ─────────────────────────────────────
