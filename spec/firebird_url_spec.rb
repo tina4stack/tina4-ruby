@@ -121,9 +121,16 @@ RSpec.describe Tina4::Drivers::FirebirdDriver do
     end
   end
 
-  describe "live connectivity", if: firebird_reachable? do
+  describe "live connectivity" do
     # Each form should connect to the same database when the framework
-    # is given a live Firebird container.
+    # is given a live Firebird container. A real, tagged skip, not
+    # `describe ..., if:`: the `if:` form dropped these examples from the count,
+    # so the firebird job could not tell they had not run.
+    before(:each) do
+      unless self.class.firebird_reachable?
+        skip "[needs:firebird] Firebird not reachable at #{FIREBIRD_HOST}:#{FIREBIRD_PORT} (or the fb gem is missing)"
+      end
+    end
 
     def connect_with_env(url, env_overrides = {})
       old = {}
