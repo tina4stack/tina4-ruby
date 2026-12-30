@@ -16,6 +16,8 @@ https://tina4.com/ruby/36-releases
 ### Upgrading
 
 - A query that declares a variable for the key with the old type, `query ($id: Int!) { user(id: $id) { ... } }`, no longer matches the schema: declare it as `ID!`, which is what the argument has always been. A client that reads the schema, or generates code from it, sees `id: ID` where it saw `id: Int` or `String`: regenerate those types.
+- **A client closing an event stream is no longer logged as an error.** Every closed tab put `ERROR SSE/stream source error: Tina4::HttpServer::ClientGone` in the log on the built-in server, and `ERROR ... Puma::ConnectionError: Socket timeout writing data` under Puma. A client leaving is the normal end of a stream: it is logged at DEBUG as `SSE/stream client disconnected`, as tina4-python logs it, whichever server wrote the chunk.
+- A source that raises mid-stream is still an ERROR `SSE/stream source error`. The line between the two is who failed: a chunk the server could not write is the client leaving, anything the source raises is the source failing. A source that raised `IOError`, `Errno::EPIPE` or `Errno::ECONNRESET` itself was logged as a disconnect before; it is a source error now.
 
 ## 3.13.173 - 2026-12-21
 
