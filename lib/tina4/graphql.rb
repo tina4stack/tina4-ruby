@@ -127,7 +127,10 @@ module Tina4
 
       if klass.respond_to?(:field_definitions)
         klass.field_definitions.each do |fname, fdef|
-          gql_type = ruby_field_to_gql(fdef[:type] || :string)
+          # The primary key is an ID whatever its column type, as in the
+          # Python master (and PHP/Node): an integer key used to come out as
+          # Int, so a client query naming the type differed per framework.
+          gql_type = fdef[:primary_key] ? "ID" : ruby_field_to_gql(fdef[:type] || :string)
           gql_fields[fname.to_s] = { type: gql_type }
           pk_field = fname.to_s if fdef[:primary_key]
         end
@@ -1150,9 +1153,12 @@ module Tina4
     # Fields are a Hash of name => { type: ... }, and an argument is declared
     # either as a bare type string or as { type: ... }. Iterating the fields
     # as if each were a hash raised a TypeError for any type with a field.
+    # A type added with add_type(name, fields) is stored as that plain Hash of
+    # field => type, not as a GraphQLType, so it is printed as an object type.
     def schema_sdl
       sdl = ""
       @schema.types.each do |name, type_obj|
+        type_obj = GraphQLType.new(name, :object, fields: type_obj) if type_obj.is_a?(Hash)
         next if type_obj.scalar?
 
         sdl += "#{type_obj.kind == :input_object ? 'input' : 'type'} #{name} {\n"
