@@ -11,6 +11,8 @@ https://tina4.com/ruby/36-releases
 ### Fixed
 
 - **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
+- **`GraphQL#schema_sdl` prints a schema built by `from_orm`.** It raised `TypeError` on any `from_orm` type, wrote arguments as Ruby hashes (`id: {:type=>"ID!"}`) and listed the built-in scalars as types. It now prints `type`, `input`, `Query` and `Mutation` blocks with plain type names, and leaves the scalars out, as Python does.
+- **The dev dashboard's GraphQL schema (`GET /__dev/api/graphql/schema`) answers for an app with models.** It called `from_orm` on the wrong object and answered 400 `undefined method 'from_orm'` as soon as one model existed.
 
 ## 3.13.173 - 2026-12-21
 

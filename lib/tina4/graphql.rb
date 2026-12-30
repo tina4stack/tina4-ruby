@@ -1122,33 +1122,50 @@ module Tina4
     end
 
     # Return schema as GraphQL SDL string.
+    # The built-in scalars are not printed (as in the Python master). A type is
+    # stored either as a GraphQLType (from_orm, the legacy add_type form) or as a
+    # plain Hash of field => type (add_type(name, fields)); a field or argument
+    # is declared as a type string or as { type: "..." }. Every form prints.
     def schema_sdl
       sdl = ""
       @schema.types.each do |name, type_obj|
-        sdl += "type #{name} {\n"
-        type_obj.fields.each { |f| sdl += "  #{f[:name]}: #{f[:type]}\n" }
+        next if type_obj.is_a?(GraphQLType) && type_obj.scalar?
+
+        keyword = type_obj.is_a?(GraphQLType) && type_obj.kind == :input_object ? "input" : "type"
+        fields = type_obj.is_a?(GraphQLType) ? type_obj.fields : type_obj
+        sdl += "#{keyword} #{name} {\n"
+        sdl_fields(fields).each { |field, type| sdl += "  #{field}: #{type}\n" }
         sdl += "}\n\n"
       end
-      unless @schema.queries.empty?
-        sdl += "type Query {\n"
-        @schema.queries.each do |name, config|
-          args = (config[:args] || {}).map { |k, v| "#{k}: #{v}" }.join(", ")
+      { "Query" => @schema.queries, "Mutation" => @schema.mutations }.each do |root, entries|
+        next if entries.empty?
+
+        sdl += "type #{root} {\n"
+        entries.each do |name, config|
+          args = sdl_fields(config[:args] || {}).map { |arg, type| "#{arg}: #{type}" }.join(", ")
           arg_str = args.empty? ? "" : "(#{args})"
-          sdl += "  #{name}#{arg_str}: #{config[:type]}\n"
-        end
-        sdl += "}\n\n"
-      end
-      unless @schema.mutations.empty?
-        sdl += "type Mutation {\n"
-        @schema.mutations.each do |name, config|
-          args = (config[:args] || {}).map { |k, v| "#{k}: #{v}" }.join(", ")
-          arg_str = args.empty? ? "" : "(#{args})"
-          sdl += "  #{name}#{arg_str}: #{config[:type]}\n"
+          sdl += "  #{name}#{arg_str}: #{sdl_type(config[:type])}\n"
         end
         sdl += "}\n\n"
       end
       sdl
     end
+
+    # [[name, type_string], ...] from a field or argument declaration: a Hash
+    # of name => "Type" or name => { type: "Type" }, or a legacy Array of
+    # { name:, type: } entries.
+    def sdl_fields(fields)
+      return fields.map { |f| [f[:name] || f["name"], sdl_type(f[:type] || f["type"])] } if fields.is_a?(Array)
+
+      fields.map { |name, decl| [name, sdl_type(decl)] }
+    end
+    private :sdl_fields
+
+    def sdl_type(decl)
+      decl = decl[:type] || decl["type"] if decl.is_a?(Hash)
+      decl.is_a?(GraphQLType) ? decl.name : decl.to_s
+    end
+    private :sdl_type
 
     # Return schema metadata for debugging.
     def introspect

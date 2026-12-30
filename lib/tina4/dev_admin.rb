@@ -847,9 +847,13 @@ module Tina4
       # GraphQL schema + SDL.
       def graphql_schema_response
         gql = Tina4::GraphQL.new
-        # Auto-discover and register all ORM subclasses
-        ObjectSpace.each_object(Class).select { |c| c < Tina4::ORM }.each do |model_class|
-          gql.from_orm(model_class.new)
+        # Auto-discover and register every named ORM subclass. from_orm lives on
+        # the schema and takes the class: calling it on the GraphQL object (with
+        # an instance) raised NoMethodError, so this endpoint answered 400 for
+        # any app that had a model. An anonymous class has no name to build
+        # GraphQL type names from, so it is left out.
+        ObjectSpace.each_object(Class).select { |c| c < Tina4::ORM && c.name }.sort_by(&:name).each do |model_class|
+          gql.schema.from_orm(model_class)
         end
         json_response({ schema: gql.introspect, sdl: gql.schema_sdl })
       rescue => e
