@@ -791,9 +791,11 @@ module Tina4
         end
 
         # Recurse into nested selections
+        value = selectable(value)
         if selection[:selection_set] && value
           if value.is_a?(Array)
             data[output_name] = value.map do |item|
+              item = selectable(item)
               nested = {}
               sub_fields = item.is_a?(Hash) ? item_fields(item) : {}
               selection[:selection_set].each do |sel|
@@ -828,11 +830,28 @@ module Tina4
     # Build field resolvers from a hash (for nested object access)
     def item_fields(hash)
       result = {}
-      hash.each do |k, _v|
-        ks = k.to_s
-        result[ks] = { resolve: ->(_p, _a, _c) { hash[k] || hash[k.to_s] || hash[k.to_sym] } }
+      # The value itself, not `hash[k] || hash[k.to_sym]`: that turned a
+      # stored false into null.
+      hash.each do |k, v|
+        result[k.to_s] = { resolve: ->(_p, _a, _c) { v } }
       end
       result
+    end
+
+    # The value a selection set is applied to. A resolver may hand back what
+    # the framework's own calls return: a Tina4::DatabaseResult (`db.fetch`),
+    # a Tina4::ModelCollection (`Model.all`, `Model.where`, an Array of
+    # records) or an ORM record (`Model.find_by_id`, `Model.create`). A result
+    # becomes its rows and a record its fields, so only the selected fields
+    # are returned. Before, a DatabaseResult or a record was passed through
+    # whole, every column included, and a collection's records resolved every
+    # field to null.
+    def selectable(value)
+      case value
+      when Tina4::DatabaseResult then value.to_array
+      when Tina4::ORM then value.to_hash
+      else value
+      end
     end
 
     # Check directives: @skip, @include, @auth, @role, @guest.
@@ -1122,48 +1141,38 @@ module Tina4
     end
 
     # Return schema as GraphQL SDL string.
-    # The built-in scalars are not printed (as in the Python master). A type is
-    # stored either as a GraphQLType (from_orm, the legacy add_type form) or as a
-    # plain Hash of field => type (add_type(name, fields)); a field or argument
-    # is declared as a type string or as { type: "..." }. Every form prints.
+    # Fields are a Hash of name => { type: ... }, and an argument is declared
+    # either as a bare type string or as { type: ... }. Iterating the fields
+    # as if each were a hash raised a TypeError for any type with a field.
+    # A type added with add_type(name, fields) is stored as that plain Hash of
+    # field => type, not as a GraphQLType, so it is printed as an object type.
     def schema_sdl
       sdl = ""
       @schema.types.each do |name, type_obj|
-        next if type_obj.is_a?(GraphQLType) && type_obj.scalar?
+        type_obj = GraphQLType.new(name, :object, fields: type_obj) if type_obj.is_a?(Hash)
+        next if type_obj.scalar?
 
-        keyword = type_obj.is_a?(GraphQLType) && type_obj.kind == :input_object ? "input" : "type"
-        fields = type_obj.is_a?(GraphQLType) ? type_obj.fields : type_obj
-        sdl += "#{keyword} #{name} {\n"
-        sdl_fields(fields).each { |field, type| sdl += "  #{field}: #{type}\n" }
+        sdl += "#{type_obj.kind == :input_object ? 'input' : 'type'} #{name} {\n"
+        type_obj.fields.each { |field, config| sdl += "  #{field}: #{sdl_type(config)}\n" }
         sdl += "}\n\n"
       end
-      { "Query" => @schema.queries, "Mutation" => @schema.mutations }.each do |root, entries|
-        next if entries.empty?
+      { "Query" => @schema.queries, "Mutation" => @schema.mutations }.each do |root, fields|
+        next if fields.empty?
 
         sdl += "type #{root} {\n"
-        entries.each do |name, config|
-          args = sdl_fields(config[:args] || {}).map { |arg, type| "#{arg}: #{type}" }.join(", ")
+        fields.each do |name, config|
+          args = (config[:args] || {}).map { |k, v| "#{k}: #{sdl_type(v)}" }.join(", ")
           arg_str = args.empty? ? "" : "(#{args})"
-          sdl += "  #{name}#{arg_str}: #{sdl_type(config[:type])}\n"
+          sdl += "  #{name}#{arg_str}: #{config[:type]}\n"
         end
         sdl += "}\n\n"
       end
       sdl
     end
 
-    # [[name, type_string], ...] from a field or argument declaration: a Hash
-    # of name => "Type" or name => { type: "Type" }, or a legacy Array of
-    # { name:, type: } entries.
-    def sdl_fields(fields)
-      return fields.map { |f| [f[:name] || f["name"], sdl_type(f[:type] || f["type"])] } if fields.is_a?(Array)
-
-      fields.map { |name, decl| [name, sdl_type(decl)] }
-    end
-    private :sdl_fields
-
-    def sdl_type(decl)
-      decl = decl[:type] || decl["type"] if decl.is_a?(Hash)
-      decl.is_a?(GraphQLType) ? decl.name : decl.to_s
+    # The type name of a field or argument declaration.
+    def sdl_type(declared)
+      declared.is_a?(Hash) ? (declared[:type] || declared["type"]) : declared
     end
     private :sdl_type
 
