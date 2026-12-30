@@ -68,7 +68,7 @@ frameworks): `tina4-documentation/plan/v3/windows-test-suites.md`.
 | Windows Ruby 3.3: close does not wake getbyte on a non-blocking socket | WS disconnect hangs | framework fix (2a29eb1) |
 | net-http 0.4.1 blocking connect on Windows | 0.2s connect bound fires at ~2s | ceiling 3.0s on Windows |
 | no PTY on Windows | logger tty half | `[needs:posix-pty]` |
-| memcached clock in the Docker VM drifts (-118s) | absolute exptime to the second | `[needs:memcached-clock-in-sync]` when > 2s |
+| memcached clock in the Docker VM drifts (-118s) | absolute exptime to the second | framework fix (2026-12-30): the expiry is stamped on memcached's own clock, so the spec runs with no skip |
 
 ## Parity
 | Fix | Python | PHP | Ruby | Node |
