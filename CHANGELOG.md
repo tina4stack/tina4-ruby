@@ -8,8 +8,18 @@ https://tina4.com/ruby/36-releases
 
 ## Unreleased
 
+### Security
+
+- **A GraphQL query returns only the fields it selects, whatever the resolver returns.** A resolver that returned `db.fetch(...)` or an ORM record (`Model.find_by_id`, `Model.create`) had its value sent whole, so every column of the row went out, including columns the GraphQL type does not declare. A `SELECT *` resolver over a table with a password hash sent the hash. The selection set now applies to these as it does to an array of hashes, as it already did in Python, PHP and Node.js.
+
 ### Fixed
 
+- **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
+- **A client closing an event stream is no longer logged as an error.** Every closed tab put `ERROR SSE/stream source error: Tina4::HttpServer::ClientGone` in the log on the built-in server, and `ERROR ... Puma::ConnectionError: Socket timeout writing data` under Puma. A client leaving is the normal end of a stream: it is logged at DEBUG as `SSE/stream client disconnected`, as tina4-python logs it, whichever server wrote the chunk.
+- A source that raises mid-stream is still an ERROR `SSE/stream source error`. The line between the two is who failed: a chunk the server could not write is the client leaving, anything the source raises is the source failing. A source that raised `IOError`, `Errno::EPIPE` or `Errno::ECONNRESET` itself was logged as a disconnect before; it is a source error now.
+- A GraphQL resolver that returns `Model.all` or `Model.where(...)` gets its fields. Each record's selected fields came back as `null`.
+- A `false` field in a GraphQL result stays `false`. It came back as `null`.
+- The dev dashboard's GraphQL schema (`GET /__dev/api/graphql/schema`) works. It answered 400 whenever the app had an ORM model, and its SDL is now valid: `input` for input types, argument types by name, no scalar types listed.
 - `Tina4::ServiceRunner.register("worker", daemon: true) { |ctx| ... }` runs the block. The keywords were taken as the handler and the block was dropped, so the service crashed on start with `undefined method 'call' for an instance of Hash`, though the docstring shows that exact form. A callable with keywords (`register("worker", handler, daemon: true)`) and an options Hash in the handler slot work too. A handler and a block together, or a handler that does not respond to `call`, raise `ArgumentError` when you register.
 - A class-based `Tina4::Service` started by `ServiceRunner` runs. `register_service` handed the context to a `run` that takes none, so every start crashed with `wrong number of arguments (given 1, expected 0)`. `Tina4::Service#call` drops the context and runs `run`, as Python's `Service.__call__` does, so an instance can also go straight to `register("name", service, daemon: true)`.
 - `tina4ruby generate queue send-email` prints `tina4ruby queue work send-email`. It printed the file slug (`send_email`), and a worker on that name watches an empty queue.
