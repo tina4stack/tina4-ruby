@@ -870,6 +870,12 @@ module Tina4
           if fdef && fdef[:type] == :point && !value.nil?
             value = Point.parse(value, srid: fdef[:srid] || Point::DEFAULT_SRID)
           end
+          # A boolean column comes back as INTEGER 0/1 from SQLite, MySQL
+          # (TINYINT(1)) and Firebird; PostgreSQL and MSSQL already hand back
+          # true/false. A declared boolean_field reads as true/false on every
+          # engine (parity with the Python master's BooleanField coerce). Only
+          # an Integer is converted; nil stays nil.
+          value = !value.zero? if fdef && fdef[:type] == :boolean && value.is_a?(Integer)
           setter = "#{attr_name}="
           instance.__send__(setter, value) if instance.respond_to?(setter)
         end

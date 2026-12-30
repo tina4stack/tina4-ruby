@@ -11,6 +11,12 @@ https://tina4.com/ruby/36-releases
 ### Fixed
 
 - **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
+- **A `boolean_field` reads back as `true` or `false` on every engine.** SQLite, MySQL and Firebird store a boolean as an integer, and every ORM read (`find`, `where`, `all`, `select`, `load`, `to_h`, `to_json`) handed back `1` and `0`, so `if lamp.lit` was true for a lamp that was off. A NULL still reads as `nil`, and an `integer_field` is untouched. Python has always read these as booleans.
+- The Firebird driver binds `true` and `false` as `1` and `0`, as the SQLite and MSSQL drivers already did. A raw boolean parameter used to raise in the `fb` gem, so a model read from Firebird could not be saved back.
+
+### Upgrading
+
+- Code that compared a boolean field to `1` or `0` (`lamp.lit == 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.
 
 ## 3.13.173 - 2026-12-21
 
