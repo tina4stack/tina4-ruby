@@ -97,10 +97,10 @@ RSpec.describe "cache memcached exptime" do
   end
 
   it "a ttl beyond the cliff keeps its full lifetime" do
-    # An absolute exptime is judged against memcached's own "now".
+    # An absolute exptime is judged against memcached's own "now", and the
+    # backend stamps it on that clock - so the server reports the ttl whatever
+    # this host's clock says. Nothing is measured first; nothing skips.
     host, port = TestServices.endpoint("MEMCACHED", 11_211)
-    skew_reason = MemcachedClock.skip_reason(host, port)
-    skip(skew_reason) if skew_reason
     backend = CacheMemcachedExptimeContract.backend
     key = CacheMemcachedExptimeContract.unique_key("fulllife")
     asked = CacheMemcachedExptimeContract::SIXTY_DAYS
@@ -108,10 +108,37 @@ RSpec.describe "cache memcached exptime" do
     backend.set(key, { "row" => "long lived" }, asked)
 
     remaining = CacheMemcachedExptimeContract.server_remaining_ttl(backend, key)
-    expect(remaining).to be_within(60).of(asked),
+    skew = MemcachedClock.skew_seconds(host, port)
+    expect(remaining).to be_between(asked - MemcachedClock::LIFETIME_TOLERANCE, asked),
                          "the server reports #{remaining}s left but #{asked}s was configured. This is the case " \
                          "that separates CONVERT from CLAMP: clamping to the 30-day cliff also leaves the entry " \
-                         "readable, and silently discards more than half the lifetime the operator asked for."
+                         "readable, and silently discards more than half the lifetime the operator asked for. " \
+                         "#{asked - skew}s would mean the expiry was stamped from this host's clock, which is " \
+                         "#{-skew}s off the server's."
+  end
+
+  it "an absolute exptime is anchored on the server's clock" do
+    # Two halves, both checked against what memcached itself reports: the
+    # backend's server_now is the server's STAT time read on our own socket (on
+    # a skewed server a host-clock reading is off by the skew), and exptime adds
+    # the ttl to the anchor it is GIVEN. That anchor is the server's time a year
+    # back - a server a year behind - so a stamp computed from this host's clock
+    # cannot equal it on any machine.
+    host, port = TestServices.endpoint("MEMCACHED", 11_211)
+    backend = CacheMemcachedExptimeContract.backend
+    asked = CacheMemcachedExptimeContract::SIXTY_DAYS
+
+    before = MemcachedClock.server_time(host, port)
+    reported = backend.send(:server_now)
+    after = MemcachedClock.server_time(host, port)
+    expect(reported).to be_between(before, after),
+                        "server_now returned #{reported}, outside the server's own [#{before}, #{after}] " \
+                        "(this host says #{Time.now.to_i})"
+
+    year_behind = before - (365 * 86_400)
+    expect(backend.send(:exptime, asked, year_behind)).to eq(year_behind + asked),
+                                                          "the absolute exptime ignored the anchor it was " \
+                                                          "given - it is stamped from some other clock"
   end
 
   it "the thirty day boundary itself stays relative" do
@@ -130,20 +157,23 @@ RSpec.describe "cache memcached exptime" do
     #
     # exptime is a pure function over its inputs, so this needs no service and
     # uses no stand-in.
-    expect(backend.send(:exptime, asked)).to eq(asked),
-                                             "exptime(#{asked}) returned #{backend.send(:exptime, asked)} - " \
-                                             "exactly 2592000 is still RELATIVE to memcached, so converting AT " \
-                                             "the boundary instead of ABOVE it is an off-by-one"
-    expect(backend.send(:exptime, asked - 1)).to eq(asked - 1), "just below the cliff must stay relative"
-    expect(backend.send(:exptime, asked + 1)).to be > Time.now.to_i,
-                                                  "just above the cliff must become an absolute unix timestamp"
+    host, port = TestServices.endpoint("MEMCACHED", 11_211)
+    now = MemcachedClock.server_time(host, port)
+    expect(backend.send(:exptime, asked, now)).to eq(asked),
+                                                  "exptime(#{asked}) returned #{backend.send(:exptime, asked, now)} - " \
+                                                  "exactly 2592000 is still RELATIVE to memcached, so converting AT " \
+                                                  "the boundary instead of ABOVE it is an off-by-one"
+    expect(backend.send(:exptime, asked - 1, now)).to eq(asked - 1), "just below the cliff must stay relative"
+    expect(backend.send(:exptime, asked + 1, now)).to eq(now + asked + 1),
+                                                       "just above the cliff must become the absolute stamp " \
+                                                       "server_now + ttl"
 
     # And the real round trip still has to work.
     backend.set(key, { "row" => "exactly thirty days" }, asked)
 
     expect(backend.get(key)).to eq({ "row" => "exactly thirty days" })
     remaining = CacheMemcachedExptimeContract.server_remaining_ttl(backend, key)
-    expect(remaining).to be_within(60).of(asked),
+    expect(remaining).to be_between(asked - MemcachedClock::LIFETIME_TOLERANCE, asked),
                          "the boundary value lost lifetime: asked #{asked}s, server reports #{remaining}s"
   end
 

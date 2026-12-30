@@ -159,17 +159,17 @@ RSpec.describe "session ttl units" do
           "the handler claimed the session was stored but the server does not have it"
         )
 
-        # The read-back above is clock-independent; the remaining lifetime of an
-        # absolute exptime is judged against memcached's own "now".
-        skew_reason = MemcachedClock.skip_reason(host, port)
-        skip(skew_reason) if skew_reason
-
+        # The handler stamps an absolute exptime on memcached's own clock, so the
+        # server reports the ttl whatever this host's clock says. The skew is
+        # read only to name the cause when this fails.
         remaining = raw_remaining_ttl.call(key)
-        expect((remaining - over_the_boundary).abs).to(
-          be < 60,
+        skew = MemcachedClock.skew_seconds(host, port)
+        expect(remaining).to(
+          be_between(over_the_boundary - MemcachedClock::LIFETIME_TOLERANCE, over_the_boundary),
           "asked for a #{over_the_boundary}s session; the server says #{remaining}s " \
           "remain. A clamp to the 30-day ceiling silently shortens a lifetime the " \
-          "operator explicitly asked to be longer."
+          "operator explicitly asked to be longer; #{over_the_boundary - skew}s would mean " \
+          "the expiry was stamped from this host's clock, which is #{-skew}s off the server's."
         )
       ensure
         handler.destroy(session_id)

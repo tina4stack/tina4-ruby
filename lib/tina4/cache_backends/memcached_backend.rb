@@ -59,7 +59,7 @@ module Tina4
       def set(key, value, ttl)
         data = JSON.generate(value)
         k = mc_key(key)
-        payload = "set #{k} 0 #{exptime(ttl)} #{data.bytesize}\r\n#{data}\r\n"
+        payload = "set #{k} 0 #{exptime_for(ttl)} #{data.bytesize}\r\n#{data}\r\n"
         command(payload, "\r\n")
         # Keys THIS backend wrote, mapped to the moment each expires (0 = never).
         #
@@ -190,21 +190,55 @@ module Tina4
       # than half the lifetime the operator explicitly configured, which is the
       # same class of silent-wrong-answer as the bug it replaces.
       #
+      # The absolute stamp is server_now + ttl on memcached's OWN clock (see
+      # #server_now). memcached judges an absolute exptime against its own
+      # "now" - its start time plus a monotonic tick - which falls behind the
+      # wall clock whenever its VM pauses or its monotonic clock runs slow:
+      # measured 3s behind on a CI runner, ~1s per 20s on a Docker Desktop VM.
+      # Stamping from THIS host's clock moved every long entry's death by that
+      # skew; a server a day behind kept a 60-day entry for 61 days.
+      #
       # @param ttl [Integer] relative seconds; <= 0 means no expiry
+      # @param server_now [Integer] memcached's unix time, the anchor for an absolute stamp
       # @return [Integer] the exptime field to send
-      def exptime(ttl)
+      def exptime(ttl, server_now)
         return 0 if ttl <= 0
-        return Time.now.to_i + ttl if ttl > MAX_RELATIVE_EXPTIME
+        return server_now + ttl if ttl > MAX_RELATIVE_EXPTIME
 
         ttl
       end
 
+      # The exptime field for ttl, anchored on the server's clock when it must
+      # be absolute. A write at or below 30 days never asks the server.
+      def exptime_for(ttl)
+        exptime(ttl, ttl > MAX_RELATIVE_EXPTIME ? server_now : 0)
+      end
+
+      # memcached's own "now": `stats` -> `STAT time <unix seconds>`.
+      #
+      # Read on every write that needs an absolute exptime, never cached: a
+      # server whose clock runs slow drifts away from any offset measured once.
+      # A server that ANSWERS without a time (a proxy that does not forward
+      # `stats`) falls back to this host's clock and is not asked again; an
+      # unreachable one falls back for that write only.
+      def server_now
+        unless @server_has_no_clock
+          reply = command("stats\r\n", ["END\r\n", "ERROR\r\n"])
+          match = reply.match(/^STAT time (\d+)\r?$/)
+          return match[1].to_i if match
+
+          @server_has_no_clock = true unless reply.empty?
+        end
+        Time.now.to_i
+      end
+
       def command(payload, terminator)
+        terminators = Array(terminator)
         sock = TCPSocket.new(@host, @port)
         sock.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVTIMEO, [5, 0].pack("l_2"))
         sock.write(payload)
         buf = +""
-        until buf.include?(terminator)
+        until terminators.any? { |t| buf.include?(t) }
           chunk = sock.recv(4096)
           break if chunk.nil? || chunk.empty?
 

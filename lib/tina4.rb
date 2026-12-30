@@ -906,7 +906,11 @@ module Tina4
 
     # DSL methods for route registration
     # GET is public by default (matching tina4_python behavior)
-    # POST/PUT/PATCH/DELETE are secured by default — use auth: false to make public
+    # POST/PUT/PATCH/DELETE are secured by default by TWO gates: the auth: handler
+    # (bearer auth unless auth: false) and the route's own auth_required flag.
+    # auth: false drops only the handler; a write route is public only once
+    # .no_auth also clears the flag:
+    #   Tina4.post("/login", auth: false) { |request, response| ... }.no_auth
     # max_body_size: caps the route's request body in bytes, in place of
     # TINA4_MAX_UPLOAD_SIZE (ADR-0121); the same as chaining .max_body_size(n).
     def get(path, auth: nil, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
@@ -1150,7 +1154,7 @@ module Tina4
 
     # Resolve auth option for route registration
     # :default => use bearer auth (default for POST/PUT/PATCH/DELETE)
-    # false    => no auth (public route)
+    # false    => no auth handler (the route's auth_required stays: chain .no_auth)
     # nil      => no auth
     # Proc/Lambda => custom auth handler
     def resolve_auth(auth)
