@@ -12,12 +12,12 @@ https://tina4.com/ruby/36-releases
 
 - **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
 - **`GraphQLSchema#from_orm` types the primary key as `ID`**, as Python, PHP and Node do. An integer key came out as `Int` and a string key as `String`, so the same model gave a different schema in Ruby. Values are unchanged: an integer key still comes back as the number.
+- **A client closing an event stream is no longer logged as an error.** Every closed tab put `ERROR SSE/stream source error: Tina4::HttpServer::ClientGone` in the log on the built-in server, and `ERROR ... Puma::ConnectionError: Socket timeout writing data` under Puma. A client leaving is the normal end of a stream: it is logged at DEBUG as `SSE/stream client disconnected`, as tina4-python logs it, whichever server wrote the chunk.
+- A source that raises mid-stream is still an ERROR `SSE/stream source error`. The line between the two is who failed: a chunk the server could not write is the client leaving, anything the source raises is the source failing. A source that raised `IOError`, `Errno::EPIPE` or `Errno::ECONNRESET` itself was logged as a disconnect before; it is a source error now.
 
 ### Upgrading
 
 - A query that declares a variable for the key with the old type, `query ($id: Int!) { user(id: $id) { ... } }`, no longer matches the schema: declare it as `ID!`, which is what the argument has always been. A client that reads the schema, or generates code from it, sees `id: ID` where it saw `id: Int` or `String`: regenerate those types.
-- **A client closing an event stream is no longer logged as an error.** Every closed tab put `ERROR SSE/stream source error: Tina4::HttpServer::ClientGone` in the log on the built-in server, and `ERROR ... Puma::ConnectionError: Socket timeout writing data` under Puma. A client leaving is the normal end of a stream: it is logged at DEBUG as `SSE/stream client disconnected`, as tina4-python logs it, whichever server wrote the chunk.
-- A source that raises mid-stream is still an ERROR `SSE/stream source error`. The line between the two is who failed: a chunk the server could not write is the client leaving, anything the source raises is the source failing. A source that raised `IOError`, `Errno::EPIPE` or `Errno::ECONNRESET` itself was logged as a disconnect before; it is a source error now.
 
 ## 3.13.173 - 2026-12-21
 
