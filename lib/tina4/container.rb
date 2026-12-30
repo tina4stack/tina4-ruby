@@ -5,6 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+require "monitor"
 
 module Tina4
   # Lightweight dependency injection container.
@@ -14,10 +15,19 @@ module Tina4
   #   Tina4::Container.register(:cache, RedisCacheInstance)  # concrete instance (always same)
   #   Tina4::Container.get(:db)                              # => Database instance
   #
+  # Thread-safe. A factory may resolve its own dependencies with get(); a
+  # circular dependency overflows the stack (SystemStackError), as it does in
+  # Python (RecursionError), PHP and Node.
   module Container
+    # Re-entrant, so a factory that calls get() on the same thread does not
+    # deadlock, while two threads asking for an unbuilt singleton at once still
+    # build it exactly once (parity with the Python master's RLock). Without it
+    # both threads ran the factory and each got its own "singleton".
+    LOCK = Monitor.new
+
     class << self
       def registry
-        @registry ||= {}
+        LOCK.synchronize { @registry ||= {} }
       end
 
       # Register a service by name.
@@ -27,11 +37,12 @@ module Tina4
         raise ArgumentError, "provide an instance or a block, not both" if instance && factory
         raise ArgumentError, "provide an instance or a block" unless instance || factory
 
-        registry[name.to_sym] = if factory
+        entry = if factory
           { factory: factory, singleton: false, instance: nil }
         else
           { factory: nil, singleton: false, instance: instance }
         end
+        LOCK.synchronize { registry[name.to_sym] = entry }
       end
 
       # Register a singleton factory by name.
@@ -39,41 +50,43 @@ module Tina4
       def singleton(name, &factory)
         raise ArgumentError, "singleton requires a block" unless factory
 
-        registry[name.to_sym] = { factory: factory, singleton: true, instance: nil }
+        LOCK.synchronize { registry[name.to_sym] = { factory: factory, singleton: true, instance: nil } }
       end
 
       # Resolve a service by name.
       # Singletons and concrete instances return the same object each time.
       # Transient factories (register with block) return a new object each time.
       def get(name)
-        entry = registry[name.to_sym]
-        raise KeyError, "service not registered: #{name}" unless entry
+        LOCK.synchronize do
+          entry = registry[name.to_sym]
+          raise KeyError, "service not registered: #{name}" unless entry
 
-        # Concrete instance (register with value)
-        return entry[:instance] if entry[:instance] && entry[:factory].nil?
+          # Concrete instance (register with value)
+          return entry[:instance] if entry[:instance] && entry[:factory].nil?
 
-        if entry[:factory]
-          if entry[:singleton]
-            # Singleton — call once, memoize
-            entry[:instance] ||= entry[:factory].call
-            entry[:instance]
+          if entry[:factory]
+            if entry[:singleton]
+              # Singleton — call once, memoize
+              entry[:instance] ||= entry[:factory].call
+              entry[:instance]
+            else
+              # Transient — call every time
+              entry[:factory].call
+            end
           else
-            # Transient — call every time
-            entry[:factory].call
+            entry[:instance]
           end
-        else
-          entry[:instance]
         end
       end
 
       # Check if a service is registered.
       def has?(name)
-        registry.key?(name.to_sym)
+        LOCK.synchronize { registry.key?(name.to_sym) }
       end
 
       # Remove all registrations (useful in tests).
       def reset
-        @registry = {}
+        LOCK.synchronize { @registry = {} }
       end
     end
   end
