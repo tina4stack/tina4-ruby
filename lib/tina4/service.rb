@@ -57,10 +57,20 @@ module Tina4
       !@running
     end
 
-    # Return a callable that ServiceRunner can register. Used by
-    # ServiceRunner.register_service under the hood.
+    # ServiceRunner calls every handler with a ServiceContext. A Service keeps
+    # its own state, so the context is dropped and #run (which takes no
+    # arguments) runs. Lets an instance be passed straight to
+    # ServiceRunner.register("name", service, daemon: true), and is what
+    # register_service calls. Parity with Python's Service.__call__.
+    def call(_context = nil)
+      run
+    end
+
+    # Return a callable that ServiceRunner can register, so
+    # `register("name", daemon: true, &service)` works. It ignores the
+    # context the same way #call does.
     def to_proc
-      method(:run).to_proc
+      ->(*_args) { run }
     end
   end
 end
