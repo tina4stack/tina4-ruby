@@ -631,9 +631,13 @@ module Tina4
     # Threaded down from the owning GraphQL instance; <= 0 disables the guard.
     attr_accessor :max_depth, :max_nodes
 
-    def initialize(schema, max_depth: 50, max_nodes: 1000)
+    def initialize(schema, max_depth: 50, max_nodes: 1000, field_resolvers: {})
       @schema = schema
       @max_depth = max_depth
+      # The owning GraphQL instance's type-field resolvers (type => field =>
+      # resolver), shared, not copied, so a later registration is seen. A field
+      # with one registered counts as declared on its type.
+      @field_resolvers = field_resolvers
       # F2: maximum expanded selection nodes per query. The depth guard bounds
       # NESTING but not WIDTH — a fragment bomb stays shallow while expanding to
       # millions of fields, and an alias explosion is not deep at all. This
@@ -696,13 +700,8 @@ module Tina4
 
       # F2: reject an over-complex query (fragment bomb / alias explosion) before
       # any resolver runs.
-      if @max_nodes && @max_nodes.positive?
-        complexity = query_complexity(operation[:selection_set], fragments, 1, 0)
-        if complexity > @max_nodes
-          return { "data" => nil,
-                   "errors" => [{ "message" => "Query exceeds maximum complexity of #{@max_nodes} nodes" }] }
-        end
-      end
+      over_complex = complexity_rejection(operation, fragments)
+      return over_complex if over_complex
 
       # Resolve variables
       resolved_vars = resolve_variables(operation[:variables], variables)
@@ -723,6 +722,9 @@ module Tina4
                     else raise GraphQLError, "Unsupported operation: #{operation[:operation]}"
                     end
 
+      invalid = validate_operation(operation[:selection_set], root_fields, fragments)
+      return { "data" => nil, "errors" => invalid } unless invalid.empty?
+
       # Execute selection set
       data = {}
       errors = []
@@ -741,6 +743,110 @@ module Tina4
     end
 
     private
+
+    # The response for a query past the F2 node budget, or nil.
+    def complexity_rejection(operation, fragments)
+      return nil unless @max_nodes && @max_nodes.positive?
+      return nil if query_complexity(operation[:selection_set], fragments, 1, 0) <= @max_nodes
+
+      { "data" => nil, "errors" => [{ "message" => "Query exceeds maximum complexity of #{@max_nodes} nodes" }] }
+    end
+
+    # ── Validation (GraphQL spec 5.3.1 and 5.3.3) ──────────────────────
+    #
+    # Every selection is checked against the type it is made on before any
+    # resolver runs. Together the two rules keep a response to the fields the
+    # schema declares, whatever the resolver returns:
+    #   * a field must be declared on its type. A resolver may return whole
+    #     rows (`db.fetch("SELECT * ...")`), and a client could otherwise name
+    #     any column a row holds, a password hash the type leaves out included;
+    #   * a field whose type is an object type needs a selection set. Without
+    #     one the resolver's value was sent whole, every column included.
+    # The root fields are the operation's queries or mutations, and an unknown
+    # root field is not an error here (it resolves to null, as before). A type
+    # the schema does not declare is not checked, and a field with a type
+    # resolver registered for it counts as declared. Same rules and wording as
+    # graphql-js, tina4-python, tina4-php and tina4-nodejs.
+    def validate_operation(selections, root_fields, fragments)
+      roots = root_fields.to_h { |name, config| [name.to_s, config[:type]] }
+      validate_selections(selections, roots, nil, fragments, 1)
+    end
+
+    # `fields` maps the names declared on `type_name` to their declarations;
+    # `type_name` is nil at the root.
+    def validate_selections(selections, fields, type_name, fragments, depth)
+      depth_cap = (@max_depth && @max_depth.positive?) ? @max_depth : 1000
+      return [] if depth > depth_cap
+
+      selections.flat_map do |sel|
+        if sel[:kind] == :field
+          validate_field(sel, fields, type_name, fragments, depth)
+        else
+          validate_fragment(sel, fields, type_name, fragments, depth)
+        end
+      end
+    end
+
+    # A fragment's selections are checked against its type condition, or the
+    # enclosing type when that condition names no declared object type.
+    def validate_fragment(sel, fields, type_name, fragments, depth)
+      frag = sel[:kind] == :fragment_spread ? fragments[sel[:name]] : sel
+      return [] unless frag # the executor skips a missing fragment
+
+      on_fields = type_name && object_type_fields(frag[:on])
+      if on_fields
+        validate_selections(frag[:selection_set] || [], on_fields, frag[:on], fragments, depth + 1)
+      else
+        validate_selections(frag[:selection_set] || [], fields, type_name, fragments, depth + 1)
+      end
+    end
+
+    def validate_field(sel, fields, type_name, fragments, depth)
+      name = sel[:name]
+      return [] if name == "__typename"
+
+      key = declared_key(fields, name)
+      return undeclared_field_errors(name, type_name) if key.nil?
+
+      declared = declared_type(fields[key]).to_s
+      child = declared.delete("[]!").strip
+      child_fields = object_type_fields(child)
+      return [] unless child_fields
+
+      if sel[:selection_set].nil? || sel[:selection_set].empty?
+        return [{ "message" => "Field \"#{name}\" of type \"#{declared}\" must have a selection of subfields." }]
+      end
+      validate_selections(sel[:selection_set], child_fields, child, fragments, depth + 1)
+    end
+
+    def undeclared_field_errors(name, type_name)
+      return [] if type_name.nil? || @field_resolvers.dig(type_name, name)
+
+      [{ "message" => "Cannot query field \"#{name}\" on type \"#{type_name}\"." }]
+    end
+
+    # The key a field is declared under (String or Symbol), or nil.
+    def declared_key(fields, name)
+      return name if fields.key?(name)
+
+      name.to_sym if fields.key?(name.to_sym)
+    end
+
+    # The type of a field declaration: a bare type string or { type: ... }.
+    def declared_type(declaration)
+      declaration.is_a?(Hash) ? (declaration[:type] || declaration["type"]) : declaration
+    end
+
+    # The declared fields of an object type in the schema, or nil when the
+    # schema declares no object type by that name (a scalar, an enum, or a
+    # type it does not know).
+    def object_type_fields(type_name)
+      type = @schema.types[type_name]
+      case type
+      when Hash then type
+      when GraphQLType then type.kind == :object && !type.scalar? ? type.fields : nil
+      end
+    end
 
     def resolve_selection(selection, fields, parent, variables, context, fragments, data, errors, depth = 1)
       # Depth guard — append a structured error and stop recursing this branch.
@@ -1097,8 +1203,9 @@ module Tina4
       # F2: expanded-node (complexity) budget — bounds query WIDTH (fragment
       # bombs, alias explosions), which the depth guard does not.
       @max_nodes = Integer(ENV.fetch("TINA4_GRAPHQL_MAX_NODES", "1000"), exception: false) || 1000
-      @executor = GraphQLExecutor.new(@schema, max_depth: @max_depth, max_nodes: @max_nodes)
       @field_resolvers = {}
+      @executor = GraphQLExecutor.new(@schema, max_depth: @max_depth, max_nodes: @max_nodes,
+                                               field_resolvers: @field_resolvers)
 
       # Drain any resolvers registered via the class-level GraphQL.resolve()
       # BEFORE this instance was constructed.
