@@ -11,6 +11,11 @@ https://tina4.com/ruby/36-releases
 ### Fixed
 
 - **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
+- **`GraphQLSchema#from_orm` types the primary key as `ID`**, as Python, PHP and Node do. An integer key came out as `Int` and a string key as `String`, so the same model gave a different schema in Ruby. Values are unchanged: an integer key still comes back as the number.
+
+### Upgrading
+
+- A query that declares a variable for the key with the old type, `query ($id: Int!) { user(id: $id) { ... } }`, no longer matches the schema: declare it as `ID!`, which is what the argument has always been. A client that reads the schema, or generates code from it, sees `id: ID` where it saw `id: Int` or `String`: regenerate those types.
 
 ## 3.13.173 - 2026-12-21
 

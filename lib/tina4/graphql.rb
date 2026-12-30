@@ -127,7 +127,10 @@ module Tina4
 
       if klass.respond_to?(:field_definitions)
         klass.field_definitions.each do |fname, fdef|
-          gql_type = ruby_field_to_gql(fdef[:type] || :string)
+          # The primary key is an ID whatever its column type, as in the
+          # Python master (and PHP/Node): an integer key used to come out as
+          # Int, so a client query naming the type differed per framework.
+          gql_type = fdef[:primary_key] ? "ID" : ruby_field_to_gql(fdef[:type] || :string)
           gql_fields[fname.to_s] = { type: gql_type }
           pk_field = fname.to_s if fdef[:primary_key]
         end
