@@ -134,10 +134,60 @@ RSpec.describe "ORM fields and column mapping (feature 18)" do
     expect(got.name).to eq("gizmo")
     expect(got.note).to eq("a longer note")
     expect(got.qty).to eq(7)
-    expect([true, 1]).to include(got.active)
+    expect(got.active).to be(true)
     expect(got.ratio.to_f).to be_within(1e-6).of(12.345)
     expect(got.made_at.to_s).to include("2026-01-02")
     expect(got.payload).to eq({ "k" => "v", "n" => [1, 2, 3] })
+  end
+
+  # SQLite has no boolean type, so a boolean_field column stores INTEGER 0/1.
+  # Every read path used to hand that back as 1/0; it reads as true/false now,
+  # the way the Python master's BooleanField does.
+  describe "a boolean field reads back as true or false" do
+    before(:each) do
+      expect(OrmfWidget.create_table).to be true
+      @lit = OrmfWidget.create(name: "lit", active: true)
+      @dark = OrmfWidget.create(name: "dark", active: false)
+      @unset = OrmfWidget.create(name: "unset")
+    end
+
+    it "through find and find_by_id" do
+      expect(OrmfWidget.find(@lit.id).active).to be(true)
+      expect(OrmfWidget.find_by_id(@dark.id).active).to be(false)
+    end
+
+    it "through where, all, select and select_one" do
+      by_name = OrmfWidget.where("name IN (?, ?)", %w[lit dark]).to_h { |w| [w.name, w.active] }
+      expect(by_name).to eq("lit" => true, "dark" => false)
+      expect(OrmfWidget.all(order_by: "id").map(&:active)).to eq([true, false, nil])
+      expect(OrmfWidget.select("SELECT * FROM ormf_widget WHERE name = ?", ["dark"]).first.active).to be(false)
+      expect(OrmfWidget.select_one("SELECT * FROM ormf_widget WHERE name = ?", ["lit"]).active).to be(true)
+    end
+
+    it "through load and to_h" do
+      w = OrmfWidget.new
+      expect(w.load("name = ?", ["dark"])).to be true
+      expect(w.active).to be(false)
+      expect(OrmfWidget.find(@lit.id).to_h[:active]).to be(true)
+    end
+
+    it "leaves a NULL boolean as nil" do
+      expect(OrmfWidget.find(@unset.id).active).to be_nil
+    end
+
+    it "leaves an integer field holding 1 as the integer 1" do
+      expect(OrmfWidget.find(@lit.id).qty).to be_nil
+      OrmfWidget.create(name: "one", qty: 1, active: true)
+      expect(OrmfWidget.where("name = ?", ["one"]).first.qty).to eql(1)
+    end
+
+    it "saves a value it read back and reads the change" do
+      w = OrmfWidget.find(@lit.id)
+      w.active = !w.active
+      expect(w.save).not_to be false
+      expect(OrmfWidget.find(@lit.id).active).to be(false)
+      expect(@db.fetch_one("SELECT active FROM ormf_widget WHERE id = ?", [@lit.id])[:active]).to eq(0)
+    end
   end
 
   it "a json field round trips to a native object" do
@@ -302,6 +352,27 @@ RSpec.describe "ORM fields and column mapping (feature 18)" do
           when "mssql"    then expect(flag[:type]).to eq("bit")
           else                 expect(flag[:ftype]).to eq(8) # Firebird LONG / INTEGER
           end
+          drop_engine_table(db, engine, "ormf_engine")
+        ensure
+          db.close
+        end
+      end
+
+      it "a boolean column reads back through the orm as true or false" do
+        db = engine_db(engine)
+        begin
+          make_engine_table(db, engine)
+          # Seeded as INTEGER 1/0: what SQLite, MySQL (TINYINT(1)) and Firebird
+          # hand back as 1/0, and PostgreSQL/MSSQL as true/false.
+          db.insert("ormf_engine", { "id" => "lit", "flag" => 1 })
+          db.insert("ormf_engine", { "id" => "dark", "flag" => 0 })
+          expect(OrmfEngineModel.find("lit").flag).to be(true)
+          expect(OrmfEngineModel.find("dark").flag).to be(false)
+
+          # A Ruby boolean binds on every engine, so a value read back as true
+          # or false can be written straight back.
+          db.update("ormf_engine", { "flag" => true }, { "id" => "dark" })
+          expect(OrmfEngineModel.find("dark").flag).to be(true)
           drop_engine_table(db, engine, "ormf_engine")
         ensure
           db.close
