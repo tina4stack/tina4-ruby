@@ -32,6 +32,7 @@ https://tina4.com/ruby/36-releases
 
 ### Docs
 
+- The `tina4-graphql` Claude command showed a hand-written POST route and calls that do not exist (`Tina4::Schema`, `GQL.resolver`, `execute_json`, `noauth: true`, `request.raw_body`). It now builds the schema on `Tina4::GraphQL#schema` and uses the built-in `register_route`.
 - CLAUDE.md said `Container.register` with a block builds once and memoises. It builds a new object on every `get`; `Container.singleton` is the one that memoises.
 
 ### Upgrading

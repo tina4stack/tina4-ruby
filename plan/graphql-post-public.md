@@ -12,6 +12,8 @@ CSRF: with `TINA4_CSRF` on, a browser POST still needs a form token. Owner rulin
 - [x] `.no_auth` on the POST route + strict media-type check (`Tina4::GraphQL.json_media_type?`)
 - [x] Correct the `auth: false` comment above `Tina4.post`
 - [x] CHANGELOG (Unreleased / Security), CLAUDE.md GraphQL line
+- [x] `.claude/commands/tina4-graphql.md`: rewritten to the real API and the built-in route
+- [x] `.secure` / `.no_auth` last call wins, including `.secure` chained onto the built-in route (already true in Ruby; pinned)
 - [ ] Switch `spec/graphql_selection_projection_spec.rb` to POST once #283 merges (open at the time)
 
 ## Parity
@@ -32,6 +34,9 @@ Python, PHP and Node are being brought to the same table by their own workers.
 - [x] GET refuses a mutation, runs a query
 - [x] mutation proof: drop `.no_auth` (14 red), substring check (3 red), `.no_csrf` (3 red),
       no strip (2 red), no downcase (2 red)
+- [x] real server: `.no_auth.secure` -> 401 (200 with a token), `.secure.no_auth` -> 200, built-in route
+      public, and `.secure` chained onto it -> 401; mutation: `.secure` a no-op (2 red), `.no_auth`
+      not clearing after `.secure` (2 red)
 
 ## Bugs
 - [x] POST /graphql answered 401 without a token (Ruby only)
