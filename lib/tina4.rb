@@ -19,6 +19,7 @@ require_relative "tina4/csrf_cookie"  # signed CSRF cookie for anonymous form to
 require_relative "tina4/sqlite_path_resolver"
 require_relative "tina4/row_symbolizer"
 require_relative "tina4/router"
+require_relative "tina4/route_set"
 require_relative "tina4/request"
 require_relative "tina4/response"
 require_relative "tina4/dispatch_pipeline"
@@ -943,14 +944,17 @@ module Tina4
                                                max_body_size: max_body_size)
     end
 
+    # Registers one route per method and returns them as a Tina4::RouteSet, so a
+    # chained modifier (.role, .secure, .no_auth, ...) reaches all five.
     def any(path, auth: false, swagger_meta: {}, max_body_size: Tina4::Route::NO_BODY_LIMIT, &block)
       auth_handler = resolve_auth(auth)
       # Checked once up front, so a bad value registers none of the five.
       Tina4::Route.valid_body_limit(max_body_size) unless max_body_size.equal?(Tina4::Route::NO_BODY_LIMIT)
-      %w[GET POST PUT PATCH DELETE].each do |method|
+      routes = %w[GET POST PUT PATCH DELETE].map do |method|
         Tina4::Router.add(method, path, block, auth_handler: auth_handler, swagger_meta: swagger_meta,
                                                max_body_size: max_body_size)
       end
+      Tina4::RouteSet.new(routes)
     end
 
     def options(path, &block)
