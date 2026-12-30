@@ -797,9 +797,11 @@ module Tina4
         end
 
         # Recurse into nested selections
+        value = selectable(value)
         if selection[:selection_set] && value
           if value.is_a?(Array)
             data[output_name] = value.map do |item|
+              item = selectable(item)
               nested = {}
               sub_fields = item.is_a?(Hash) ? item_fields(item) : {}
               selection[:selection_set].each do |sel|
@@ -834,11 +836,28 @@ module Tina4
     # Build field resolvers from a hash (for nested object access)
     def item_fields(hash)
       result = {}
-      hash.each do |k, _v|
-        ks = k.to_s
-        result[ks] = { resolve: ->(_p, _a, _c) { hash[k] || hash[k.to_s] || hash[k.to_sym] } }
+      # The value itself, not `hash[k] || hash[k.to_sym]`: that turned a
+      # stored false into null.
+      hash.each do |k, v|
+        result[k.to_s] = { resolve: ->(_p, _a, _c) { v } }
       end
       result
+    end
+
+    # The value a selection set is applied to. A resolver may hand back what
+    # the framework's own calls return: a Tina4::DatabaseResult (`db.fetch`),
+    # a Tina4::ModelCollection (`Model.all`, `Model.where`, an Array of
+    # records) or an ORM record (`Model.find_by_id`, `Model.create`). A result
+    # becomes its rows and a record its fields, so only the selected fields
+    # are returned. Before, a DatabaseResult or a record was passed through
+    # whole, every column included, and a collection's records resolved every
+    # field to null.
+    def selectable(value)
+      case value
+      when Tina4::DatabaseResult then value.to_array
+      when Tina4::ORM then value.to_hash
+      else value
+      end
     end
 
     # Check directives: @skip, @include, @auth, @role, @guest.
@@ -1128,26 +1147,24 @@ module Tina4
     end
 
     # Return schema as GraphQL SDL string.
+    # Fields are a Hash of name => { type: ... }, and an argument is declared
+    # either as a bare type string or as { type: ... }. Iterating the fields
+    # as if each were a hash raised a TypeError for any type with a field.
     def schema_sdl
       sdl = ""
       @schema.types.each do |name, type_obj|
-        sdl += "type #{name} {\n"
-        type_obj.fields.each { |f| sdl += "  #{f[:name]}: #{f[:type]}\n" }
+        next if type_obj.scalar?
+
+        sdl += "#{type_obj.kind == :input_object ? 'input' : 'type'} #{name} {\n"
+        type_obj.fields.each { |field, config| sdl += "  #{field}: #{sdl_type(config)}\n" }
         sdl += "}\n\n"
       end
-      unless @schema.queries.empty?
-        sdl += "type Query {\n"
-        @schema.queries.each do |name, config|
-          args = (config[:args] || {}).map { |k, v| "#{k}: #{v}" }.join(", ")
-          arg_str = args.empty? ? "" : "(#{args})"
-          sdl += "  #{name}#{arg_str}: #{config[:type]}\n"
-        end
-        sdl += "}\n\n"
-      end
-      unless @schema.mutations.empty?
-        sdl += "type Mutation {\n"
-        @schema.mutations.each do |name, config|
-          args = (config[:args] || {}).map { |k, v| "#{k}: #{v}" }.join(", ")
+      { "Query" => @schema.queries, "Mutation" => @schema.mutations }.each do |root, fields|
+        next if fields.empty?
+
+        sdl += "type #{root} {\n"
+        fields.each do |name, config|
+          args = (config[:args] || {}).map { |k, v| "#{k}: #{sdl_type(v)}" }.join(", ")
           arg_str = args.empty? ? "" : "(#{args})"
           sdl += "  #{name}#{arg_str}: #{config[:type]}\n"
         end
@@ -1155,6 +1172,12 @@ module Tina4
       end
       sdl
     end
+
+    # The type name of a field or argument declaration.
+    def sdl_type(declared)
+      declared.is_a?(Hash) ? (declared[:type] || declared["type"]) : declared
+    end
+    private :sdl_type
 
     # Return schema metadata for debugging.
     def introspect
