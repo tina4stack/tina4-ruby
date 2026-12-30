@@ -806,6 +806,22 @@ jobs:
           fi
           echo "Firebird foreign key cases RAN against live Firebird and passed (0 pending)."
 
+      # The ORM field contract runs every engine; its Firebird examples (column
+      # types, a real row, a boolean_field read back as true/false and a Ruby
+      # true bound to the INTEGER column) only run here, where Firebird is
+      # provisioned. Same 0-failure / 0-pending proof.
+      - name: Run the Firebird ORM field cases (no-silent-skip guard)
+        run: |
+          set -o pipefail
+          out=$(bundle exec rspec spec/ormfields_contract_spec.rb \
+            -e "on the firebird engine" --format documentation 2>&1 | tee /dev/stderr)
+          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
+            echo "::error::the Firebird ORM field cases did not report examples with 0 failures."; exit 1; }
+          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
+            echo "::error::the Firebird ORM field cases had pending examples - the live coverage did not run."; exit 1
+          fi
+          echo "Firebird ORM field cases RAN against live Firebird and passed (0 pending)."
+
       # The get_next_id seed case on Firebird: rows 1..5 exist, the first id must
       # be 6. The spec runs every engine; this job provisions only Firebird, so
       # run its Firebird example here with the same 0-failure / 0-pending proof.
