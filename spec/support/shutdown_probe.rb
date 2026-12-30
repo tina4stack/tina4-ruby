@@ -261,24 +261,33 @@ module ShutdownProbe
       end
     end
 
-    # Attempt a brand new TCP connection and classify what the OS/server did.
-    # :refused is the contract - the listening socket is closed, so connect()
-    # fails outright rather than the request being accepted and answered.
-    def probe_connection(timeout: 3)
-      socket = Socket.tcp("127.0.0.1", @port, connect_timeout: timeout)
-      socket.write("GET /ping HTTP/1.1\r\nHost: 127.0.0.1:#{@port}\r\nConnection: close\r\n\r\n")
-      raw = +""
-      begin
-        Timeout.timeout(timeout) { loop { raw << socket.readpartial(4096) } }
-      rescue EOFError, Timeout::Error, Errno::ECONNRESET, Errno::EPIPE, IOError
-        # whatever we got is the answer
+    # Connect until a connect is refused or budget seconds run out (the Python
+    # master's _connect_refused). The listener closes on a thread the trap
+    # starts, so WHEN refusals begin is up to the scheduler: one probe after a
+    # fixed sleep guessed that moment and could lose on a loaded machine. A
+    # connection accepted while the listener is still open is closed unused and
+    # the port is tried again; a reset during the handshake (the close landing
+    # mid-handshake) is tried again up to three times.
+    def await_refusal(budget:, timeout: 3)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      resets = 0
+      loop do
+        waited = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) - started }
+        begin
+          Socket.tcp("127.0.0.1", @port, connect_timeout: timeout).close
+        rescue Errno::ECONNREFUSED
+          return { outcome: :refused, raw: "", seconds: waited.call }
+        rescue Errno::ECONNRESET => e
+          resets += 1
+          next if resets <= 3
+          return { outcome: :reset, raw: "#{e.class}: #{e.message}", seconds: waited.call }
+        rescue StandardError => e
+          return { outcome: :error, raw: "#{e.class}: #{e.message}", seconds: waited.call }
+        end
+        return { outcome: :still_accepting, raw: "", seconds: waited.call } if waited.call >= budget
+
+        sleep 0.02
       end
-      socket.close
-      raw.empty? ? { outcome: :accepted_no_response, raw: "" } : { outcome: :accepted, raw: raw }
-    rescue Errno::ECONNREFUSED
-      { outcome: :refused, raw: "" }
-    rescue StandardError => e
-      { outcome: :error, raw: "#{e.class}: #{e.message}" }
     end
 
     def port_free?
