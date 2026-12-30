@@ -135,6 +135,10 @@ module Tina4
     # middleware runs (DispatchPipeline#prepare_route_request). CsrfMiddleware
     # reads route.auth_required to honour a public write route (.no_auth).
     attr_accessor :user, :route
+    # The clean data from the route's shape (ADR-0124): a Tina4::Shape
+    # instance on a route with .accepts(SomeShape), nil on a route without
+    # one. request.body still holds what was sent either way.
+    attr_accessor :data
 
     # Default upload cap in bytes (10 MB). The live cap is max_upload_size, which
     # reads TINA4_MAX_UPLOAD_SIZE when it is used (ADR-0072). This constant used
@@ -609,11 +613,14 @@ module Tina4
         # to the Python/PHP/Node majority; was {} here via #json_body, which
         # swallows the distinction between "invalid" and "absent"). Deliberately
         # NOT delegating to #json_body: that method keeps its own documented
-        # always-a-Hash, {}-on-failure contract for direct callers.
+        # always-a-Hash, {}-on-failure contract for direct callers. The raw
+        # string is TEXT: UTF-8, a bad byte as U+FFFD, as Python's
+        # errors="replace" - the bytes stay binary under json 3, which
+        # leaves its source alone, and became invalid UTF-8 under json 2.6.
         begin
           Tina4.parse_json(body_raw)
         rescue JSON::ParserError, TypeError
-          body_raw
+          body_raw.dup.force_encoding(Encoding::UTF_8).scrub
         end
       elsif @content_type.include?("application/x-www-form-urlencoded")
         parse_form_body(body_raw)

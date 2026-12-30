@@ -19,6 +19,7 @@ require_relative "tina4/csrf_cookie"  # signed CSRF cookie for anonymous form to
 require_relative "tina4/sqlite_path_resolver"
 require_relative "tina4/row_symbolizer"
 require_relative "tina4/router"
+require_relative "tina4/route_accepts"
 require_relative "tina4/request"
 require_relative "tina4/response"
 require_relative "tina4/dispatch_pipeline"
@@ -466,6 +467,11 @@ module Tina4
   # clean boot. Autoloaded (not eagerly required) so it still costs nothing until
   # a route actually validates. (feature-recount D5)
   autoload :Validator,           File.expand_path("tina4/validator", __dir__)
+  # Shapes (feature 143, ADR-0124): loaded the first time a shape is declared,
+  # so an app that declares none loads nothing new.
+  autoload :Shape,               File.expand_path("tina4/shapes", __dir__)
+  autoload :ShapeError,          File.expand_path("tina4/shapes", __dir__)
+  autoload :Shapes,              File.expand_path("tina4/shapes", __dir__)
   BANNER = <<~'BANNER'
 
   ______ _             __ __

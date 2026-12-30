@@ -956,6 +956,12 @@ module Tina4
             resp
           end
         end
+        # tina4: ADR-0124 - a route with a shape reads its body here, after
+        # auth and the before-middleware, so bad data never reaches the
+        # handler. A route without one takes no new step at all.
+        shape = ctx.route.respond_to?(:accepts) ? ctx.route.accepts : nil
+        next resp if shape && refused_by_shape?(shape, req, resp)
+
         # Everything up to here (middleware included) is not the handler's:
         # a handler that returns nothing and touches nothing answers 204.
         resp.mark_handler_start! if resp.respond_to?(:mark_handler_start!)
@@ -971,6 +977,32 @@ module Tina4
         chain = ->(req, resp) { mw.call(req, resp, inner) }
       end
       chain.call(ctx.request, ctx.response)
+    end
+
+    # Put the clean data on request.data, or set the route's 400 and say so.
+    # The answer is the existing envelope - VALIDATION_FAILED, its message the
+    # first problem's - with every problem added under "errors".
+    def refused_by_shape?(shape, request, response)
+      request.data = shape.read(shape_input(request))
+      false
+    rescue Tina4::ShapeError => e
+      envelope = Tina4::Response.error_response("VALIDATION_FAILED", e.problems.first[:message], 400)
+      response.json(envelope.merge(errors: e.problems), 400)
+      true
+    end
+
+    # What the shape reads: request.body for the content types it parses
+    # (JSON, a form, multipart). Any other body is the text as sent, or nil
+    # when there is none - request.body reads such a body as {}, and a shape
+    # must not take "hello" sent as text/plain for an empty object (SHP-13).
+    SHAPE_PARSED_TYPES = %w[application/json application/x-www-form-urlencoded multipart/form-data].freeze
+
+    def shape_input(request)
+      type = request.content_type.to_s
+      return request.body if SHAPE_PARSED_TYPES.any? { |parsed| type.include?(parsed) }
+
+      raw = request.body_raw
+      raw.nil? || raw.empty? ? nil : raw
     end
 
     # Turn the handler's return value into a Rack triple.

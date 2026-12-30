@@ -12,8 +12,18 @@ https://tina4.com/ruby/36-releases
 
 - **A GraphQL query returns only the fields it selects, whatever the resolver returns.** A resolver that returned `db.fetch(...)` or an ORM record (`Model.find_by_id`, `Model.create`) had its value sent whole, so every column of the row went out, including columns the GraphQL type does not declare. A `SELECT *` resolver over a table with a password hash sent the hash. The selection set now applies to these as it does to an array of hashes, as it already did in Python, PHP and Node.js.
 
+### Added: shapes (ADR-0124, feature 143)
+
+- **A shape says what outside data should look like, and reading against it gives back clean data or every problem at once.** `class OrderIn < Tina4::Shape` takes the ORM's field DSL (`integer_field :quantity, required: true, min: 1`), plus `shape_field :address, AddressIn` for a nested shape and `list_field :lines, of: LineIn` (or `of: :string`) for a list. `OrderIn.read(data)` returns an `OrderIn` whose values are their declared types, or raises `Tina4::ShapeError`, whose `problems` lists each `{field:, message:}` with paths such as `lines[0].quantity`. A field the shape doesn't name is dropped; a shape that calls `refuse_unknown` reports it instead. A blob, JSON, point or foreign-key field is refused when the shape is declared.
+- **A route takes a shape with `.accepts(OrderIn)`.** The body is read after the auth gate and the before-middleware, right before the handler. If it doesn't fit, the answer is the `VALIDATION_FAILED` 400 envelope with every problem under `errors`, and the handler isn't called. If it fits, the clean data is `request.data`, and `request.body` still holds what was sent.
+- Swagger shows a route's shape as its request body, with nested shapes as their own components.
+- What counts as a whole number, a number, a yes/no, a date and text comes from one table, the same in all four frameworks (`shapes_contract.json`). Data nested more than 32 levels deep is refused before any field is read. Lengths count characters, not bytes.
+- Form posts read the way a form sends them: a ticked checkbox's `"on"` is yes, and a whole-number, number or date field sent as `""` counts as left out, so it takes its default or null, or "is required" when it's required. `Validator#integer` still refuses `""`.
+- An app that declares no shape answers exactly as it did on 3.13.173, compared against a recording made there.
+
 ### Fixed
 
+- **A malformed JSON body reaches the route as text, whatever json gem the app resolved.** On json 3 a route that echoed `request.body` sent `{bad` back as base64 (`"e2JhZA=="`), because the bytes stayed binary. On json 2.6 a body with a byte that isn't UTF-8 answered 500. `request.body` is now UTF-8 text, with a bad byte as U+FFFD, as in tina4-python. `request.body_raw` still holds the bytes as sent.
 - **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
 - **`Tina4::Container.singleton` builds its service once, however many threads ask for it first.** The container had no lock, so threads that called `get` before the first build finished each ran the factory and each got a different object: two database pools, two clients. `get` now holds a re-entrant lock while it builds, so a factory can still call `get` for its own dependencies, and a circular dependency still raises `SystemStackError`, as in Python, PHP and Node.
 - **GraphQL accepts a field, argument or variable called `on`.** The parser treated `on`, `query`, `mutation` and `fragment` as reserved words everywhere, so `{ switch { on } }` failed with `Expected name '' ... got keyword 'on'`. GraphQL has no reserved words: those four mean something only where the grammar asks for them (`... on User`, `fragment F on User`, the first word of an operation). They are ordinary names everywhere else now, as in Python, PHP and Node.
@@ -30,6 +40,10 @@ https://tina4.com/ruby/36-releases
 ### Docs
 
 - CLAUDE.md said `Container.register` with a block builds once and memoises. It builds a new object on every `get`; `Container.singleton` is the one that memoises.
+
+### Upgrading
+
+- **`Validator#integer` refuses more than it did.** A whole number is now a JSON number with no fraction, or plain digits with an optional sign, from -9007199254740991 to 9007199254740991, the same table shapes use. It used `Integer()`, which reads hex, binary, octal and underscores, so it accepted `"0x1A"`, `"0b11"`, `"0o17"`, `"1_000"` and `1.5`. It refuses those now, and digits with a space round them, and whole numbers past that range. `true` and `"1e3"` stay refused. If a client sends one of these, have it send plain digits, or read the field as a number. The message for a value out of range is `<field> must be at most 9007199254740991` (or at least the negative).
 
 ## 3.13.173 - 2026-12-21
 

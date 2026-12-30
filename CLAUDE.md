@@ -571,6 +571,7 @@ request.raw_path      -> String         # The path exactly as sent (PATH_INFO), 
 request.body_parsed   -> Hash | Object  # Alias of #body (backwards-compatible)
 request.body_raw      -> String         # Raw body bytes exactly as sent (for SOAP/GraphQL/etc.)
 request.json_body     -> Hash           # Parse the raw body as JSON ({} on failure)
+request.data          -> Tina4::Shape | nil  # The clean data on a route with .accepts(SomeShape); nil otherwise
 request.cookies       -> Hash           # Parsed from Cookie header
 
 response.json(data, status = nil)          # application/json, strict (see below)
@@ -639,6 +640,48 @@ Tina4::Router.get("/api/users") do |request, response|
   response.json(User.all)             # array of models -> JSON array
 end
 ```
+
+### Shapes — outside data checked and converted (ADR-0124, feature 143)
+
+```ruby
+class LineIn < Tina4::Shape
+  string_field :product, required: true
+  integer_field :quantity, required: true, min: 1
+end
+
+class OrderIn < Tina4::Shape
+  refuse_unknown                                   # optional: report fields the shape doesn't name
+  string_field :customer, required: true, max_length: 80
+  datetime_field :placed
+  list_field :lines, of: LineIn, required: true    # of: a Shape class, or :integer/:float/:boolean/:datetime/:string
+  list_field :tags, of: :string, default: [], item: { max_length: 20 }
+  shape_field :address, AddressIn
+  integer_field :priority, default: 3, choices: [1, 2, 3, 4, 5]
+end
+
+begin
+  order = OrderIn.read(data) # -> OrderIn (order.lines[0].quantity is an Integer), or raises
+rescue Tina4::ShapeError => e
+  e.problems                 # [{ field: "lines[0].quantity", message: "lines[0].quantity must be an integer" }, ...]
+end
+
+Tina4::Router.post("/api/orders") { |request, response| response.json(request.data.to_h) }.accepts(OrderIn)
+```
+
+The fields take the ORM's DSL names and rule spellings (`required:`, `default:`, `min:`/`max:`,
+`min_length:`/`max_length:`/`pattern:`) plus `choices:`; `numeric_field`/`decimal_field` read as
+`float_field`, `text_field` as `string_field`, `date_field`/`timestamp_field` as `datetime_field`
+(a UTC `Time`). `blob_field`, `json_field`, `point_field` and `foreign_key_field` raise `TypeError`
+when the shape is declared. One conversion table decides every kind (`Tina4::Shapes::Convert`, the
+rows of `shapes_contract.json`): a whole number is a JSON number with no fraction or plain digits with
+an optional sign, held to +/-9007199254740991; yes/no takes `true`/`false`, `1`/`0`, their text and
+`"on"`; a date is `YYYY-MM-DD` with an optional time and offset (no offset is UTC). A whole-number,
+number or date field sent as `""` is left out. Data nested past 32 levels is refused first. A field
+the shape doesn't name is dropped. On a route the read runs after the auth gate and the
+before-middleware: bad data answers `VALIDATION_FAILED` 400 with every problem under `errors` and the
+handler never runs; `request.body` still holds what was sent. Swagger documents the shape as the
+request body. A body the parser doesn't read (`text/plain`) reaches the shape as its text.
+`Validator#integer` uses the same table.
 
 ### DocStore — pymongo-style document store (zero-config SQLite fallback)
 
