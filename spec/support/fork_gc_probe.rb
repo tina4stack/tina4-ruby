@@ -22,8 +22,12 @@
 # each one is the parent's. "parent_server_sockets" is what the parent holds,
 # so a zero in the child is not a probe that found nothing anywhere.
 #
-#   ruby spec/support/fork_gc_probe.rb <lib dir> <url> <pool|default> <rounds> <engine>
-lib, url, pool_arg, rounds_arg, engine = ARGV
+#   ruby spec/support/fork_gc_probe.rb <lib dir> <url> <pool|default> <rounds> <engine> [leaks] [exit|exit!]
+# leaks: failing statements a round (default 5); exit!: the child skips at_exit
+# hooks and finalizers (default exit, as a real worker does).
+lib, url, pool_arg, rounds_arg, engine, leaks_arg, exit_arg = ARGV
+leaks = Integer(leaks_arg || 5)
+hard_exit = exit_arg == "exit!"
 $LOAD_PATH.unshift(lib)
 require "tina4"
 require "json"
@@ -70,7 +74,7 @@ errors = Hash.new(0)
 bad_exits = 0
 child_server_sockets = 0
 rounds.times do |round|
-  5.times do |i|
+  leaks.times do |i|
     db.execute("DROP TRIGGER t4fork_no_such_trigger_#{round}_#{i}")
   rescue StandardError
     nil # the statement failed, as intended: its cursor is now garbage
@@ -81,6 +85,7 @@ rounds.times do |round|
     writer.write(server_socket_count(port).to_s)
     writer.close
     GC.start(full_mark: true, immediate_sweep: true)
+    exit!(0) if hard_exit
     exit 0 # a real exit: at_exit hooks and finalizers run
   end
   writer.close

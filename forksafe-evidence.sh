@@ -7,7 +7,7 @@ engine="$1"; url="$2"; shift 2
 rounds=200
 git fetch --no-tags --depth=1 origin v3 >/dev/null 2>&1
 rm -rf /tmp/fs && mkdir -p /tmp/fs
-python3 - "$@" <<'PY'
+python3 - $(printf "%s\n" "$@" | cut -d: -f1 | sort -u) <<'PY'
 import os, shutil, subprocess, sys
 NULL = "IO.for_fd(fd, autoclose: false).reopen(IO::NULL)"
 SINKS = {
@@ -36,15 +36,18 @@ for v in sys.argv[1:]:
             open(p, "w").write(t.replace("Tina4::InheritedSockets.leave!(@inherited_sockets)", "nil"))
     print("variant", v, "ready")
 PY
-for v in "$@"; do
-  for pool in 0 default; do
+for spec in "$@"; do
+  # a spec is variant[:leaks[:exit|exit!]]
+  IFS=: read -r v leaks how <<< "$spec"
+  leaks=${leaks:-5}; how=${how:-exit}
+  for pool in ${POOLS:-0 default}; do
     start=$(date +%s)
-    setsid bundle exec ruby spec/support/fork_gc_probe.rb /tmp/fs/$v/lib "$url" $pool $rounds $engine \
+    setsid bundle exec ruby spec/support/fork_gc_probe.rb /tmp/fs/$v/lib "$url" $pool $rounds $engine $leaks $how \
       > /tmp/fs/out.txt 2> /tmp/fs/err.txt &
     pid=$!
     for _ in $(seq 1 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
     if kill -0 $pid 2>/dev/null; then
-      echo "FORKSAFE engine=$engine lib=$v pool=$pool HUNG after 120s; the session's processes:"
+      echo "FORKSAFE engine=$engine lib=$v leaks=$leaks child=$how pool=$pool HUNG after 120s; the session's processes:"
       for p in $(pgrep -s $pid); do
         echo "--- pid $p ppid $(ps -o ppid= -p $p | tr -d ' ') wchan=$(cat /proc/$p/wchan 2>/dev/null)"
         for t in /proc/$p/task/*; do echo "    task ${t##*/} syscall: $(cat $t/syscall 2>/dev/null)"; done
@@ -57,7 +60,7 @@ for v in "$@"; do
       continue
     fi
     wait $pid; code=$?
-    echo "FORKSAFE engine=$engine lib=$v pool=$pool exit=$code secs=$(( $(date +%s) - start )) $(tail -1 /tmp/fs/out.txt)"
+    echo "FORKSAFE engine=$engine lib=$v leaks=$leaks child=$how pool=$pool exit=$code secs=$(( $(date +%s) - start )) $(tail -1 /tmp/fs/out.txt)"
     [ $code -ne 0 ] && tail -5 /tmp/fs/err.txt
   done
 done
