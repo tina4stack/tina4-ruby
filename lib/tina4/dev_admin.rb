@@ -847,9 +847,14 @@ module Tina4
       # GraphQL schema + SDL.
       def graphql_schema_response
         gql = Tina4::GraphQL.new
-        # Auto-discover and register all ORM subclasses
+        # Auto-discover and register all ORM subclasses, skipping one that
+        # cannot be introspected (Python parity). `from_orm` lives on the
+        # schema and takes the class: calling it on the GraphQL object failed
+        # the whole endpoint with a 400 whenever any model existed.
         ObjectSpace.each_object(Class).select { |c| c < Tina4::ORM }.each do |model_class|
-          gql.from_orm(model_class.new)
+          gql.schema.from_orm(model_class)
+        rescue StandardError
+          next
         end
         json_response({ schema: gql.introspect, sdl: gql.schema_sdl })
       rescue => e
