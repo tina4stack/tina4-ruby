@@ -122,7 +122,11 @@ RSpec.describe "Graph data layer (Feature 139)" do
   GraphSpecEnv::ENGINES.each_key do |engine_name|
     # :graph_live - CI runs these in its graph job and deselects them from the
     # main test job, which provisions no graph engine (.github/workflows/test.yml).
-    context "against live #{engine_name}", :live, :graph_live do
+    # :ultipa_lab - Ultipa CE's licence forbids hosted environments, GitHub's
+    # runners included, so the graph job excludes these and the lab
+    # (TINA4_TEST_ULTIPA_URL, lab/ultipa) runs them.
+    lab_only = engine_name == "ultipa" ? { ultipa_lab: true } : {}
+    context "against live #{engine_name}", :live, :graph_live, **lab_only do
       let(:label) { GraphSpecEnv::LABEL }
       let(:cfg) { GraphSpecEnv::ENGINES[engine_name] }
 

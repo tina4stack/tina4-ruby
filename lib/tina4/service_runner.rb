@@ -39,14 +39,28 @@ module Tina4
 
       # Register a named service with options and a handler block (or callable).
       #
+      #   register("worker", daemon: true) { |ctx| ... }        # options as keywords
+      #   register("worker", handler, daemon: true)             # callable + keywords
+      #   register("worker", nil, { daemon: true }) { |ctx| }   # options as a Hash
+      #
       # Options:
       #   timing:      cron expression, e.g. "*/5 * * * *"
       #   interval:    run every N seconds
       #   daemon:      boolean — handler manages its own loop
       #   max_retries: restart limit on crash (default 3)
-      def register(name, handler = nil, options = {}, &block)
+      def register(name, handler = nil, options = {}, **keyword_options, &block)
+        # register("x", { daemon: true }) { ... } — a Hash in the handler slot
+        # is the options, not the handler.
+        if handler.is_a?(Hash)
+          options = handler.merge(options)
+          handler = nil
+        end
+        options = options.merge(keyword_options)
+
+        raise ArgumentError, "provide a handler or a block for service '#{name}', not both" if handler && block
         callable = handler || block
         raise ArgumentError, "provide a handler or block for service '#{name}'" unless callable
+        raise ArgumentError, "the handler for service '#{name}' must respond to #call" unless callable.respond_to?(:call)
 
         @mutex.synchronize do
           @registry[name.to_s] = { handler: callable, options: options }
@@ -77,11 +91,13 @@ module Tina4
         raise ArgumentError, "service must be a Tina4::Service instance" unless service.is_a?(Tina4::Service)
 
         options = { daemon: true }.merge(options)
-        callable = service.method(:run)
 
         @mutex.synchronize do
           @registry[name.to_s] = {
-            handler:  callable,
+            # The runner calls handler.call(ctx); Service#call drops the
+            # context and runs #run, which takes none (parity with Python's
+            # Service.__call__).
+            handler:  service,
             options:  options,
             instance: service,
           }
