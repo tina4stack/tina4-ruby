@@ -26,14 +26,25 @@ leg that leaves one pending (or runs nothing) fails.
       mongo 8 128, zero-dep 146, firebird 230, graph 33, oidc 1; all 0 pending
 
 ## Bugs
-- [ ] Intermittent Ruby VM segfault in the firebird job (1 of 2 runs, run 52616046272): `[BUG] Segmentation fault`
-      in String#[] (lib/tina4/database.rb:382) during orm_field_column_readback_spec's drop_tables,
-      after the ormfields Firebird examples. fb 0.10.0 built against firebird-dev 4.0.6 (ubuntu-26.04).
-      Not reproduced locally (fb built on FB3 headers; FB3 and FB5 clients; 5 seeded runs). Needs FB4
-      headers locally to reproduce. The step is now bounded to 15 minutes so a crash fails fast.
+- [x] Intermittent Ruby VM segfault in the firebird job (1 of 3 full runs, run 52616046272): `[BUG]
+      Segmentation fault` in String#[] (lib/tina4/database.rb:382). Cause: the fb gem leaks a cursor (live
+      statement) for every Connection#execute that raises; the spec watchdog FORKED a Ruby child per
+      example, and a GC in that child frees the inherited cursors with isc_dsql_free_statement over the
+      parent's attachment socket. Shown on CI (branch diag/fb-segv, diag/fork_gc.rb): child GC -> the
+      parent's next 199/200 queries fail on the Firebird 3 client, and the Ruby VM segfaults on the
+      Firebird 4 client at the same instruction offset (RIP ...93d7) as the CI crash; no child GC -> 0
+      errors. Fix here: the watchdog spawns (fork + exec) its child. After the fix: 30/30 full Firebird
+      runs clean on CI (3 shards x 10 random seeds), plus the PR's own firebird job.
+- [ ] Upstream (fb gem): drop the cursor when execute/query raises. Patch + measurements drafted in
+      D:/projects/php/tina4/.wip-fb-gem-upstream/ (not posted): patched fb, child GC -> 0 errors (2x200
+      rounds, both clients).
+- [ ] Framework: a Tina4 app on a pre-fork server (Puma preload) has the same exposure (FirebirdDriver has
+      no leave_after_fork!, and the leaked cursors are not reachable). Raised as a separate task.
 
 ## Commits
 - cb121eb  ci: run every example somewhere and fail any leg left pending
 - 5aa225c  ci: bound the firebird job's spec step to 15 minutes
+- eb80f1d  plan: record the zero-skips CI results
+- a6ae9b1  spec: spawn the Firebird watchdog instead of forking it
 
-## Status: In Progress (one open bug, see Bugs)
+## Status: Complete for this PR (the upstream patch and the framework fork-safety follow-up are open, see Bugs)
