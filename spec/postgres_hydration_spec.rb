@@ -34,7 +34,14 @@ rescue StandardError, LoadError
   false
 end
 
-RSpec.describe "PostgreSQL read hydration contract", if: pgh_reachable? do
+# A real, tagged skip rather than `describe ..., if:`: the `if:` form DROPPED
+# every example from the count when PostgreSQL was unreachable, so no run could
+# tell that this contract had not run. TINA4_REQUIRE_SERVICES now fails the run.
+RSpec.describe "PostgreSQL read hydration contract" do
+  before(:each) do
+    skip "[needs:postgres] PostgreSQL not reachable at #{PGH_HOST}:#{PGH_PORT} (or the pg gem is missing)" unless pgh_reachable?
+  end
+
   let(:db) do
     Tina4::Database.new("postgres://#{PGH_HOST}:#{PGH_PORT}/#{PGH_DB}",
                         username: PGH_USER, password: PGH_PASS)
