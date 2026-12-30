@@ -37,7 +37,8 @@ RSpec.describe "Dev admin GraphQL schema endpoint" do
     expect(status).to eq(200), payload.inspect
     expect(payload["schema"]["queries"]).to include("dev_gql_schema_items")
     sdl = payload["sdl"]
-    expect(sdl).to include("type DevGqlSchemaItem {\n  id: Int\n  name: String\n}")
+    # The primary key is an ID, as in Python, PHP and Node.
+    expect(sdl).to include("type DevGqlSchemaItem {\n  id: ID\n  name: String\n}")
     expect(sdl).to include("input DevGqlSchemaItemInput {\n  name: String\n}")
     expect(sdl).to include("  dev_gql_schema_items(limit: Int, offset: Int): [DevGqlSchemaItem]\n")
     expect(sdl).not_to include("type String {")
