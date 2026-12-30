@@ -60,8 +60,10 @@ RSpec.describe "Feature 136 provider-neutral OIDC SSO" do
     URI.decode_www_form(URI(response["location"]).query).to_h
   end
 
-  it "completes real PKCE, Session rotation, refresh and local-first logout" do
-    skip "[needs:oidc] real OIDC gate runs on the lab" unless ENV["TINA4_REQUIRE_OIDC"]
+  # :oidc - the main CI job excludes this example and the oidc job, which starts
+  # Keycloak with the lab's tina4-contract realm, runs it.
+  it "completes real PKCE, Session rotation, refresh and local-first logout", :oidc do
+    skip "[needs:oidc] real OIDC gate runs with Keycloak (TINA4_REQUIRE_OIDC)" unless ENV["TINA4_REQUIRE_OIDC"]
     value = Tina4::Sso.from_issuer(options)
     Dir.mktmpdir("tina4-sso-") do |directory|
       session = file_session(directory)

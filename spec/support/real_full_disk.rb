@@ -88,12 +88,25 @@ module RealFullDisk
   def with_real_tiny_tmpfs(blocks: 2048)
     kib = [(blocks * 512) / 1024, 256].max   # hdiutil counts 512-byte blocks
     mount_point = Dir.mktmpdir("tina4-tmpfs")
+    # uid/gid/mode: a tmpfs mounted through sudo would otherwise belong to root,
+    # and the unprivileged suite could not write to it at all.
+    options = "size=#{kib}k,uid=#{Process.uid},gid=#{Process.gid},mode=0700"
+    mount = ["mount", "-t", "tmpfs", "-o", options, "tmpfs", mount_point]
+    # Root mounts directly. Anyone else tries passwordless sudo (`-n` never
+    # prompts): the GitHub runner user has it, which is how CI runs these
+    # examples instead of leaving them pending. `umount` below follows suit.
+    use_sudo = !Process.uid.zero?
+    mounted = if use_sudo
+                system("sudo", "-n", *mount, out: File::NULL, err: File::NULL)
+              else
+                system(*mount, out: File::NULL, err: File::NULL)
+              end
 
-    unless system("mount", "-t", "tmpfs", "-o", "size=#{kib}k", "tmpfs", mount_point,
-                  out: File::NULL, err: File::NULL)
+    unless mounted
       FileUtils.remove_entry(mount_point) rescue nil
       skip "[needs:cap-sys-admin] could not mount a size-capped tmpfs at #{mount_point} " \
-           "(`mount -t tmpfs -o size=#{kib}k`) -- needs root or CAP_SYS_ADMIN; " \
+           "(`mount -t tmpfs -o size=#{kib}k`, directly as root or through `sudo -n`) -- " \
+           "needs root, CAP_SYS_ADMIN or passwordless sudo; " \
            "cannot produce a real ENOSPC, and simulating one is not permitted"
     end
 
@@ -111,7 +124,9 @@ module RealFullDisk
     begin
       yield mount_point, filler
     ensure
-      system("umount", "-l", mount_point, out: File::NULL, err: File::NULL)
+      umount = ["umount", "-l", mount_point]
+      umount.unshift("sudo", "-n") if use_sudo
+      system(*umount, out: File::NULL, err: File::NULL)
       FileUtils.remove_entry(mount_point) rescue nil
     end
   end

@@ -23,7 +23,7 @@ require "rbconfig"
 # until killed; SET STATEMENT TIMEOUT does not interrupt it either). The gem
 # also never releases the GVL, so an in-process Timeout cannot fire.
 #
-# So the guard lives in a separate PROCESS: before the example runs, a forked
+# So the guard lives in a separate PROCESS: before the example runs, a spawned
 # child waits up to +seconds+. When the example finishes in time the pipe
 # closes and the child exits. When it does not, the child attaches to the SAME
 # database and deletes every MON$ATTACHMENTS row owned by the spec process -
@@ -31,45 +31,25 @@ require "rbconfig"
 # and the example FAILS, loudly, instead of holding the lab. Cancelling the
 # leaked attachment can also let the blocked call SUCCEED, so the child leaves
 # a marker and the parent raises after the example whenever the watchdog fired.
+#
+# SPAWNED (fork + exec), never a bare fork. A forked Ruby child inherits every
+# live `fb` object and the parent's open attachment socket. If the child's GC
+# runs - a lazy sweep the parent left half done is enough - it frees what it
+# inherited: fb_cursor_free calls isc_dsql_free_statement, over the PARENT's
+# socket, while the parent is mid-request on the same attachment. MEASURED
+# 2026-12-30 (diag/fork_gc.rb, fb 0.10.0, Firebird 5.0.2): a forked child that
+# runs GC.start hangs the parent's next query on the Firebird 3 client; with no
+# GC in the child, 200 rounds were clean. The firebird CI job crashed the Ruby
+# VM once that way (run 52616046272, a segfault in an unrelated String#[]).
+# An exec'd child starts with a fresh heap and never touches the socket.
 module FirebirdWatchdog
   DEFAULT_SECONDS = 20
 
-  def self.with_watchdog(url, seconds: DEFAULT_SECONDS, &block)
-    return yield if url.to_s.empty?
-    return with_spawned_watchdog(url, seconds, &block) unless Process.respond_to?(:fork) && !Gem.win_platform?
-
-    owner = Process.pid
-    marker = File.join(Dir.tmpdir, "tina4-fb-watchdog-#{owner}-#{rand(1 << 32)}")
-    reader, writer = IO.pipe
-    child = fork do
-      writer.close
-      if IO.select([reader], nil, nil, seconds).nil?
-        File.write(marker, "fired")
-        cancel_attachments(url, owner, seconds)
-      end
-      exit!(0) # skip the parent's at_exit hooks (RSpec, SpecTmpdir)
-    end
-    reader.close
-    result = yield
-    writer.close
-    Process.wait(child)
-    child = nil
-    if File.exist?(marker)
-      raise "FirebirdWatchdog: a Firebird call was still blocked after #{seconds}s (a leaked " \
-            "transaction or statement); its attachments were cancelled"
-    end
-    result
-  ensure
-    writer.close if writer && !writer.closed?
-    Process.wait(child) if child
-    File.delete(marker) if marker && File.exist?(marker)
-  end
-
-  # Windows has no fork, so the same guard runs as a SPAWNED child (still a
-  # separate process, which is the point: the fb gem never releases the GVL).
   # The child waits for EOF on its stdin; closing the pipe when the example
-  # finishes is the "done in time" signal, exactly like the forked version.
-  def self.with_spawned_watchdog(url, seconds)
+  # finishes is the "done in time" signal.
+  def self.with_watchdog(url, seconds: DEFAULT_SECONDS)
+    return yield if url.to_s.empty?
+
     owner = Process.pid
     marker = File.join(Dir.tmpdir, "tina4-fb-watchdog-#{owner}-#{rand(1 << 32)}")
     script = <<~RUBY
