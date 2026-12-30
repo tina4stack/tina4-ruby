@@ -478,26 +478,59 @@ module Tina4
       "<pre>Template not found: #{template_path}</pre>"
     end
 
-    # The Rack body of a streamed response. A source that raises mid-stream
-    # (a generator/block error, or the client disconnecting) must never crash
-    # the worker: the chunks emitted before the failure are delivered, the
-    # error is logged, and the stream ends cleanly.
+    # A chunk of a streamed response could not be written: the client has gone.
+    # The server's own error (Tina4::HttpServer::ClientGone, Errno::EPIPE,
+    # Puma::ConnectionError, ...) is its #cause.
+    class StreamClientGone < StandardError; end
+
+    # What a stream source writes its chunks to. It passes each chunk to the
+    # server and tells a failed write apart from the source failing: a write
+    # that raises is the client leaving, whatever the server raised.
+    class StreamSink
+      def initialize(yielder)
+        @yielder = yielder
+      end
+
+      def <<(chunk)
+        @yielder << chunk
+        self
+      rescue StandardError
+        raise StreamClientGone, "the client closed the stream"
+      end
+
+      def yield(*chunks)
+        chunks.each { |chunk| self << chunk }
+        self
+      end
+      alias call yield
+
+      def to_proc
+        method(:<<).to_proc
+      end
+    end
+
+    # The Rack body of a streamed response. Neither way a stream can end early
+    # crashes the worker: the chunks written before it are delivered and the
+    # stream ends cleanly. A client that leaves (a closed tab) is normal and is
+    # logged at DEBUG; a source that raises is an ERROR (tina4-python parity).
     def stream_body
       gen = @_stream_generator
       blk = @_stream_block
       Enumerator.new do |yielder|
+        sink = StreamSink.new(yielder)
         begin
           if gen.respond_to?(:each)
-            gen.each { |chunk| yielder << chunk }
+            gen.each { |chunk| sink << chunk }
           elsif gen.respond_to?(:call)
-            gen.call(yielder)
+            gen.call(sink)
           elsif gen
-            yielder << gen.to_s
+            sink << gen.to_s
           elsif blk
-            blk.call(yielder)
+            blk.call(sink)
           end
-        rescue IOError, Errno::EPIPE, Errno::ECONNRESET => e
-          Tina4::Log.debug("SSE/stream client disconnected: #{e.class}: #{e.message}") if defined?(Tina4::Log)
+        rescue StreamClientGone => e
+          gone = e.cause || e
+          Tina4::Log.debug("SSE/stream client disconnected: #{gone.class}: #{gone.message}") if defined?(Tina4::Log)
         rescue StandardError => e
           Tina4::Log.error("SSE/stream source error: #{e.class}: #{e.message}") if defined?(Tina4::Log)
         end
