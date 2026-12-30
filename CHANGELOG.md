@@ -11,6 +11,7 @@ https://tina4.com/ruby/36-releases
 ### Fixed
 
 - **MySQL without TLS works on Windows, and a login there never fetches the server's key in plaintext.** RubyInstaller's `mysql2` links MariaDB Connector/C 3.4, which demands TLS and ignores `ssl_mode`, so a server without TLS (a default MariaDB, for one) refused every connection. Tina4 now tries TLS first and, only when the server says it has none, connects in plaintext with the login plugins that send no password or key in the clear. A `caching_sha2_password` account on such a server is refused rather than fetching the server's RSA key unencrypted, the same as the Python, PHP and Node adapters. Linux and macOS (libmysqlclient) are unchanged.
+- **GraphQL accepts a field, argument or variable called `on`.** The parser treated `on`, `query`, `mutation` and `fragment` as reserved words everywhere, so `{ switch { on } }` failed with `Expected name '' ... got keyword 'on'`. GraphQL has no reserved words: those four mean something only where the grammar asks for them (`... on User`, `fragment F on User`, the first word of an operation). They are ordinary names everywhere else now, as in Python, PHP and Node.
 
 ## 3.13.173 - 2026-12-21
 
