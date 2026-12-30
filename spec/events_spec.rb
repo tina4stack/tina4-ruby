@@ -81,6 +81,47 @@ RSpec.describe Tina4::Events do
       described_class.emit("p")
       expect(order).to eq(%w[second first])
     end
+
+    # 40 listeners over 3 priorities, registered interleaved. Each priority
+    # band must run in registration order, as tina4-python does.
+    def register_interleaved(event, count: 40, priorities: 3)
+      count.times.map do |i|
+        priority = i % priorities
+        described_class.on(event, priority: priority) { "#{priority}:#{i}" }
+        [priority, i]
+      end
+    end
+
+    def expected_order(registered)
+      registered.map(&:first).uniq.sort.reverse.flat_map do |priority|
+        registered.select { |p, _| p == priority }.map { |p, i| "#{p}:#{i}" }
+      end
+    end
+
+    it "keeps registration order at equal priority with many listeners (emit)" do
+      registered = register_interleaved("many")
+      expect(described_class.emit("many")).to eq(expected_order(registered))
+    end
+
+    it "keeps registration order at equal priority with many listeners (emit_async)" do
+      registered = register_interleaved("many.async")
+      threads = described_class.emit_async("many.async")
+      expect(threads.map(&:value)).to eq(expected_order(registered))
+    end
+
+    it "keeps registration order at equal priority across on and once" do
+      registered = 30.times.map do |i|
+        priority = i % 2
+        label = "#{priority}:#{i}"
+        if i.even?
+          described_class.once("mixed", priority: priority) { label }
+        else
+          described_class.on("mixed", priority: priority) { label }
+        end
+        [priority, i]
+      end
+      expect(described_class.emit("mixed")).to eq(expected_order(registered))
+    end
   end
 
   # ── once ───────────────────────────────────────────
