@@ -35,6 +35,6 @@ Node #325 use. `{ items { hidden_hash } }` over a `SELECT *` resolver no longer 
 - [x] `{ viaFetch { hidden_hash } }` sent the hash (the gap #273 left)
 
 ## Commits
-- (filled in on commit)
+- 577d600  graphql: refuse fields the type does not declare (PR #283; CI run 52689443431 green: 10,287 examples, 0 failures, +6 on v3)
 
-## Status: In Progress
+## Status: Complete
