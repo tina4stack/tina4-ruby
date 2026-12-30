@@ -586,6 +586,9 @@ jobs:
 
       # ADR-0054: the framework owns only the handoff. CI installs the released
       # native engine above and proves that boundary instead of excluding it.
+      - name: TEMP forksafe evidence on SQL Server (removed before merge)
+        run: bash forksafe-evidence.sh mssql "$TINA4_TEST_MSSQL_URL"
+
       - name: Run tests
         run: bundle exec rspec --tag ~graph_live
 
@@ -836,6 +839,25 @@ jobs:
             echo "::error::the Firebird binary-parameter cases had pending (skipped) examples."; exit 1
           fi
           echo "Firebird binary-parameter cases RAN against live Firebird and passed (0 pending)."
+
+      - name: TEMP forksafe evidence on Firebird (removed before merge)
+        run: bash forksafe-evidence.sh firebird "$TINA4_TEST_FIREBIRD_URL"
+
+      # ADR-0074 for the fb gem, which hides its socket: forked children that
+      # collect garbage and exit must leave the parent's attachment whole. The
+      # spec runs every engine; this job provisions only Firebird, so run its
+      # Firebird examples here (SQL Server's run in `test`).
+      - name: Run the Firebird fork-safety cases (no-silent-skip guard)
+        run: |
+          set -o pipefail
+          out=$(bundle exec rspec spec/fork_hidden_socket_safety_spec.rb -e firebird \
+            --format documentation 2>&1 | tee /dev/stderr)
+          printf '%s\n' "$out" | grep -qE "[1-9][0-9]* examples?, 0 failures" || {
+            echo "::error::the Firebird fork-safety cases did not report examples with 0 failures."; exit 1; }
+          if printf '%s\n' "$out" | grep -qE "[1-9][0-9]* pending"; then
+            echo "::error::the Firebird fork-safety cases had pending (skipped) examples."; exit 1
+          fi
+          echo "Firebird fork-safety cases RAN against live Firebird and passed (0 pending)."
 
   # The graph layer (Tina4::GraphDatabase) runs against REAL Neo4j, Memgraph and
   # ArangoDB in its OWN job, the twin of tina4-php's `graph` job: the same images,
