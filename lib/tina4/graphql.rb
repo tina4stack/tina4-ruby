@@ -1153,9 +1153,12 @@ module Tina4
     # Fields are a Hash of name => { type: ... }, and an argument is declared
     # either as a bare type string or as { type: ... }. Iterating the fields
     # as if each were a hash raised a TypeError for any type with a field.
+    # A type added with add_type(name, fields) is stored as that plain Hash of
+    # field => type, not as a GraphQLType, so it is printed as an object type.
     def schema_sdl
       sdl = ""
       @schema.types.each do |name, type_obj|
+        type_obj = GraphQLType.new(name, :object, fields: type_obj) if type_obj.is_a?(Hash)
         next if type_obj.scalar?
 
         sdl += "#{type_obj.kind == :input_object ? 'input' : 'type'} #{name} {\n"
