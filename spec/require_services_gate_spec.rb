@@ -257,6 +257,8 @@ RSpec.describe "TINA4_REQUIRE_SERVICES gate" do
       expect(tina4_gate_violation?("[needs:postgres] x", { "TINA4_TEST_PG_URL" => "postgres://h/db" })).to be(true)
       expect(tina4_gate_violation?("[needs:oidc] x", { "TINA4_TEST_OIDC_ISSUER" => " " })).to be(false)
       expect(tina4_gate_violation?("[needs:ultipa] x", { "TINA4_TEST_ULTIPA_URL" => "ultipa://h" })).to be(true)
+      expect(tina4_gate_violation?("[needs:mysql-notls] x", {})).to be(false)
+      expect(tina4_gate_violation?("[needs:mysql-notls] x", { "TINA4_TEST_MYSQL_NOTLS_URL" => "mysql://h/db" })).to be(true)
       expect(tina4_gate_violation?("[needs:postgis] x", {})).to be(false)
       expect(tina4_gate_violation?("[needs:postgis] x", { "TINA4_TEST_POSTGIS_URL" => "postgres://h/gis" })).to be(true)
     end

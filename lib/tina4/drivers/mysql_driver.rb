@@ -74,8 +74,53 @@ module Tina4
         options[:connect_timeout] = seconds if seconds
         options.merge!(self.class.url_driver_options(url_options))
         Tina4::DatabaseAdapter.bounding_connect(options[:host], options[:port]) do
-          @connection = Mysql2::Client.new(**options)
+          @connection = self.class.open_client(options)
         end
+      end
+
+      # MariaDB Connector/C 3.4 (the client library RubyInstaller's mysql2 links
+      # on Windows) insists on TLS and ignores mysql2's :ssl_mode, so a server
+      # without TLS refuses every connection with this message. libmysqlclient
+      # (Linux, macOS) prefers TLS and falls back by itself, and never says it.
+      TLS_UNSUPPORTED = "but the server does not support it"
+
+      # The options file for the plaintext retry. MEASURED on Connector/C
+      # 3.4.12 against MySQL 8.4 with --tls-version= : ssl-verify-server-cert=0
+      # alone lets a caching_sha2_password login fetch the server's RSA key in
+      # plaintext, which a man in the middle can swap (GHSA-f763-mv98-7rv9's
+      # class). restricted-auth leaves only the plugins that send no password
+      # or key in the clear, and default-auth starts the handshake on one of
+      # them so the server's own default plugin isn't refused before the
+      # account's plugin is known. No secrets in it.
+      PLAINTEXT_OPTIONS = "[client]\n" \
+                          "ssl-verify-server-cert=0\n" \
+                          "default-auth=mysql_native_password\n" \
+                          "restricted-auth=mysql_native_password,client_ed25519,parsec\n"
+
+      # TLS when the server offers it, plaintext when it doesn't - the same
+      # transport the Python, PHP and Node adapters give. The retry happens
+      # only on Connector/C's own "server does not support it" refusal.
+      def self.open_client(options)
+        Mysql2::Client.new(**options)
+      rescue Mysql2::Error => e
+        raise unless e.message.include?(TLS_UNSUPPORTED)
+
+        Mysql2::Client.new(**options, default_file: plaintext_options_file, default_group: "client")
+      end
+
+      # Tempfile opens a fresh random name exclusively, so nothing planted in a
+      # shared temp dir is followed; the object is held so the file lives as
+      # long as the process.
+      def self.plaintext_options_file
+        @plaintext_options_file ||= begin
+          require "tempfile"
+          file = Tempfile.new(["tina4-mysql-plaintext", ".cnf"])
+          file.binmode
+          file.write(PLAINTEXT_OPTIONS)
+          file.close
+          file
+        end
+        @plaintext_options_file.path
       end
 
       def close
