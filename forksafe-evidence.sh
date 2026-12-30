@@ -29,6 +29,14 @@ for v in sys.argv[1:]:
         s = s.replace("      yield\n      return [] if before.nil?", "      yield\n      return []", 1)
         assert "      yield\n      return []\n" in s
     open(sock, "w").write(s)
+    fb = f"{dst}/lib/tina4/drivers/firebird_driver.rb"
+    if v == "nodrop":
+        t = open(fb).read(); assert "        drop_leaked_cursors\n        raise\n" in t
+        open(fb, "w").write(t.replace("        drop_leaked_cursors\n        raise\n", "        raise\n", 1))
+    if v == "dropflush":
+        t = open(fb).read(); assert "        drop_leaked_cursors\n        raise\n" in t
+        open(fb, "w").write(t.replace("        drop_leaked_cursors\n        raise\n",
+            "        drop_leaked_cursors\n        (@connection.query(\"SELECT 1 FROM RDB$DATABASE\") rescue nil)\n        raise\n", 1))
     if v == "noop":
         for d in ("firebird_driver.rb", "mssql_driver.rb"):
             p = f"{dst}/lib/tina4/drivers/{d}"; t = open(p).read()
