@@ -141,4 +141,64 @@ RSpec.describe Tina4::Container do
       expect(Tina4.resolve(:mailer)).to eq("test mailer")
     end
   end
+
+  # Real threads, no doubles. A singleton built without a lock ran its factory
+  # once per racing thread and handed each one a different object.
+  describe "concurrent and nested resolution" do
+    # Run the block on a real thread; a hang shows up as an unfinished join.
+    def resolve_on_thread(timeout = 5, &block)
+      outcome = {}
+      worker = Thread.new do
+        outcome[:value] = block.call
+      rescue Exception => e # SystemStackError is what a cycle raises
+        outcome[:error] = e
+      end
+      finished = !worker.join(timeout).nil?
+      worker.kill unless finished
+      [finished, outcome[:value], outcome[:error]]
+    end
+
+    it "builds a slow singleton once when threads race for it" do
+      builds = Queue.new
+      described_class.singleton(:db) do
+        builds << Thread.current
+        sleep 0.2 # wide window: an unguarded build runs once per thread
+        Object.new
+      end
+
+      start = Queue.new
+      racers = 8.times.map { Thread.new { start.pop; described_class.get(:db) } }
+      8.times { start << :go }
+      results = racers.map(&:value)
+
+      expect(builds.size).to eq(1)
+      expect(results.map(&:object_id).uniq.size).to eq(1)
+    end
+
+    it "lets a factory resolve its own dependency" do
+      described_class.singleton(:config) { { dsn: "sqlite:///app.db" } }
+      described_class.singleton(:db) { { dsn: described_class.get(:config)[:dsn] } }
+      described_class.register(:repo) { { db: described_class.get(:db) } }
+
+      finished, repo, error = resolve_on_thread { described_class.get(:repo) }
+
+      expect(finished).to be(true)
+      expect(error).to be_nil
+      expect(repo[:db]).to equal(described_class.get(:db))
+      expect(repo[:db][:dsn]).to eq("sqlite:///app.db")
+    end
+
+    it "raises on a circular dependency instead of hanging" do
+      described_class.singleton(:a) { { b: described_class.get(:b) } }
+      described_class.singleton(:b) { { a: described_class.get(:a) } }
+
+      finished, _, error = resolve_on_thread { described_class.get(:a) }
+
+      expect(finished).to be(true)
+      expect(error).to be_a(SystemStackError)
+      # The failed build left nothing half-made: break the cycle and it resolves.
+      described_class.singleton(:b) { "b" }
+      expect(described_class.get(:a)).to eq({ b: "b" })
+    end
+  end
 end
