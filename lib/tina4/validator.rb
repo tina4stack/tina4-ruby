@@ -7,6 +7,7 @@
 
 
 require "json"
+require_relative "regex_match"
 
 module Tina4
   # Request body validator with chainable rules.
@@ -155,14 +156,17 @@ module Tina4
       self
     end
 
-    # Check that a field matches a regular expression.
+    # Check that the whole of a field matches a regular expression.
+    #
+    # The pattern must match from the first character to the last, so
+    # regex("code", "abc") refuses "xabc" and "abcx", and "a|b" takes only
+    # "a" or "b". To allow a match anywhere in the value, write ".*abc.*".
     def regex(field, pattern)
       key = field.to_s
       value = @data[key]
       return self if value.nil?
 
-      regexp = pattern.is_a?(Regexp) ? pattern : Regexp.new(pattern)
-      unless value.is_a?(String) && value.match?(regexp)
+      unless value.is_a?(String) && Tina4::RegexMatch.whole?(pattern, value)
         @validation_errors << { field: key, message: "#{key} does not match the required format" }
       end
       self

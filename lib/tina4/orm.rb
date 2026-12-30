@@ -7,6 +7,7 @@
 
 require "json"
 require_relative "parse_json"
+require_relative "regex_match"
 
 module Tina4
   # Convert a snake_case name to camelCase.
@@ -1376,9 +1377,9 @@ module Tina4
           if opts[:max_length] && value.length > opts[:max_length]
             errors << "#{name} must be at most #{opts[:max_length]} characters"
           end
-          if opts[:pattern]
-            regexp = opts[:pattern].is_a?(Regexp) ? opts[:pattern] : Regexp.new(opts[:pattern])
-            errors << "#{name} does not match the required format" unless value.match?(regexp)
+          # the whole value must match the pattern, not a part of it
+          if opts[:pattern] && !Tina4::RegexMatch.whole?(opts[:pattern], value)
+            errors << "#{name} does not match the required format"
           end
         end
 
