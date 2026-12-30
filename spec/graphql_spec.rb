@@ -229,6 +229,71 @@ RSpec.describe Tina4::GraphQLParser do
     expect(frag[:name]).to eq("UserFields")
     expect(frag[:on]).to eq("User")
   end
+
+  # GraphQL has no reserved words. `on` means something only after `...` or a
+  # fragment's name; anywhere else it is a plain Name, like query, mutation and
+  # fragment. The lexer used to make all four keywords, so a schema with an
+  # `on` field could not be queried at all.
+  describe "keywords used as names" do
+    it "parses a field named on" do
+      doc = parse("{ switch { on } }")
+      field = doc[:definitions].first[:selection_set].first
+      expect(field[:selection_set].map { |s| s[:name] }).to eq(["on"])
+    end
+
+    it "parses fields named query, mutation and fragment" do
+      doc = parse("{ log { query mutation fragment } }")
+      names = doc[:definitions].first[:selection_set].first[:selection_set].map { |s| s[:name] }
+      expect(names).to eq(%w[query mutation fragment])
+    end
+
+    it "parses on as an argument, variable and alias" do
+      doc = parse("query Q($on: Boolean) { on: lights(on: $on) { id } }")
+      op = doc[:definitions].first
+      field = op[:selection_set].first
+      expect(op[:variables].first[:name]).to eq("on")
+      expect(field[:alias]).to eq("on")
+      expect(field[:name]).to eq("lights")
+      expect(field[:arguments]["on"]).to eq({ kind: :variable, name: "on" })
+    end
+
+    it "still reads on as the type condition of an inline fragment" do
+      doc = parse("{ node { ... on User { on } } }")
+      frag = doc[:definitions].first[:selection_set].first[:selection_set].first
+      expect(frag[:kind]).to eq(:inline_fragment)
+      expect(frag[:on]).to eq("User")
+      expect(frag[:selection_set].first[:name]).to eq("on")
+    end
+
+    it "still requires on after a fragment's name" do
+      expect { parse("fragment F User { id }") }.to raise_error(Tina4::GraphQLError)
+    end
+
+    it "still requires a type after an inline fragment's on" do
+      expect { parse("{ node { ... on { id } } }") }.to raise_error(Tina4::GraphQLError)
+    end
+
+    it "still lexes true, false and null as values, not names" do
+      doc = parse("{ f(a: true, b: false, c: null) }")
+      expect(doc[:definitions].first[:selection_set].first[:arguments]).to eq("a" => true, "b" => false, "c" => nil)
+    end
+  end
+end
+
+RSpec.describe "GraphQL field named on, end to end" do
+  it "resolves a field, argument and variable called on" do
+    schema = Tina4::GraphQLSchema.new
+    schema.add_type("Switch", { "on" => "Boolean", "query" => "String" })
+    schema.add_query("switch", { "on" => "Boolean" }, "Switch",
+                     ->(_root, args, _ctx) { { "on" => args["on"], "query" => "q" } })
+
+    result = Tina4::GraphQL.new(schema).execute(
+      "query Q($on: Boolean) { switch(on: $on) { on query } }", variables: { "on" => true }
+    )
+
+    expect(result["errors"]).to be_nil
+    expect(result["data"]).to eq("switch" => { "on" => true, "query" => "q" })
+  end
 end
 
 RSpec.describe Tina4::GraphQL do
