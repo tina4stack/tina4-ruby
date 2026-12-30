@@ -1807,7 +1807,7 @@ severed rather than degraded.
   calls. It gets the same named test anyway, because correct-for-a-reason-we-did-
   not-choose is exactly what regresses silently.
 
-## Unreleased
+## 3.13.82 to 3.13.95
 
 ### Breaking: the rate limiter keys on the socket peer, not X-Forwarded-For
 
