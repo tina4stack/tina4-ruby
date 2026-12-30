@@ -607,9 +607,6 @@ jobs:
             echo "::notice title=Relocated (:$tag)::${n} examples are excluded here and run in the job that provides them"
           done
 
-      - name: TEMP forksafe evidence on SQL Server (removed before merge)
-        run: bash forksafe-evidence.sh mssql "$TINA4_TEST_MSSQL_URL" base head noop norecord
-
       # ADR-0054: the framework owns only the handoff. CI installs the released
       # native engine above and proves that boundary instead of excluding it.
       #
@@ -772,11 +769,6 @@ jobs:
       - name: Verify fb gem loads (no-silent-skip guard)
         run: |
           bundle exec ruby -e "require 'fb'; raise 'Fb module not defined after require' unless defined?(Fb); puts 'fb gem loaded OK (Fb module present)'"
-
-      - name: TEMP forksafe evidence on Firebird (removed before merge)
-        run: |
-          which gdb || sudo apt-get install -y -qq gdb >/dev/null
-          bash forksafe-evidence.sh firebird "$TINA4_TEST_FIREBIRD_URL" head base nodrop dropflush noop norecord
 
       # EVERY Firebird example in the suite, in one run: spec_helper tags each
       # example that names Firebird :firebird, the main job excludes that tag,

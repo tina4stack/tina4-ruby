@@ -14,11 +14,12 @@ module Tina4
   # A forked child must never speak on its parent's database session. pg and
   # mysql2 expose their socket, so their drivers point it at /dev/null in the
   # child. The `fb` gem and tiny_tds expose nothing, yet freeing their objects
-  # talks to the server: fb frees every statement a failed
+  # can talk to the server: fb frees the statements a failed
   # Connection#execute leaked (isc_dsql_free_statement) and detaches the
-  # attachment at exit. In a child that ran over the PARENT's socket, while the
-  # parent was using it - measured with a real Firebird 5: 199 of 200 rounds
-  # broke the parent's next query, and the Firebird 4 client crashed the VM.
+  # attachment at exit. In a child, that ran over the PARENT's socket while the
+  # parent was using it. Measured on Firebird 5.0.2 with the 4.0.6 client, 200
+  # rounds of a child that collects garbage and exits: the parent's attachment
+  # was dropped and silently reopened 600 times, or the parent aborted.
   #
   # So the driver records, at connect, the sockets the connect opened: the
   # process's connected sockets before and after, and of the new ones only

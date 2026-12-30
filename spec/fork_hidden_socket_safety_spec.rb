@@ -12,10 +12,16 @@
 # The fb gem leaks the cursor of every Connection#execute that raises, with a
 # live statement. A forked child that collects garbage frees those cursors
 # (isc_dsql_free_statement) and, at exit, detaches the attachment - over the
-# PARENT's socket, while the parent uses it. Measured before this fix on a real
-# Firebird 5: 199 of 200 rounds broke the parent's queries, and on the Firebird
-# 4 client the Ruby VM crashed. The drivers now record the sockets a connect
-# opened and point them at /dev/null in the child.
+# PARENT's socket, while the parent uses it. Measured before this fix (Firebird
+# 5.0.2, client 4.0.6, 200 rounds): the parent's attachment was dropped and
+# silently reopened 600 times, or the parent aborted (exit 134). The drivers
+# now record the sockets a connect opened and point them at /dev/null in the
+# child, and the Firebird driver drops a failed execute's cursor at once (a
+# child that freed one on /dev/null segfaulted at exit).
+#
+# tiny_tds showed no harm to the parent in the same probe; the SQL Server cases
+# prove the child holds no socket to the server (200 of 200 children did
+# before), which is the ADR-0074 contract.
 #
 # NO MOCKS: spec/support/fork_gc_probe.rb runs in its own process against a
 # real Firebird / SQL Server; the InheritedSockets cases use a real TCPServer.
@@ -30,7 +36,8 @@ require_relative "support/process_group"
 RSpec.describe "Fork safety for drivers that hide their socket (ADR-0074)" do
   GC_PROBE = File.expand_path("support/fork_gc_probe.rb", __dir__)
   GC_PROBE_LIB = File.expand_path("../lib", __dir__)
-  # Enough rounds that the unguarded parent fails every run (199/200 measured).
+  # Enough rounds that the unguarded parent fails every run (measured: every
+  # round lost the attachment).
   GC_PROBE_ROUNDS = 200
   # A guarded run takes seconds. An unguarded one can wedge: a child and the
   # parent each wait for a reply on the one socket, inside the fb gem, which
