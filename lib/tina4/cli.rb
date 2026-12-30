@@ -596,14 +596,19 @@ module Tina4
           "Try it:                tina4ruby serve  ->  http://localhost:7147#{route}",
         ]
       end,
-      "queue" => lambda do |res|
+      "queue" => lambda do |res, name = nil|
         file_path = res["file_path"] || "src/services/topic_consumer.rb"
         slug = File.basename(file_path, ".rb").sub(/_consumer$/, "")
+        # The worker and stats commands take the TOPIC the consumer listens on
+        # ("send-email"), not the file slug ("send_email"): a worker on the slug
+        # watches an empty queue.
+        topic = name.to_s.sub(%r{^/}, "")
+        topic = slug if topic.empty?
         [
           "Edit #{file_path}: implement handle_#{slug}(payload) to process ONE job",
           "Produce a job:  publish_#{slug}({ ... })",
-          "Run the worker: tina4ruby queue work #{slug}",
-          "Check stats:    tina4ruby queue stats #{slug}",
+          "Run the worker: tina4ruby queue work #{topic}",
+          "Check stats:    tina4ruby queue stats #{topic}",
         ]
       end,
       "view" => lambda do |res|
@@ -1919,7 +1924,7 @@ module Tina4
       resolution = build_generate_resolution(what, name, flags)
       # ADR-0063 additive v1.1 keys: curated next-steps (pure fn of resolution)
       # and edit_hints (scan of generated files for `# tina4:edit <label>`).
-      resolution["next"] = build_next_steps(what, resolution)
+      resolution["next"] = build_next_steps(what, resolution, name)
       resolution["edit_hints"] =
         collect_edit_hints_via_sandbox(gen_spec, name, flags, **generator_kwargs)
       # The sandbox pre-run showed every file the real run will write: check
@@ -1954,10 +1959,13 @@ module Tina4
 
     # Curated per-verb next-step list. Pure function of the resolution; never
     # scans the filesystem, so it works identically in dry-run and real-run.
-    def build_next_steps(target, resolution)
+    # A builder that takes a second parameter also gets the name as typed
+    # (the queue steps need the topic, which the file slug has lost).
+    def build_next_steps(target, resolution, name = nil)
       builder = NEXT_STEPS[target]
       return [] unless builder
-      Array(builder.call(resolution))
+      steps = builder.parameters.length >= 2 ? builder.call(resolution, name) : builder.call(resolution)
+      Array(steps)
     end
 
     # Scan a list of files for `# tina4:edit <label>` (Ruby) or
@@ -3427,7 +3435,9 @@ module Tina4
         # Produce from anywhere:   publish_#{slug}({ ... })
         # The consumer is a long-running worker wired as a daemon service so
         #     Tina4::ServiceRunner.discover("src/services"); Tina4::ServiceRunner.start
-        # runs it without blocking boot (consume polls forever).
+        # runs it without blocking boot. Tina4::ServiceRunner.stop ends it between
+        # jobs; call it from Tina4.on_shutdown { Tina4::ServiceRunner.stop } so a
+        # shutdown never cuts a job in half.
 
         # Enqueue a #{topic} job for the worker below to process. Returns the Tina4::Job.
         def publish_#{slug}(payload)
@@ -3439,14 +3449,26 @@ module Tina4
         #{body.chomp}
         end
 
-        # Long-running #{topic} worker. consume yields Jobs; ack with job.complete,
-        # nack with job.fail. `context` is the Tina4::ServiceContext under ServiceRunner.
+        # Long-running #{topic} worker: takes one job at a time, acks it with
+        # job.complete, nacks it with job.fail. `context` is the
+        # Tina4::ServiceContext under ServiceRunner; it polls until
+        # ServiceRunner.stop clears context.running. Called with no context it
+        # polls until the process ends.
         def consume_#{slug}(context = nil)
-          Tina4::Queue.new(topic: "#{topic}").consume do |job|
-            handle_#{slug}(job.payload)
-            job.complete             # ack — job done, removed from the queue
-          rescue StandardError => e
-            job.fail(e.message)      # nack — retry / dead-letter
+          queue = Tina4::Queue.new(topic: "#{topic}")
+          stopped = -> { context && !context.running }
+          until stopped.call
+            job = queue.pop
+            if job.nil?
+              10.times { break if stopped.call; sleep 0.1 } # idle: poll about once a second
+              next
+            end
+            begin
+              handle_#{slug}(job.payload)
+              job.complete             # ack — job done, removed from the queue
+            rescue StandardError, NotImplementedError => e
+              job.fail(e.message)      # nack — retry / dead-letter (an unfilled stub too)
+            end
           end
         end
 

@@ -32,8 +32,7 @@ module Tina4
       def on(event, priority: 0, &block)
         raise ArgumentError, "block required" unless block_given?
 
-        @listeners[event] << { priority: priority, callback: block, once: false }
-        @listeners[event].sort_by! { |entry| -entry[:priority] }
+        add_listener(event, { priority: priority, callback: block, once: false })
         block
       end
 
@@ -44,8 +43,7 @@ module Tina4
       def once(event, priority: 0, &block)
         raise ArgumentError, "block required" unless block_given?
 
-        @listeners[event] << { priority: priority, callback: block, once: true }
-        @listeners[event].sort_by! { |entry| -entry[:priority] }
+        add_listener(event, { priority: priority, callback: block, once: true })
         block
       end
 
@@ -113,7 +111,8 @@ module Tina4
       def emit_async(event, *args, strict: false)
         return unless @listeners&.key?(event)
 
-        @listeners[event].sort_by { |l| -(l[:priority] || 0) }.map do |listener|
+        # Already in priority order, ties in registration order (#add_listener).
+        @listeners[event].map do |listener|
           Thread.new do
             # In strict mode the error is re-raised to surface on #join; mute
             # the per-thread auto-report so the deliberate raise doesn't spam
@@ -137,6 +136,17 @@ module Tina4
       end
 
       private
+
+      # Insert ahead of the first listener with a LOWER priority, so the list
+      # stays highest first and listeners that share a priority keep the order
+      # they were registered in, as tina4-python does. Don't re-sort here:
+      # sort_by! isn't stable, and it shuffled equal priorities once an event
+      # had more than a handful of listeners.
+      def add_listener(event, entry)
+        list = @listeners[event]
+        index = list.index { |existing| existing[:priority] < entry[:priority] } || list.size
+        list.insert(index, entry)
+      end
 
       # NEVER silently swallow a listener error — always surface it. Logs via
       # Tina4::Log.warning with BOTH the event name and the error class+message.

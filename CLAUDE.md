@@ -1143,11 +1143,14 @@ The response/KV cache supports seven backends, selected by `TINA4_CACHE_BACKEND`
 ### Container — Dependency injection
 
 ```ruby
-# Register a concrete instance
+# Register a concrete instance (every get returns this same object)
 Tina4::Container.register(:mailer, MailService.new)
 
-# Register a lazy factory (called once, memoized)
-Tina4::Container.register(:db) { Tina4::Database.new(ENV["DB_URL"]) }
+# Register a factory: the block runs on EVERY get, so each get is a new object
+Tina4::Container.register(:request_id) { SecureRandom.uuid }
+
+# Register a singleton: the block runs on the first get, later gets return that object
+Tina4::Container.singleton(:db) { Tina4::Database.new(ENV["DB_URL"]) }
 
 # Resolve a service (raises KeyError if not registered)
 db = Tina4::Container.get(:db)
@@ -1400,7 +1403,7 @@ Response headers (ADR-0068): `Response#header`, `#add_header`, `#redirect`, an e
     TLS + AUTH, Mailpit STARTTLS, Dovecot STARTTLS); export its `TINA4_TEST_MAIL_*` output
 - File watching handled by the `tina4` Rust CLI (no framework-side watcher)
 - Event system (observer pattern) for decoupled module communication — listener isolation: a throwing listener is logged (never silent) and the rest of `emit`/`emit_async` still run (N listeners → N results, failed slot = nil); `strict: true` re-raises on the first error
-- DI container with lazy factories and memoization
+- DI container: `register` with a block builds a new object on every `get`; `singleton` builds once and memoises (same as Python)
 - In-memory response cache (GET only, TTL-based, thread-safe)
 - Cross-engine SQL translator (Firebird ROWS, MSSQL TOP, CONCAT, boolean, ILIKE, placeholders)
 - Query cache with TTL, tagging, and `remember` pattern

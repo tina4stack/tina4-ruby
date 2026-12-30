@@ -191,8 +191,10 @@ RSpec.describe "Graceful shutdown", :slow do
       @request = @server.start_request(GracefulShutdownProbe::SLOW_PATH)
       @server.wait_until_handling!
       @server.signal("TERM")
-      sleep 0.4 # let the signal land and the listener close
-      @connection = @server.probe_connection
+      # Knock until the listener is shut. Half the 2s request is the budget:
+      # closing first is refused within a few connects, closing last only when
+      # the drain ends, so the two can never be confused.
+      @connection = @server.await_refusal(budget: 1.0)
       @response = @request.value
       @status = @server.wait_for_exit(25)
       @port_free = @server.port_free?
