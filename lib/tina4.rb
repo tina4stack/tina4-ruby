@@ -19,6 +19,7 @@ require_relative "tina4/csrf_cookie"  # signed CSRF cookie for anonymous form to
 require_relative "tina4/sqlite_path_resolver"
 require_relative "tina4/row_symbolizer"
 require_relative "tina4/router"
+require_relative "tina4/route_accepts"
 require_relative "tina4/request"
 require_relative "tina4/response"
 require_relative "tina4/dispatch_pipeline"
