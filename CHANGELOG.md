@@ -33,6 +33,7 @@ https://tina4.com/ruby/36-releases
 - `Tina4::ServiceRunner.register("worker", daemon: true) { |ctx| ... }` runs the block. The keywords were taken as the handler and the block was dropped, so the service crashed on start with `undefined method 'call' for an instance of Hash`, though the docstring shows that exact form. A callable with keywords (`register("worker", handler, daemon: true)`) and an options Hash in the handler slot work too. A handler and a block together, or a handler that does not respond to `call`, raise `ArgumentError` when you register.
 - A class-based `Tina4::Service` started by `ServiceRunner` runs. `register_service` handed the context to a `run` that takes none, so every start crashed with `wrong number of arguments (given 1, expected 0)`. `Tina4::Service#call` drops the context and runs `run`, as Python's `Service.__call__` does, so an instance can also go straight to `register("name", service, daemon: true)`.
 - `tina4ruby generate queue send-email` prints `tina4ruby queue work send-email`. It printed the file slug (`send_email`), and a worker on that name watches an empty queue.
+- **A pattern has to match the whole value.** `Validator#regex` and an ORM field's `pattern:` used `match?`, which finds a match anywhere: `"[0-9]{4}"` took `"x1234abc"` and `"a|b"` took `"ab"`. Ruby's `^` and `$` mark the start and end of a LINE, so `/^[0-9]+$/` also took `"123\nanything"`. Now the whole value must match, from the first character to the last, and the pattern keeps its options (`i`, `m`, `x`). Python matched from the start only; all four answer the same now.
 - The consumer `generate queue` writes stops when its service stops. It wrapped `Queue#consume`, which polls forever, so `ServiceRunner.stop` waited five seconds and left the thread running. It now takes one job at a time and returns between jobs once `context.running` is false. An unfilled `handle_` stub nacks the job instead of crashing the worker. Existing consumer files are not rewritten: generate a new one or copy the loop across.
 
 ### Docs
@@ -42,6 +43,7 @@ https://tina4.com/ruby/36-releases
 
 ### Upgrading
 
+- A pattern that relied on matching a part of the value now refuses the rest. To keep the old answer, say so in the pattern: `"abc.*"` for "starts with", `".*abc.*"` for "contains". A value of several lines needs the `m` option for `.*` to cross a line break: `/.*abc.*/m`.
 - Code that compared a boolean field to `1` or `0` (`lamp.lit == 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.
 - A query that declares a variable for the key with the old type, `query ($id: Int!) { user(id: $id) { ... } }`, no longer matches the schema: declare it as `ID!`, which is what the argument has always been. A client that reads the schema, or generates code from it, sees `id: ID` where it saw `id: Int` or `String`: regenerate those types.
 
