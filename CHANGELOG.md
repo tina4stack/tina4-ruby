@@ -38,6 +38,10 @@ https://tina4.com/ruby/36-releases
 
 - CLAUDE.md said `Container.register` with a block builds once and memoises. It builds a new object on every `get`; `Container.singleton` is the one that memoises.
 
+### Upgrading
+
+- **`Validator#integer` refuses more than it did.** A whole number is now a JSON number with no fraction, or plain digits with an optional sign, from -9007199254740991 to 9007199254740991, the same table shapes use. It used `Integer()`, which reads hex, binary, octal and underscores, so it accepted `"0x1A"`, `"0b11"`, `"0o17"`, `"1_000"` and `1.5`. It refuses those now, and digits with a space round them, and whole numbers past that range. `true` and `"1e3"` stay refused. If a client sends one of these, have it send plain digits, or read the field as a number. The message for a value out of range is `<field> must be at most 9007199254740991` (or at least the negative).
+
 ## 3.13.173 - 2026-12-21
 
 ### Security

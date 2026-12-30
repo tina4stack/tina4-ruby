@@ -87,21 +87,19 @@ module Tina4
       self
     end
 
-    # Check that a field is an integer (or can be parsed as one).
+    # Check that a field is a whole number, by the shapes conversion table.
+    #
+    # A whole JSON number, or plain decimal digits with an optional sign, held
+    # to +/-9007199254740991. 1.5, true, "0x1A", "1_000" and "1e3" are refused
+    # (ADR-0124; the four frameworks disagreed on these before 3.13.175).
+    # Integer() is never handed the text: it reads "0x1A", "0b11" and "1_000".
     def integer(field)
       key = field.to_s
       value = @data[key]
       return self if value.nil?
 
-      if value.is_a?(Integer)
-        return self
-      end
-
-      begin
-        Integer(value)
-      rescue ArgumentError, TypeError
-        @validation_errors << { field: key, message: "#{key} must be an integer" }
-      end
+      ok, problem = Tina4::Shapes::Convert.to_whole(value)
+      @validation_errors << { field: key, message: "#{key} #{problem}" } unless ok
       self
     end
 
