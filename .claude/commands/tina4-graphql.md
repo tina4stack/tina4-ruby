@@ -1,87 +1,75 @@
 # Set Up Tina4 GraphQL Endpoint
 
-Create a GraphQL API endpoint with schema, resolvers, and route integration.
+Create a GraphQL API endpoint with a schema, resolvers and the built-in route.
 
 ## Instructions
 
-1. Define your schema with types, queries, and mutations
-2. Register resolvers
-3. Create a route that handles GraphQL requests
+1. Create one `Tina4::GraphQL` engine and define types, queries and mutations on `gql.schema`
+2. Register the built-in route with `gql.register_route` - do not hand-write a POST route
+3. Check access inside the resolvers that need a user
 
-## Schema & Resolvers (`src/app/graphql_schema.rb`)
+## Schema, resolvers and route (`src/app/graphql_schema.rb`)
 
 ```ruby
-require "tina4/graphql"
+require_relative "../orm/user"
 
-schema = Tina4::Schema.new
+GQL = Tina4::GraphQL.new
 
-# Define types
-schema.add_type("User", {
-  "id" => "ID!",
-  "name" => "String!",
-  "email" => "String!",
-  "role" => "String"
+GQL.schema.add_type("User", {
+  "id" => "ID",
+  "name" => "String",
+  "email" => "String"
 })
 
-# Define queries
-schema.add_query("user", "User", { "id" => "ID!" })
-schema.add_query("users", "[User]", { "limit" => "Int", "offset" => "Int" })
-
-# Define mutations
-schema.add_mutation("createUser", "User", { "name" => "String!", "email" => "String!" })
-
-# Create engine and register resolvers
-GQL = Tina4::GraphQL.new(schema)
-
-GQL.resolver("user") do |args, context|
-  require_relative "../orm/user"
-  user = User.new
-  if user.load("id = ?", [args["id"]])
-    user.to_hash
-  else
-    nil
-  end
+# add_query(name, args, return_type) { |root, args, ctx| ... }
+GQL.schema.add_query("user", { "id" => "ID!" }, "User") do |_root, args, _ctx|
+  User.find(args["id"])
 end
 
-GQL.resolver("users") do |args, context|
-  require_relative "../orm/user"
-  limit = args.fetch("limit", 20)
-  offset = args.fetch("offset", 0)
-  User.new.select(limit: limit, skip: offset).to_list
+GQL.schema.add_query("users", { "limit" => "Int", "offset" => "Int" }, "[User]") do |_root, args, _ctx|
+  User.all(limit: args.fetch("limit", 20), offset: args.fetch("offset", 0))
 end
 
-GQL.resolver("createUser") do |args, context|
-  require_relative "../orm/user"
-  user = User.new({ "name" => args["name"], "email" => args["email"] })
-  user.save
-  user.to_hash
+GQL.schema.add_mutation("createUser", { "name" => "String!", "email" => "String!" }, "User") do |_root, args, ctx|
+  # The route is public: a resolver that needs a user checks the request itself.
+  payload = Tina4::Auth.authenticate_request(ctx[:request].headers)
+  raise "Not authorised" unless payload
+
+  User.create({ "name" => args["name"], "email" => args["email"] })
 end
+
+# POST /graphql (queries + mutations) and GET /graphql (GraphiQL, queries only).
+# The path defaults to TINA4_GRAPHQL_ENDPOINT, else /graphql.
+GQL.register_route("/graphql")
 ```
 
-## Route (`src/routes/graphql.rb`)
+## Auto-generate the schema from ORM models
 
 ```ruby
-require "tina4/router"
-require_relative "../app/graphql_schema"
+gql = Tina4::GraphQL.new
+gql.schema.from_orm(Product)   # Product type, product(id), products(limit, offset),
+                               # createProduct, updateProduct, deleteProduct
+gql.register_route
+```
 
-Tina4::Router.post "/graphql",
-  noauth: true do |request, response|
-  result = GQL.execute_json(request.raw_body)
-  response.json(result)
+Resolvers can also be registered before the engine exists:
+
+```ruby
+Tina4::GraphQL.resolve("Query", "userByEmail") do |_root, args, _ctx|
+  User.where("email = ?", [args["email"]]).first
 end
 ```
 
-## Auto-Generate Schema from ORM
+## What the built-in route does
 
-```ruby
-require "tina4/graphql"
-require_relative "../orm/product"
+- `POST` is public, as in Python, PHP and Node.js. It takes a request only when the media type
+  (the part of `Content-Type` before any `;`) is exactly `application/json`; anything else is 415.
+- It keeps CSRF protection: with `TINA4_CSRF` on, a browser POST needs a form token
+  (`X-Form-Token`) and an API client its bearer token.
+- `GET` runs queries only; a mutation over GET is refused.
+- The resolver context is `{ request: request }`: read headers, the session or the token from it.
 
-schema = Tina4::Schema.new
-schema.from_orm(Product)  # Auto-creates type, query, list query
-```
-
-## GraphQL Query Syntax Reference
+## GraphQL query syntax reference
 
 ```graphql
 # Simple query
@@ -89,7 +77,7 @@ schema.from_orm(Product)  # Auto-creates type, query, list query
 
 # Named query with variables
 query GetUser($id: ID!) {
-    user(id: $id) { id name email role }
+    user(id: $id) { id name email }
 }
 
 # Mutation
@@ -98,7 +86,7 @@ mutation CreateUser($name: String!, $email: String!) {
 }
 
 # Aliases
-{ admins: users(role: "admin") { name } guests: users(role: "guest") { name } }
+{ first: user(id: 1) { name } second: user(id: 2) { name } }
 
 # Fragments
 fragment UserFields on User { id name email }
@@ -110,9 +98,9 @@ query ($showEmail: Boolean!) {
 }
 ```
 
-## Key Rules
+## Key rules
 
-- Put schema definition in `src/app/`, not in routes
-- Resolvers receive `(args, context)` -- use context for auth info
-- Use `execute_json` for raw JSON string input, `execute` for parsed hashes
-- For protected GraphQL, remove `noauth: true` and pass token payload as context
+- Put the schema in `src/app/`, not in a route file
+- Resolvers take `|root, args, ctx|`; `ctx[:request]` is the request
+- Use the built-in route; a hand-written POST route has neither the JSON-only check nor the GET mutation refusal
+- A selection set returns only the fields the type declares, whatever the resolver returns

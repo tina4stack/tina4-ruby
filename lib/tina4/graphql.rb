@@ -1311,6 +1311,17 @@ module Tina4
       { "data" => nil, "errors" => [{ "message" => "Invalid JSON in request body" }] }
     end
 
+    # The only request media type POST /graphql takes.
+    JSON_MEDIA_TYPE = "application/json"
+
+    # Whether a Content-Type header names exactly application/json: the media
+    # type before any ';', trimmed, compared case-insensitively. Only the media
+    # type counts - a parameter never makes a request JSON, and neither does a
+    # longer type that starts the same.
+    def self.json_media_type?(content_type)
+      content_type.to_s.split(";", 2).first.to_s.strip.downcase == JSON_MEDIA_TYPE
+    end
+
     # ── Route Registration ─────────────────────────────────────────────
     # Register a POST /graphql route in the Tina4 router.
     #
@@ -1318,6 +1329,13 @@ module Tina4
     #   gql.register_route           # POST /graphql
     #   gql.register_route("/api/graphql")  # custom path
     #
+    # The POST route is public (auth: false drops the bearer handler, .no_auth
+    # clears auth_required), as in Python, PHP and Node.js: a
+    # resolver that needs a user checks the request in its context. A browser
+    # cannot forge it cross-site, because it takes only application/json (any
+    # other media type is 415), and a cross-origin JSON POST needs a CORS
+    # preflight. It does NOT opt out of CSRF: with TINA4_CSRF on, a browser POST
+    # still needs a form token or a bearer token.
     def register_route(path = nil)
       # TINA4_GRAPHQL_ENDPOINT — defaults to /graphql when caller doesn't override.
       path ||= ENV.fetch("TINA4_GRAPHQL_ENDPOINT", "/graphql")
@@ -1326,13 +1344,13 @@ module Tina4
 
       graphql = self
       Tina4.post path, auth: false do |request, response|
-        # F4 (CSRF): require an application/json content-type. A browser can
+        # F4 (CSRF): require an application/json media type. A browser can
         # only send a cross-site POST with text/plain, form-urlencoded or
         # multipart bodies without a CORS preflight; demanding JSON forces the
         # preflight (and its same-origin/allow-list check) for any cross-site
         # caller, so a forged form cannot drive a mutation. Same-origin XHR/
         # fetch and server clients set application/json and are unaffected.
-        unless request.content_type.to_s.downcase.include?("application/json")
+        unless GraphQL.json_media_type?(request.content_type)
           next response.json({ "data" => nil, "errors" => [{ "message" =>
             "GraphQL requires a Content-Type of application/json" }] }, 415)
         end
@@ -1341,7 +1359,7 @@ module Tina4
         body = request.body_raw
         result = graphql.handle_request(body, context: { request: request })
         response.json(result)
-      end
+      end.no_auth
 
       # Optional: GET for GraphiQL/introspection. Queries only — a mutation over
       # GET is refused (F4), since a cross-site GET carries the victim's cookies.
