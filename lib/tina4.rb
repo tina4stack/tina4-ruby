@@ -24,6 +24,7 @@ require_relative "tina4/response"
 require_relative "tina4/dispatch_pipeline"
 require_relative "tina4/rack_app"
 require_relative "tina4/database_adapter"
+require_relative "tina4/inherited_sockets" # ADR-0074 for drivers that hide their socket
 require_relative "tina4/database_url"
 require_relative "tina4/database"
 require_relative "tina4/database_result"
